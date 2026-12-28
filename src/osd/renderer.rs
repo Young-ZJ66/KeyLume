@@ -611,7 +611,7 @@ impl RenderThread {
             hold_deadline: now,
             last_alpha: 0.0,
             last_scale: 1.0,
-            last_cfg_opacity: 0.92,
+            last_cfg_opacity: 0.8,
             last_foreground: HWND::default(),
             reduced_motion: false,
             current_light: light,

@@ -115,7 +115,7 @@ impl Default for OsdConfig {
             keys: KeySwitches::default(),
             duration_ms: 1000,
             scale: 1.0,
-            opacity: 0.92,
+            opacity: 0.8,
             blur_percent: 50,
             real_glass: false,
             theme: ThemeMode::System,
@@ -169,7 +169,7 @@ impl Config {
                     .opacity
                     .clamp(*OPACITY_RANGE.start(), *OPACITY_RANGE.end())
             } else {
-                0.92
+                0.8
             };
             fixed.push(format!("osd.opacity {} -> {}", old, self.osd.opacity));
         }
