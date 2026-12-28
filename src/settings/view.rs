@@ -22,10 +22,10 @@ use windows::Win32::Graphics::DirectWrite::{
 use crate::config::{Config, ThemeMode};
 use crate::i18n::{t, tf, Lang};
 use crate::input::LockKey;
-use crate::platform::MonitorDescriptor;
+use crate::platform::{windows_version_string, MonitorDescriptor};
 
 pub const WINDOW_W: f32 = 760.0;
-pub const WINDOW_H: f32 = 800.0;
+pub const WINDOW_H: f32 = 720.0;
 pub const TITLE_H: f32 = 44.0;
 pub const SIDEBAR_W: f32 = 190.0;
 
@@ -61,7 +61,8 @@ pub enum Action {
     ToggleKey(LockKey),
     ToggleRealGlass,
     Slider(SliderKind),
-    Monitor(usize),
+    ToggleMonitorMenu,
+    SelectMonitor(usize),
     PreviewKey(LockKey),
     DesktopPreview,
     ResetDefaults,
@@ -96,6 +97,7 @@ pub struct ViewState<'a> {
     pub lang: Lang,
     pub monitors: &'a [MonitorDescriptor],
     pub language_open: bool,
+    pub monitor_open: bool,
 }
 
 fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -141,9 +143,6 @@ struct Palette {
     chip_bg: D2D1_COLOR_F,
     chip_border: D2D1_COLOR_F,
     chip_text: D2D1_COLOR_F,
-    app_mark_bg: D2D1_COLOR_F,
-    app_mark_border: D2D1_COLOR_F,
-    app_mark_ink: D2D1_COLOR_F,
     close_hover: D2D1_COLOR_F,
     success: D2D1_COLOR_F,
     panel_bg: D2D1_COLOR_F,
@@ -169,9 +168,6 @@ fn palette(light: bool) -> Palette {
             chip_bg: rgba(255, 255, 255, 0.58),
             chip_border: rgba(8, 18, 28, 0.10),
             chip_text: rgba(8, 18, 28, 0.66),
-            app_mark_bg: rgba(18, 28, 38, 0.96),
-            app_mark_border: rgba(255, 255, 255, 0.14),
-            app_mark_ink: rgba(76, 194, 255, 1.0),
             close_hover: rgba(226, 17, 35, 0.94),
             success: rgba(42, 160, 94, 1.0),
             panel_bg: rgba(250, 252, 255, 0.97),
@@ -195,9 +191,6 @@ fn palette(light: bool) -> Palette {
             chip_bg: rgba(255, 255, 255, 0.07),
             chip_border: rgba(255, 255, 255, 0.11),
             chip_text: rgba(230, 240, 250, 0.66),
-            app_mark_bg: rgba(255, 255, 255, 0.10),
-            app_mark_border: rgba(255, 255, 255, 0.16),
-            app_mark_ink: rgba(76, 194, 255, 1.0),
             close_hover: rgba(226, 17, 35, 0.94),
             success: rgba(92, 224, 164, 1.0),
             panel_bg: rgba(26, 32, 42, 0.97),
@@ -534,6 +527,7 @@ impl<'a> Painter<'a> {
         }
     }
 
+    #[allow(dead_code)]
     fn chip(&self, right: f32, center_y: f32, text: &str) {
         let w = (self.text_width(text, 10.0, DWRITE_FONT_WEIGHT_MEDIUM) + 18.0).max(36.0);
         let h = 24.0;
@@ -616,7 +610,7 @@ impl<'a> Painter<'a> {
     }
 
     fn segmented(&mut self, x: f32, y: f32, w: f32, h: f32, options: &[(&str, Action, bool)]) {
-        let r = h / 2.0;
+        let r = 10.0;
         self.fill_round(x, y, w, h, r, self.p.chip_bg);
         self.stroke_round(x, y, w, h, r, self.p.chip_border, 1.0);
         if options.is_empty() {
@@ -627,16 +621,9 @@ impl<'a> Painter<'a> {
             let sx = x + 3.0 + seg_w * i as f32;
             let rect_w = seg_w - 2.0;
             if *selected {
-                self.fill_round(sx, y + 3.0, rect_w, h - 6.0, (h - 6.0) / 2.0, self.p.accent);
+                self.fill_round(sx, y + 3.0, rect_w, h - 6.0, 7.0, self.p.accent);
             } else if self.hovered(*action) {
-                self.fill_round(
-                    sx,
-                    y + 3.0,
-                    rect_w,
-                    h - 6.0,
-                    (h - 6.0) / 2.0,
-                    self.p.hover_bg,
-                );
+                self.fill_round(sx, y + 3.0, rect_w, h - 6.0, 7.0, self.p.hover_bg);
             }
             self.text(
                 label,
@@ -746,7 +733,7 @@ impl<'a> Painter<'a> {
 
     fn primary_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, action: Action) {
         let hovered = self.hovered(action);
-        let r = h / 2.0;
+        let r = 8.0;
         if hovered {
             self.fill_round(
                 x - 1.0,
@@ -810,7 +797,7 @@ impl<'a> Painter<'a> {
 
     fn secondary_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, action: Action) {
         let hovered = self.hovered(action);
-        let r = h / 2.0;
+        let r = 8.0;
         let bg = if hovered {
             scale_alpha(self.p.accent, 0.12)
         } else {
@@ -862,7 +849,7 @@ impl<'a> Painter<'a> {
         action: Action,
     ) {
         let hovered = self.hovered(action);
-        let r = h / 2.0;
+        let r = 8.0;
         let bg = if selected {
             scale_alpha(self.p.accent, 0.16)
         } else if hovered {
@@ -943,21 +930,80 @@ impl OsdView {
     }
 }
 
-fn draw_app_mark(p: &Painter<'_>, x: f32, y: f32, size: f32, radius: f32) {
-    p.fill_round(x, y, size, size, radius, p.p.app_mark_bg);
-    p.stroke_round(x, y, size, size, radius, p.p.app_mark_border, 1.0);
-    p.text(
+fn draw_app_mark(p: &Painter<'_>, x: f32, y: f32, size: f32, _radius: f32) {
+    // Mirrors tools/make_icons.ps1: dark blue rounded badge, cyan rim,
+    // white "A" and a cyan status dot at the top-right.
+    let pad = size * 0.055;
+    let w = size - pad * 2.0;
+    let r = w * 0.24;
+    let bx = x + pad;
+    let by = y + pad;
+    let card = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: bx,
+            top: by,
+            right: bx + w,
+            bottom: by + w,
+        },
+        radiusX: r,
+        radiusY: r,
+    };
+    if let Some(b) = p.linear_brush(
+        bx,
+        by,
+        bx + w,
+        by + w,
+        &[(0.0, rgba(20, 34, 52, 1.0)), (1.0, rgba(6, 11, 18, 1.0))],
+    ) {
+        unsafe {
+            p.ctx.FillRoundedRectangle(&card, &b);
+        }
+    }
+    // Top-left highlight.
+    if let Some(b) = p.linear_brush(
+        bx,
+        by,
+        bx,
+        by + w * 0.42,
+        &[
+            (0.0, rgba(255, 255, 255, 0.18)),
+            (1.0, rgba(255, 255, 255, 0.0)),
+        ],
+    ) {
+        unsafe {
+            p.ctx.FillRoundedRectangle(&card, &b);
+        }
+    }
+    p.stroke_round(
+        bx,
+        by,
+        w,
+        w,
+        r,
+        rgba(76, 194, 255, 1.0),
+        (size * 0.032).max(1.0),
+    );
+    p.text_font(
         "A",
-        x,
-        y,
-        size,
-        size,
-        size * 0.58,
+        bx,
+        by + size * 0.015,
+        w,
+        w,
+        w * 0.62,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        p.p.app_mark_ink,
+        rgba(255, 255, 255, 1.0),
         DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
+        w!("Segoe UI Variable Display"),
+    );
+    let dot_r = w * 0.075;
+    p.fill_ellipse(
+        bx + w * 0.80,
+        by + w * 0.19,
+        dot_r,
+        dot_r,
+        rgba(76, 194, 255, 1.0),
     );
 }
 
@@ -1167,9 +1213,9 @@ fn draw_page_header(p: &mut Painter<'_>, eyebrow: &str, title: &str, show_reset:
     p.text(
         eyebrow,
         cx,
-        56.0,
+        46.0,
         200.0,
-        14.0,
+        12.0,
         9.5,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         p.p.accent_text,
@@ -1180,10 +1226,10 @@ fn draw_page_header(p: &mut Painter<'_>, eyebrow: &str, title: &str, show_reset:
     p.text(
         title,
         cx,
-        71.0,
+        58.0,
         360.0,
-        30.0,
-        22.0,
+        28.0,
+        21.0,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         p.p.text,
         DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -1195,9 +1241,9 @@ fn draw_page_header(p: &mut Painter<'_>, eyebrow: &str, title: &str, show_reset:
         let bw = p.fit_button_width(reset, 10.8, DWRITE_FONT_WEIGHT_MEDIUM, 96.0);
         p.secondary_button(
             cx + 526.0 - bw,
-            68.0,
+            52.0,
             bw,
-            30.0,
+            28.0,
             reset,
             Action::ResetDefaults,
         );
@@ -1215,106 +1261,117 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         true,
     );
 
-    let row_h = 64.0;
-    let mut y = 118.0;
-    let rows = 4;
-    // One flat list: no card grouping.
-    for i in 0..rows {
-        if i > 0 {
-            p.fill_rect(cx + 14.0, y, cw - 28.0, 1.0, p.p.divider);
-        }
-        let cy = y + row_h / 2.0;
-        match i {
-            0 => {
-                p.row_label(cx + 14.0, cy, t(p.lang, "general.autostart"));
-                p.toggle(
-                    cx + cw - 14.0 - 42.0,
-                    cy - 12.0,
-                    cfg.general.auto_start,
-                    Action::ToggleAutoStart,
-                );
-            }
-            1 => {
-                p.row_label(cx + 14.0, cy, t(p.lang, "general.reduced_motion"));
-                p.toggle(
-                    cx + cw - 14.0 - 42.0,
-                    cy - 12.0,
-                    cfg.general.reduced_motion,
-                    Action::ToggleReducedMotion,
-                );
-            }
-            2 => {
-                p.row_label(cx + 14.0, cy, t(p.lang, "general.language"));
-                let bw = 176.0;
-                let bx = cx + cw - 14.0 - bw;
-                let by = cy - 16.0;
-                let open = state.language_open;
-                let hovered = p.hovered(Action::ToggleLanguageMenu);
-                let bg = if open || hovered {
-                    scale_alpha(p.p.accent, 0.12)
-                } else {
-                    p.p.chip_bg
-                };
-                let border = if open || hovered {
-                    scale_alpha(p.p.accent, 0.50)
-                } else {
-                    p.p.chip_border
-                };
-                p.fill_round(bx, by, bw, 32.0, 16.0, bg);
-                p.stroke_round(bx, by, bw, 32.0, 16.0, border, 1.0);
-                p.text(
-                    state.lang.native_name(),
-                    bx + 14.0,
-                    by,
-                    bw - 44.0,
-                    32.0,
-                    10.8,
-                    DWRITE_FONT_WEIGHT_MEDIUM,
-                    if open || hovered {
-                        p.p.accent_text
-                    } else {
-                        p.p.text
-                    },
-                    DWRITE_TEXT_ALIGNMENT_LEADING,
-                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                    false,
-                );
-                // Chevron
-                let chx = bx + bw - 19.0;
-                let chy = by + 16.0;
-                let cc = if open || hovered {
-                    p.p.accent_text
-                } else {
-                    p.p.text2
-                };
-                if open {
-                    p.line(chx - 4.5, chy + 2.0, chx, chy - 2.5, cc, 1.3);
-                    p.line(chx, chy - 2.5, chx + 4.5, chy + 2.0, cc, 1.3);
-                } else {
-                    p.line(chx - 4.5, chy - 2.0, chx, chy + 2.5, cc, 1.3);
-                    p.line(chx, chy + 2.5, chx + 4.5, chy - 2.0, cc, 1.3);
-                }
-                p.hotspots.push(Hotspot {
-                    x: bx,
-                    y: by,
-                    w: bw,
-                    h: 32.0,
-                    action: Action::ToggleLanguageMenu,
-                    track: None,
-                });
-            }
-            _ => {
-                p.row_label(cx + 14.0, cy, t(p.lang, "general.version"));
-                let check = t(p.lang, "action.check_updates");
-                let btn_w = p.fit_button_width(check, 10.8, DWRITE_FONT_WEIGHT_MEDIUM, 96.0);
-                let btn_x = cx + cw - 14.0 - btn_w;
-                let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
-                p.chip(btn_x - 10.0, cy, &ver);
-                p.secondary_button(btn_x, cy - 15.0, btn_w, 30.0, check, Action::CheckUpdates);
-            }
-        }
-        y += row_h;
+    // Card 1: startup and motion.
+    let y = 92.0;
+    let h = 118.0;
+    p.card(cx, y, cw, h);
+    let cy1 = y + 38.0;
+    p.row_label(cx + 16.0, cy1, t(p.lang, "general.autostart"));
+    p.toggle(
+        cx + cw - 16.0 - 42.0,
+        cy1 - 12.0,
+        cfg.general.auto_start,
+        Action::ToggleAutoStart,
+    );
+    p.fill_rect(cx + 16.0, y + 60.0, cw - 32.0, 1.0, p.p.divider);
+    let cy2 = y + 82.0;
+    p.row_label(cx + 16.0, cy2, t(p.lang, "general.reduced_motion"));
+    p.toggle(
+        cx + cw - 16.0 - 42.0,
+        cy2 - 12.0,
+        cfg.general.reduced_motion,
+        Action::ToggleReducedMotion,
+    );
+
+    // Card 2: language.
+    let y = 218.0;
+    let h = 76.0;
+    p.card(cx, y, cw, h);
+    let cy = y + 38.0;
+    p.row_label(cx + 16.0, cy, t(p.lang, "general.language"));
+    let bw = 176.0;
+    let bx = cx + cw - 16.0 - bw;
+    let by = cy - 16.0;
+    let open = state.language_open;
+    let hovered = p.hovered(Action::ToggleLanguageMenu);
+    let bg = if open || hovered {
+        scale_alpha(p.p.accent, 0.12)
+    } else {
+        p.p.chip_bg
+    };
+    let border = if open || hovered {
+        scale_alpha(p.p.accent, 0.50)
+    } else {
+        p.p.chip_border
+    };
+    p.fill_round(bx, by, bw, 32.0, 8.0, bg);
+    p.stroke_round(bx, by, bw, 32.0, 8.0, border, 1.0);
+    p.text(
+        state.lang.native_name(),
+        bx + 14.0,
+        by,
+        bw - 44.0,
+        32.0,
+        10.8,
+        DWRITE_FONT_WEIGHT_MEDIUM,
+        if open || hovered {
+            p.p.accent_text
+        } else {
+            p.p.text
+        },
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    let chx = bx + bw - 19.0;
+    let chy = by + 16.0;
+    let cc = if open || hovered {
+        p.p.accent_text
+    } else {
+        p.p.text2
+    };
+    if open {
+        p.line(chx - 4.5, chy + 2.0, chx, chy - 2.5, cc, 1.3);
+        p.line(chx, chy - 2.5, chx + 4.5, chy + 2.0, cc, 1.3);
+    } else {
+        p.line(chx - 4.5, chy - 2.0, chx, chy + 2.5, cc, 1.3);
+        p.line(chx, chy + 2.5, chx + 4.5, chy - 2.0, cc, 1.3);
     }
+    p.hotspots.push(Hotspot {
+        x: bx,
+        y: by,
+        w: bw,
+        h: 32.0,
+        action: Action::ToggleLanguageMenu,
+        track: None,
+    });
+
+    // Card 3: version and updates.
+    let y = 302.0;
+    let h = 76.0;
+    p.card(cx, y, cw, h);
+    let cy = y + 38.0;
+    let version_label = t(p.lang, "general.version");
+    p.row_label(cx + 16.0, cy, version_label);
+    let label_w = p.text_width(version_label, 11.5, DWRITE_FONT_WEIGHT_REGULAR);
+    let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
+    p.text(
+        &ver,
+        cx + 16.0 + label_w + 10.0,
+        cy - 11.0,
+        120.0,
+        22.0,
+        10.8,
+        DWRITE_FONT_WEIGHT_REGULAR,
+        p.p.text2,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    let check = t(p.lang, "action.check_updates");
+    let btn_w = p.fit_button_width(check, 10.8, DWRITE_FONT_WEIGHT_MEDIUM, 96.0);
+    let btn_x = cx + cw - 16.0 - btn_w;
+    p.secondary_button(btn_x, cy - 15.0, btn_w, 30.0, check, Action::CheckUpdates);
 }
 
 fn key_glyph(key: LockKey, on: bool) -> &'static str {
@@ -1411,6 +1468,7 @@ fn preview_linear(
     }
 }
 
+#[allow(dead_code)]
 fn preview_conic_ring(
     p: &Painter<'_>,
     cx: f32,
@@ -1510,10 +1568,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     };
 
-    let dx = h * 0.58;
-    let center_x0 = x + w * 0.5 - dx * 0.5;
     if preview_light {
-        // Prototype light stage: sky gradient + four color blooms + rainbow diagonal ribbon.
+        // Light stage: sky gradient + four color blooms + soft prismatic light.
         preview_linear(
             p,
             x,
@@ -1595,50 +1651,30 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
             ],
         );
 
-        // Rainbow ribbon along the 118deg diagonal.
-        let ribbon = [
-            rgba(255, 96, 44, 0.62),
-            rgba(255, 196, 64, 0.58),
-            rgba(24, 202, 160, 0.56),
-            rgba(24, 190, 214, 0.54),
-            rgba(24, 118, 255, 0.58),
-            rgba(128, 80, 255, 0.54),
-        ];
-        for (i, color) in ribbon.iter().enumerate() {
-            let off = (i as f32 - 2.5) * h * 0.105;
-            p.line(
-                center_x0 + off,
-                y + h + 4.0,
-                center_x0 + off + dx,
-                y - 4.0,
-                *color,
-                h * 0.15,
-            );
-        }
-        // White diagonal highlight streak.
-        p.line(
-            x + w * 0.5 - dx * 0.5,
-            y + h + 2.0,
-            x + w * 0.5 + dx * 0.5,
-            y - 2.0,
-            rgba(255, 255, 255, 0.88),
-            2.0,
-        );
-
-        // Conic rainbow ring behind the card.
-        preview_conic_ring(
+        // Soft prismatic diagonal light (smooth gradient, no solid bands).
+        let span_y = 0.58 * 0.32 * w / h;
+        preview_linear(
             p,
-            x + w * 0.5,
-            y + h * 0.52,
-            h * 0.44,
-            h * 0.055,
-            [
-                rgba(0, 136, 232, 0.92),
-                rgba(124, 96, 255, 0.78),
-                rgba(255, 116, 64, 0.88),
-                rgba(0, 136, 232, 0.92),
+            x,
+            y,
+            w,
+            h,
+            0.5 - 0.32,
+            0.5 - span_y,
+            0.5 + 0.32,
+            0.5 + span_y,
+            &[
+                (0.00, rgba(255, 110, 60, 0.0)),
+                (0.30, rgba(255, 110, 60, 0.0)),
+                (0.39, rgba(255, 110, 60, 0.42)),
+                (0.44, rgba(255, 196, 70, 0.44)),
+                (0.49, rgba(40, 210, 170, 0.40)),
+                (0.54, rgba(40, 150, 255, 0.42)),
+                (0.59, rgba(125, 95, 255, 0.40)),
+                (0.64, rgba(185, 105, 255, 0.30)),
+                (0.72, rgba(185, 105, 255, 0.0)),
+                (1.00, rgba(185, 105, 255, 0.0)),
             ],
-            0.55,
         );
 
         // Bottom status strip.
@@ -1726,29 +1762,30 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
                 (1.0, rgba(255, 155, 80, 0.0)),
             ],
         );
-        // Fine white diagonal hairline.
-        p.line(
-            x + w * 0.5 - dx * 0.5,
-            y + h + 2.0,
-            x + w * 0.5 + dx * 0.5,
-            y - 2.0,
-            rgba(255, 255, 255, 0.14),
-            1.4,
-        );
-        // Conic color ring behind the card.
-        preview_conic_ring(
+        // Soft prismatic diagonal light (smooth gradient, no solid bands).
+        let span_y = 0.58 * 0.32 * w / h;
+        preview_linear(
             p,
-            x + w * 0.5,
-            y + h * 0.52,
-            h * 0.44,
-            h * 0.055,
-            [
-                rgba(76, 194, 255, 0.75),
-                rgba(122, 110, 255, 0.48),
-                rgba(255, 160, 90, 0.58),
-                rgba(76, 194, 255, 0.75),
+            x,
+            y,
+            w,
+            h,
+            0.5 - 0.32,
+            0.5 - span_y,
+            0.5 + 0.32,
+            0.5 + span_y,
+            &[
+                (0.00, rgba(255, 110, 60, 0.0)),
+                (0.30, rgba(255, 110, 60, 0.0)),
+                (0.39, rgba(255, 110, 60, 0.40)),
+                (0.44, rgba(255, 196, 70, 0.42)),
+                (0.49, rgba(40, 210, 170, 0.38)),
+                (0.54, rgba(40, 150, 255, 0.42)),
+                (0.59, rgba(125, 95, 255, 0.40)),
+                (0.64, rgba(185, 105, 255, 0.30)),
+                (0.72, rgba(185, 105, 255, 0.0)),
+                (1.00, rgba(185, 105, 255, 0.0)),
             ],
-            0.50,
         );
         // Bottom status strip.
         p.fill_rect(x, y + h - 22.0, w, 22.0, rgba(8, 12, 16, 0.60));
@@ -1801,14 +1838,15 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         );
     }
 
-    // Mini OSD card, matching the prototype's .62 scale and bottom placement.
-    let card_scale = 0.62 * state.config.osd.scale;
+    // Mini OSD card, centered in the stage.
+    let card_scale = 0.5 * state.config.osd.scale;
     let mw = 180.0 * card_scale;
     let mh = 140.0 * card_scale;
     let mx = x + (w - mw) / 2.0;
-    let my = y + h - 12.0 - mh;
+    let my = y + (h - mh) / 2.0;
     let mr = 24.0 * card_scale;
     let op = state.config.osd.opacity.clamp(0.0, 1.0);
+    let blur_p = state.config.osd.blur_percent.clamp(0, 100) as f32 / 100.0;
     let mini_light = preview_light;
     let base_card = D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
@@ -1845,8 +1883,81 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     if mini_light {
         if let Ok(b) = unsafe {
             p.ctx
-                .CreateSolidColorBrush(&rgba(222, 239, 255, 0.10), None)
+                .CreateSolidColorBrush(&rgba(222, 239, 255, 0.015 + 0.085 * blur_p), None)
         } {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        // Everything below fades in with blurPercent: at 0% the card is clear
+        // glass, at 100% it becomes a frosted rendition of the stage behind it.
+        let frost_layer_ready = unsafe {
+            match p.ctx.CreateLayer(None).ok() {
+                Some(layer) => {
+                    let params = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: base_card.rect,
+                        geometricMask: ManuallyDrop::new(None),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: Matrix3x2::identity(),
+                        opacity: blur_p,
+                        opacityBrush: ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                    };
+                    p.ctx.PushLayer(&params, &layer);
+                    true
+                }
+                None => false,
+            }
+        };
+        // Frosted veil + soft color contours recreating the blurred backdrop.
+        if let Ok(b) = unsafe {
+            p.ctx
+                .CreateSolidColorBrush(&rgba(205, 231, 252, 0.80), None)
+        } {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        for (cx, cy, rx, ry, color) in [
+            (0.15, 0.12, 0.62, 0.78, rgba(255, 120, 52, 0.50)),
+            (0.86, 0.18, 0.58, 0.74, rgba(36, 112, 242, 0.46)),
+            (0.48, 0.80, 0.62, 0.76, rgba(10, 180, 150, 0.42)),
+            (0.72, 0.88, 0.50, 0.66, rgba(255, 178, 48, 0.40)),
+        ] {
+            if let Some(b) = p.radial_brush(
+                mx + mw * cx,
+                my + mh * cy,
+                mw * rx,
+                mh * ry,
+                &[
+                    (0.0, color),
+                    (0.70, scale_alpha(color, 0.0)),
+                    (1.0, scale_alpha(color, 0.0)),
+                ],
+            ) {
+                unsafe {
+                    p.ctx.FillRoundedRectangle(&base_card, &b);
+                }
+            }
+        }
+        if let Some(b) = p.linear_brush(
+            mx,
+            my,
+            mx + mw,
+            my + mh,
+            &[
+                (0.0, rgba(255, 110, 60, 0.0)),
+                (0.28, rgba(255, 110, 60, 0.0)),
+                (0.39, rgba(255, 110, 60, 0.34)),
+                (0.44, rgba(255, 196, 70, 0.34)),
+                (0.49, rgba(40, 210, 170, 0.30)),
+                (0.54, rgba(40, 150, 255, 0.34)),
+                (0.59, rgba(125, 95, 255, 0.30)),
+                (0.64, rgba(185, 105, 255, 0.22)),
+                (0.74, rgba(185, 105, 255, 0.0)),
+                (1.0, rgba(185, 105, 255, 0.0)),
+            ],
+        ) {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
             }
@@ -1937,8 +2048,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
                 (0.0, rgba(255, 255, 255, 0.0)),
                 (0.36, rgba(255, 255, 255, 0.0)),
                 (0.44, rgba(255, 255, 255, 0.46)),
-                (0.48, rgba(150, 228, 255, 0.22)),
-                (0.52, rgba(255, 200, 160, 0.15)),
+                (0.48, rgba(255, 255, 255, 0.22)),
+                (0.52, rgba(255, 255, 255, 0.12)),
                 (0.58, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
@@ -1955,10 +2066,10 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
             my + mh,
             &[
                 (0.0, rgba(255, 255, 255, 0.24)),
-                (0.16, rgba(150, 220, 255, 0.09)),
+                (0.16, rgba(255, 255, 255, 0.08)),
                 (0.34, rgba(255, 255, 255, 0.0)),
                 (0.68, rgba(255, 255, 255, 0.0)),
-                (0.84, rgba(255, 190, 140, 0.08)),
+                (0.84, rgba(255, 255, 255, 0.05)),
                 (1.0, rgba(255, 255, 255, 0.14)),
             ],
         ) {
@@ -1966,8 +2077,83 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
                 p.ctx.FillRoundedRectangle(&base_card, &b);
             }
         }
+        if frost_layer_ready {
+            unsafe {
+                p.ctx.PopLayer();
+            }
+        }
     } else {
-        if let Ok(b) = unsafe { p.ctx.CreateSolidColorBrush(&rgba(8, 13, 20, 0.26), None) } {
+        if let Ok(b) = unsafe {
+            p.ctx
+                .CreateSolidColorBrush(&rgba(8, 13, 20, 0.03 + 0.23 * blur_p), None)
+        } {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        let frost_layer_ready = unsafe {
+            match p.ctx.CreateLayer(None).ok() {
+                Some(layer) => {
+                    let params = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: base_card.rect,
+                        geometricMask: ManuallyDrop::new(None),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: Matrix3x2::identity(),
+                        opacity: blur_p,
+                        opacityBrush: ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                    };
+                    p.ctx.PushLayer(&params, &layer);
+                    true
+                }
+                None => false,
+            }
+        };
+        if let Ok(b) = unsafe { p.ctx.CreateSolidColorBrush(&rgba(10, 20, 34, 0.82), None) } {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        for (cx, cy, rx, ry, color) in [
+            (0.15, 0.12, 0.62, 0.78, rgba(25, 132, 152, 0.52)),
+            (0.86, 0.18, 0.58, 0.74, rgba(168, 104, 42, 0.44)),
+            (0.48, 0.80, 0.62, 0.76, rgba(76, 194, 255, 0.36)),
+            (0.72, 0.88, 0.50, 0.66, rgba(255, 155, 80, 0.28)),
+        ] {
+            if let Some(b) = p.radial_brush(
+                mx + mw * cx,
+                my + mh * cy,
+                mw * rx,
+                mh * ry,
+                &[
+                    (0.0, color),
+                    (0.70, scale_alpha(color, 0.0)),
+                    (1.0, scale_alpha(color, 0.0)),
+                ],
+            ) {
+                unsafe {
+                    p.ctx.FillRoundedRectangle(&base_card, &b);
+                }
+            }
+        }
+        if let Some(b) = p.linear_brush(
+            mx,
+            my,
+            mx + mw,
+            my + mh,
+            &[
+                (0.0, rgba(255, 110, 60, 0.0)),
+                (0.28, rgba(255, 110, 60, 0.0)),
+                (0.39, rgba(255, 110, 60, 0.32)),
+                (0.44, rgba(255, 196, 70, 0.32)),
+                (0.49, rgba(40, 210, 170, 0.28)),
+                (0.54, rgba(40, 150, 255, 0.34)),
+                (0.59, rgba(125, 95, 255, 0.32)),
+                (0.64, rgba(185, 105, 255, 0.22)),
+                (0.74, rgba(185, 105, 255, 0.0)),
+                (1.0, rgba(185, 105, 255, 0.0)),
+            ],
+        ) {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
             }
@@ -2055,10 +2241,15 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
                 p.ctx.FillRoundedRectangle(&base_card, &b);
             }
         }
+        if frost_layer_ready {
+            unsafe {
+                p.ctx.PopLayer();
+            }
+        }
     }
 
     // Glow behind the glyph.
-    let glow_alpha = if mini_light { 0.36 } else { 0.07 };
+    let glow_alpha = if mini_light { 0.36 } else { 0.07 } * (0.2 + 0.8 * blur_p);
     if let Some(b) = p.radial_brush(
         mx + mw * 0.5,
         my + mh * 0.42,
@@ -2659,6 +2850,21 @@ fn draw_preview_stage_legacy(
     }
 }
 
+fn selected_monitor_index(cfg: &Config, monitors: &[MonitorDescriptor]) -> Option<usize> {
+    if monitors.is_empty() {
+        return None;
+    }
+    if cfg.osd.monitor.is_empty() {
+        monitors.iter().position(|m| m.primary).or(Some(0))
+    } else {
+        monitors
+            .iter()
+            .position(|m| m.device.eq_ignore_ascii_case(&cfg.osd.monitor))
+            .or_else(|| monitors.iter().position(|m| m.primary))
+            .or(Some(0))
+    }
+}
+
 fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let cx = 212.0;
     let cw = 526.0;
@@ -2668,13 +2874,13 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     draw_page_header(p, "SmartKey", t(lang, "nav.osd"), true);
 
     // Card 1: keys to watch.
-    let y = 104.0;
-    let h = 132.0;
+    let y = 92.0;
+    let h = 154.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.keys"));
     let keys = [LockKey::Caps, LockKey::Num, LockKey::Scroll];
     for (i, key) in keys.iter().enumerate() {
-        let row_y = y + 34.0 + i as f32 * 30.0;
+        let row_y = y + 34.0 + i as f32 * 40.0;
         // Keycap.
         p.fill_round(cx + 16.0, row_y + 3.0, 26.0, 24.0, 7.0, p.p.chip_bg);
         p.stroke_round(
@@ -2769,18 +2975,18 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             Action::ToggleKey(*key),
         );
         if i < keys.len() - 1 {
-            p.fill_rect(cx + 52.0, row_y + 29.5, cw - 68.0, 1.0, p.p.divider);
+            p.fill_rect(cx + 52.0, row_y + 33.5, cw - 68.0, 1.0, p.p.divider);
         }
     }
 
     // Card 2: appearance with embedded live preview.
-    let y = 246.0;
-    let h = 420.0;
+    let y = 254.0;
+    let h = 338.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.appearance"));
 
     // Theme row.
-    let theme_cy = y + 46.0;
+    let theme_cy = y + 40.0;
     p.row_label(cx + 16.0, theme_cy, t(lang, "osd.theme"));
     p.segmented(
         cx + cw - 16.0 - 216.0,
@@ -2811,7 +3017,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     p.slider_row(
         cx,
         cw,
-        y + 66.0,
+        y + 58.0,
         t(lang, "osd.scale"),
         SliderKind::Scale,
         &scale_text,
@@ -2821,7 +3027,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     p.slider_row(
         cx,
         cw,
-        y + 98.0,
+        y + 84.0,
         t(lang, "osd.opacity"),
         SliderKind::Opacity,
         &opacity_text,
@@ -2831,7 +3037,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     p.slider_row(
         cx,
         cw,
-        y + 130.0,
+        y + 110.0,
         t(lang, "osd.blur"),
         SliderKind::Blur,
         &blur_text,
@@ -2839,7 +3045,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Real glass row (experimental).
-    let glass_cy = y + 177.0;
+    let glass_cy = y + 152.0;
     p.row_label(cx + 16.0, glass_cy, t(lang, "osd.real_glass"));
     let label_w = p.text_width(t(lang, "osd.real_glass"), 11.5, DWRITE_FONT_WEIGHT_REGULAR);
     let badge = t(lang, "osd.experimental");
@@ -2868,13 +3074,13 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         Action::ToggleRealGlass,
     );
 
-    p.fill_rect(cx + 16.0, y + 200.0, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 170.0, cw - 32.0, 1.0, p.p.divider);
 
     // Preview header.
     p.text(
         t(lang, "osd.preview"),
         cx + 16.0,
-        y + 208.0,
+        y + 174.0,
         180.0,
         18.0,
         11.5,
@@ -2887,7 +3093,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let live = "LIVE";
     let live_w = p.text_width(live, 8.2, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 18.0;
     let lx = cx + cw - 16.0 - live_w;
-    let ly = y + 210.0;
+    let ly = y + 176.0;
     p.fill_round(lx, ly, live_w, 14.0, 7.0, scale_alpha(p.p.accent, 0.14));
     p.fill_ellipse(lx + 8.0, ly + 7.0, 2.0, 2.0, p.p.accent);
     p.text(
@@ -2905,10 +3111,10 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Preview stage with colorful diagonal backdrop.
-    draw_preview_stage(p, cx + 14.0, y + 230.0, cw - 28.0, 142.0, state);
+    draw_preview_stage(p, cx + 14.0, y + 196.0, cw - 28.0, 104.0, state);
 
     // Preview keys + desktop preview button.
-    let row_y = y + 380.0;
+    let row_y = y + 306.0;
     let preview_keys = [
         (LockKey::Caps, "Caps", Action::PreviewKey(LockKey::Caps)),
         (LockKey::Num, "Num", Action::PreviewKey(LockKey::Num)),
@@ -2937,125 +3143,87 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Card 3: behavior.
-    let y = 674.0;
-    let h = 122.0;
+    let y = 598.0;
+    let h = 118.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.behavior"));
     let duration_text = format!("{} ms", view.duration_ms);
     p.slider_row(
         cx,
         cw,
-        y + 30.0,
+        y + 28.0,
         t(lang, "osd.duration"),
         SliderKind::Duration,
         &duration_text,
         preview_fraction(SliderKind::Duration, &view),
     );
-    let display_cy = y + 71.0;
+    let display_cy = y + 70.0;
     p.row_label(cx + 16.0, display_cy, t(lang, "osd.monitor"));
-    // Actual connected displays.
-    let max_right = cx + cw - 16.0;
-    let chip_h = 26.0;
-    let mut chips: Vec<(String, Action, bool, bool)> = Vec::new();
-    if state.monitors.is_empty() {
-        chips.push((
-            tf(lang, "osd.monitor_n", &[("n", "1")]),
-            Action::Monitor(0),
-            true,
-            true,
-        ));
-    } else {
-        for (i, m) in state.monitors.iter().enumerate() {
-            let base = tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]);
-            let selected = if cfg.osd.monitor.is_empty() {
-                m.primary
-            } else {
-                m.device.eq_ignore_ascii_case(&cfg.osd.monitor)
-            };
-            let label = if m.primary && state.monitors.len() > 1 {
-                format!("{} · {}", base, t(lang, "osd.monitor_primary"))
-            } else {
-                base
-            };
-            chips.push((label, Action::Monitor(i), selected, m.primary));
-        }
-    }
-    // Lay chips right-aligned; drop the "Primary" suffix if they do not fit.
-    let avail = max_right - (cx + 16.0 + 78.0);
-    let total_width = |list: &[(String, Action, bool, bool)]| -> f32 {
-        list.iter()
-            .map(|(label, ..)| p.text_width(label, 10.0, DWRITE_FONT_WEIGHT_MEDIUM) + 24.0)
-            .sum::<f32>()
-            + 8.0 * (list.len().saturating_sub(1)) as f32
+    let monitor_label = match selected_monitor_index(cfg, state.monitors) {
+        Some(i) => tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]),
+        None => tf(lang, "osd.monitor_n", &[("n", "1")]),
     };
-    if total_width(&chips) > avail && state.monitors.len() > 1 {
-        for (i, (label, _, _, primary)) in chips.iter_mut().enumerate() {
-            if *primary {
-                *label = tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]);
-            }
-        }
-    }
-    let mut total = total_width(&chips);
-    if total > avail {
-        // Compact to numbered chips only.
-        for (i, (label, ..)) in chips.iter_mut().enumerate() {
-            *label = tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]);
-        }
-        total = total_width(&chips);
-    }
-    let mut chip_x = max_right - total;
-    for (label, action, selected, _primary) in chips {
-        let w = p.text_width(&label, 10.0, DWRITE_FONT_WEIGHT_MEDIUM) + 24.0;
-        let cy = display_cy - chip_h / 2.0;
-        let hovered = p.hovered(action);
-        let bg = if selected {
-            scale_alpha(p.p.accent, 0.16)
-        } else if hovered {
-            scale_alpha(p.p.accent, 0.09)
+    let bw = 176.0;
+    let bx = cx + cw - 16.0 - bw;
+    let by = display_cy - 14.0;
+    let open = state.monitor_open;
+    let hovered = p.hovered(Action::ToggleMonitorMenu);
+    let bg = if open || hovered {
+        scale_alpha(p.p.accent, 0.12)
+    } else {
+        p.p.chip_bg
+    };
+    let border = if open || hovered {
+        scale_alpha(p.p.accent, 0.50)
+    } else {
+        p.p.chip_border
+    };
+    p.fill_round(bx, by, bw, 28.0, 8.0, bg);
+    p.stroke_round(bx, by, bw, 28.0, 8.0, border, 1.0);
+    p.text(
+        &monitor_label,
+        bx + 12.0,
+        by,
+        bw - 38.0,
+        28.0,
+        10.6,
+        DWRITE_FONT_WEIGHT_MEDIUM,
+        if open || hovered {
+            p.p.accent_text
         } else {
-            p.p.chip_bg
-        };
-        let border = if selected {
-            scale_alpha(p.p.accent, 0.55)
-        } else if hovered {
-            scale_alpha(p.p.accent, 0.38)
-        } else {
-            p.p.chip_border
-        };
-        p.fill_round(chip_x, cy, w, chip_h, chip_h / 2.0, bg);
-        p.stroke_round(chip_x, cy, w, chip_h, chip_h / 2.0, border, 1.0);
-        p.text(
-            &label,
-            chip_x,
-            cy,
-            w,
-            chip_h,
-            10.0,
-            if selected {
-                DWRITE_FONT_WEIGHT_SEMI_BOLD
-            } else {
-                DWRITE_FONT_WEIGHT_MEDIUM
-            },
-            if selected { p.p.accent_text } else { p.p.text },
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-        );
-        p.hotspots.push(Hotspot {
-            x: chip_x,
-            y: cy,
-            w,
-            h: chip_h,
-            action,
-            track: None,
-        });
-        chip_x += w + 8.0;
+            p.p.text
+        },
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    let chx = bx + bw - 17.0;
+    let chy = by + 14.0;
+    let cc = if open || hovered {
+        p.p.accent_text
+    } else {
+        p.p.text2
+    };
+    if open {
+        p.line(chx - 4.0, chy + 2.0, chx, chy - 2.2, cc, 1.3);
+        p.line(chx, chy - 2.2, chx + 4.0, chy + 2.0, cc, 1.3);
+    } else {
+        p.line(chx - 4.0, chy - 2.0, chx, chy + 2.2, cc, 1.3);
+        p.line(chx, chy + 2.2, chx + 4.0, chy - 2.0, cc, 1.3);
     }
+    p.hotspots.push(Hotspot {
+        x: bx,
+        y: by,
+        w: bw,
+        h: 28.0,
+        action: Action::ToggleMonitorMenu,
+        track: None,
+    });
     let offset_text = format!("{} dp", view.offset_bottom_dp);
     p.slider_row(
         cx,
         cw,
-        y + 96.0,
+        y + 84.0,
         t(lang, "osd.offset"),
         SliderKind::Offset,
         &offset_text,
@@ -3063,12 +3231,160 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 }
 
+fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
+    let cx = 212.0;
+    let cw = 526.0;
+    let lang = p.lang;
+    let monitors = state.monitors;
+    let item_h = 34.0;
+    let pad = 8.0;
+    let count = monitors.len().max(1);
+    let panel_w = 300.0;
+    let panel_x = cx + cw - 14.0 - panel_w;
+    let panel_h = pad * 2.0 + count as f32 * item_h;
+    // Open upward above the display selector (behavior card).
+    let panel_y = (598.0 + 70.0 - 14.0 - 8.0 - panel_h).max(50.0);
+
+    p.fill_round(
+        panel_x,
+        panel_y + 4.0,
+        panel_w,
+        panel_h,
+        12.0,
+        rgba(0, 0, 0, 0.18),
+    );
+    p.fill_round(panel_x, panel_y, panel_w, panel_h, 12.0, p.p.panel_bg);
+    p.stroke_round(
+        panel_x,
+        panel_y,
+        panel_w,
+        panel_h,
+        12.0,
+        p.p.chip_border,
+        1.0,
+    );
+
+    let selected_idx = selected_monitor_index(state.config, monitors);
+    if monitors.is_empty() {
+        let iy = panel_y + pad;
+        p.text(
+            &tf(lang, "osd.monitor_n", &[("n", "1")]),
+            panel_x + 14.0,
+            iy,
+            panel_w - 28.0,
+            item_h,
+            10.6,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            p.p.accent_text,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        p.hotspots.push(Hotspot {
+            x: panel_x + pad,
+            y: iy,
+            w: panel_w - pad * 2.0,
+            h: item_h,
+            action: Action::SelectMonitor(0),
+            track: None,
+        });
+        return;
+    }
+
+    for (i, m) in monitors.iter().enumerate() {
+        let ix = panel_x + pad;
+        let iy = panel_y + pad + i as f32 * item_h;
+        let iw = panel_w - pad * 2.0;
+        let action = Action::SelectMonitor(i);
+        let selected = selected_idx == Some(i);
+        if selected {
+            p.fill_round(
+                ix,
+                iy + 1.0,
+                iw,
+                item_h - 2.0,
+                8.0,
+                scale_alpha(p.p.accent, 0.14),
+            );
+        } else if p.hovered(action) {
+            p.fill_round(ix, iy + 1.0, iw, item_h - 2.0, 8.0, p.p.hover_bg);
+        }
+        let name = tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]);
+        let name_w = p.text_width(&name, 10.6, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        p.text(
+            &name,
+            ix + 12.0,
+            iy,
+            name_w + 8.0,
+            item_h,
+            10.6,
+            if selected {
+                DWRITE_FONT_WEIGHT_SEMI_BOLD
+            } else {
+                DWRITE_FONT_WEIGHT_MEDIUM
+            },
+            if selected { p.p.accent_text } else { p.p.text },
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        if m.primary {
+            let primary = t(lang, "osd.monitor_primary");
+            let pw = p.text_width(primary, 8.4, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 16.0;
+            let px = ix + 12.0 + name_w + 10.0;
+            p.fill_round(
+                px,
+                iy + (item_h - 16.0) / 2.0,
+                pw,
+                16.0,
+                8.0,
+                scale_alpha(p.p.accent, 0.12),
+            );
+            p.text(
+                primary,
+                px,
+                iy + (item_h - 16.0) / 2.0,
+                pw,
+                16.0,
+                8.4,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                p.p.accent_text,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            );
+        }
+        let res = format!("{}×{}", m.width, m.height);
+        p.text(
+            &res,
+            ix + iw - 130.0,
+            iy,
+            118.0,
+            item_h,
+            9.5,
+            DWRITE_FONT_WEIGHT_REGULAR,
+            p.p.text2,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        p.hotspots.push(Hotspot {
+            x: ix,
+            y: iy,
+            w: iw,
+            h: item_h,
+            action,
+            track: None,
+        });
+    }
+}
+
 fn draw_about_page(p: &mut Painter<'_>, _state: &ViewState<'_>) {
     let cx = 212.0;
     let cw = 526.0;
     let lang = p.lang;
     draw_page_header(p, "SmartKey", t(lang, "nav.about"), false);
-    let y = 104.0;
+    let y = 92.0;
     let h = 268.0;
     p.card(cx, y, cw, h);
     draw_app_mark(p, cx + 18.0, y + 18.0, 44.0, 12.0);
@@ -3105,7 +3421,7 @@ fn draw_about_page(p: &mut Painter<'_>, _state: &ViewState<'_>) {
             t(lang, "about.version"),
             format!("v{}", env!("CARGO_PKG_VERSION")),
         ),
-        (t(lang, "about.os"), "Windows 11 22H2+ · x64".to_string()),
+        (t(lang, "about.os"), windows_version_string()),
         (
             t(lang, "about.render"),
             "Rust · Win32 · Direct2D".to_string(),
@@ -3159,7 +3475,7 @@ fn draw_language_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let cw = 526.0;
     let panel_w = 252.0;
     let panel_x = cx + cw - 14.0 - panel_w;
-    let panel_y = 300.0;
+    let panel_y = 280.0;
     let cols = 2usize;
     let rows = Lang::ALL.len().div_ceil(cols);
     let item_h = 32.0;
@@ -3296,6 +3612,9 @@ pub fn paint_settings(
     }
     if state.language_open && state.page == Page::General {
         draw_language_dropdown(&mut p, state);
+    }
+    if state.monitor_open && state.page == Page::Osd {
+        draw_monitor_dropdown(&mut p, state);
     }
     draw_toast(&p, state);
     p.hotspots

@@ -61,7 +61,7 @@ use crate::config::{Config, ConfigStore, ThemeMode};
 use crate::i18n::Lang;
 use crate::input::LockKey;
 use crate::osd::glass::render_backdrop;
-use crate::osd::host_glass::{apply_round_region, create_glass_window, HostBackdrop};
+use crate::osd::host_glass::{create_glass_window, HostBackdrop};
 use crate::osd::paint::{paint_surface, PaintParams};
 use crate::platform::{
     foreground_window, module_instance, monitor_for_selection, monitor_for_window, monitor_metrics,
@@ -485,6 +485,7 @@ fn configure_dwm(hwnd: HWND, _light: bool) {
     }
 }
 
+#[allow(dead_code)]
 fn apply_window_region(hwnd: HWND, width: i32, height: i32, px_scale: f32) {
     unsafe {
         let diameter = (24.0 * px_scale * 2.0).round().max(1.0) as i32;
@@ -642,12 +643,6 @@ impl RenderThread {
             ) {
                 log_error(&format!("实时玻璃尺寸更新失败: {e}"));
             }
-            apply_round_region(
-                self.glass_hwnd,
-                target.width,
-                target.height,
-                target.px_scale,
-            );
         }
     }
 
@@ -790,7 +785,6 @@ impl RenderThread {
             self.current_width = target.width;
             self.current_height = target.height;
             self.current_px_scale = target.px_scale;
-            apply_window_region(self.hwnd, target.width, target.height, target.px_scale);
         }
         Ok(())
     }
@@ -1168,7 +1162,6 @@ fn create_osd_window(hinstance: windows::Win32::Foundation::HINSTANCE) -> Result
             None,
         )
         .map_err(|e| format!("创建 OSD 窗口失败: {e}"))?;
-        apply_window_region(hwnd, 180, 140, 1.0);
         Ok(hwnd)
     }
 }

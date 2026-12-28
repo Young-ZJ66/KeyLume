@@ -333,6 +333,7 @@ struct SettingsState {
     light: bool,
     monitors: Vec<MonitorDescriptor>,
     language_open: bool,
+    monitor_open: bool,
 }
 
 impl SettingsState {
@@ -363,6 +364,7 @@ impl SettingsState {
         let lang = Lang::from_code(&cfg.general.language);
         let monitors = &self.monitors;
         let language_open = self.language_open;
+        let monitor_open = self.monitor_open;
         let state = ViewState {
             config: &cfg,
             page,
@@ -375,6 +377,7 @@ impl SettingsState {
             lang,
             monitors,
             language_open,
+            monitor_open,
         };
         let (w, h) = {
             let s = self.dpi as f32 / 96.0;
@@ -453,6 +456,7 @@ impl SettingsState {
         self.tracking_mouse = false;
         self.hover = None;
         self.language_open = false;
+        self.monitor_open = false;
         if self.active_slider.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
@@ -482,9 +486,13 @@ impl SettingsState {
     fn perform_action(&mut self, action: Action) {
         if !matches!(
             action,
-            Action::ToggleLanguageMenu | Action::SelectLanguage(_)
+            Action::ToggleLanguageMenu
+                | Action::SelectLanguage(_)
+                | Action::ToggleMonitorMenu
+                | Action::SelectMonitor(_)
         ) {
             self.language_open = false;
+            self.monitor_open = false;
         }
         match action {
             Action::Nav(page) => {
@@ -508,6 +516,7 @@ impl SettingsState {
             }
             Action::ToggleLanguageMenu => {
                 self.language_open = !self.language_open;
+                self.monitor_open = false;
                 self.paint();
             }
             Action::SelectLanguage(index) => {
@@ -517,6 +526,28 @@ impl SettingsState {
                     });
                 }
                 self.language_open = false;
+                self.paint();
+            }
+            Action::ToggleMonitorMenu => {
+                self.monitor_open = !self.monitor_open;
+                self.language_open = false;
+                self.monitors = list_monitors();
+                self.paint();
+            }
+            Action::SelectMonitor(index) => {
+                let device = self
+                    .monitors
+                    .get(index)
+                    .map(|m| {
+                        if m.primary {
+                            String::new()
+                        } else {
+                            m.device.clone()
+                        }
+                    })
+                    .unwrap_or_default();
+                let _ = self.apply_config(|cfg| cfg.osd.monitor = device);
+                self.monitor_open = false;
                 self.paint();
             }
             Action::Theme(mode) => {
@@ -533,21 +564,6 @@ impl SettingsState {
             }
             Action::ToggleRealGlass => {
                 let _ = self.apply_config(|cfg| cfg.osd.real_glass = !cfg.osd.real_glass);
-                self.paint();
-            }
-            Action::Monitor(index) => {
-                let device = self
-                    .monitors
-                    .get(index)
-                    .map(|m| {
-                        if m.primary {
-                            String::new()
-                        } else {
-                            m.device.clone()
-                        }
-                    })
-                    .unwrap_or_default();
-                let _ = self.apply_config(|cfg| cfg.osd.monitor = device);
                 self.paint();
             }
             Action::PreviewKey(key) => {
@@ -630,11 +646,14 @@ impl SettingsState {
         let Some(hotspot) = self.hit_test(dx, dy) else {
             self.active_slider = None;
             self.language_open = false;
+            self.monitor_open = false;
             self.paint();
             return;
         };
         match hotspot.action {
             Action::Slider(kind) => {
+                self.language_open = false;
+                self.monitor_open = false;
                 self.active_slider = Some(kind);
                 unsafe {
                     SetCapture(self.hwnd);
@@ -906,6 +925,7 @@ impl SettingsWindow {
             light: system_theme_is_light(),
             monitors: list_monitors(),
             language_open: false,
+            monitor_open: false,
         });
         unsafe {
             SetWindowLongPtrW(

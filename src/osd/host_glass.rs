@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{GetLastError, HINSTANCE, HWND, LPARAM, LRESULT,
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_USE_HOSTBACKDROPBRUSH,
 };
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, ValidateRect};
+use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
@@ -103,18 +103,7 @@ pub fn create_glass_window(hinstance: HINSTANCE) -> Result<HWND, String> {
         )
         .map_err(|e| format!("启用 HostBackdropBrush 失败: {e}"))?;
 
-        apply_round_region(hwnd, 180, 140, 1.0);
         Ok(hwnd)
-    }
-}
-
-pub fn apply_round_region(hwnd: HWND, width: i32, height: i32, px_scale: f32) {
-    unsafe {
-        let diameter = (24.0 * px_scale * 2.0).round().max(1.0) as i32;
-        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
-        if !region.0.is_null() {
-            let _ = SetWindowRgn(hwnd, Some(region), true);
-        }
     }
 }
 

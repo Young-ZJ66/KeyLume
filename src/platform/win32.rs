@@ -12,8 +12,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE,
-    REG_SZ, REG_VALUE_TYPE,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize,
@@ -249,6 +249,85 @@ pub fn system_theme_is_light() -> bool {
         } else {
             true
         }
+    }
+}
+
+fn reg_read_string(hkey: HKEY, name: PCWSTR, buf: &mut [u16]) -> Option<String> {
+    unsafe {
+        let mut size = (buf.len() * 2) as u32;
+        let mut ty = REG_SZ;
+        let err = RegQueryValueExW(
+            hkey,
+            name,
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut size),
+        );
+        if err != ERROR_SUCCESS {
+            return None;
+        }
+        let len = (size as usize / 2).min(buf.len());
+        let end = buf[..len].iter().position(|&c| c == 0).unwrap_or(len);
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+}
+
+fn reg_read_dword(hkey: HKEY, name: PCWSTR) -> Option<u32> {
+    unsafe {
+        let mut value: u32 = 0;
+        let mut size = size_of::<u32>() as u32;
+        let mut ty = REG_DWORD;
+        let err = RegQueryValueExW(
+            hkey,
+            name,
+            None,
+            Some(&mut ty),
+            Some(&mut value as *mut u32 as *mut u8),
+            Some(&mut size),
+        );
+        (err == ERROR_SUCCESS).then_some(value)
+    }
+}
+
+/// Current Windows version, e.g. "Windows 11 26H2 (Build 26300.1234)".
+pub fn windows_version_string() -> String {
+    const KEY: PCWSTR = windows::core::w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, KEY, None, KEY_QUERY_VALUE, &mut hkey) != ERROR_SUCCESS
+        {
+            return "Windows 11".to_string();
+        }
+        let mut buf = [0u16; 256];
+        let display = reg_read_string(hkey, windows::core::w!("DisplayVersion"), &mut buf)
+            .unwrap_or_default();
+        let build_text = reg_read_string(hkey, windows::core::w!("CurrentBuildNumber"), &mut buf)
+            .unwrap_or_default();
+        let build = build_text
+            .parse::<u32>()
+            .ok()
+            .or_else(|| reg_read_dword(hkey, windows::core::w!("CurrentBuildNumber")));
+        let ubr = reg_read_dword(hkey, windows::core::w!("UBR"));
+        let _ = RegCloseKey(hkey);
+
+        let mut out = match build {
+            Some(b) if b >= 22000 => "Windows 11".to_string(),
+            Some(b) if b > 0 => "Windows 10".to_string(),
+            _ => "Windows".to_string(),
+        };
+        if !display.trim().is_empty() {
+            out.push(' ');
+            out.push_str(display.trim());
+        }
+        if let Some(b) = build.filter(|b| *b > 0) {
+            out.push_str(&format!(" (Build {}", b));
+            if let Some(u) = ubr.filter(|u| *u > 0) {
+                out.push_str(&format!(".{u}"));
+            }
+            out.push(')');
+        }
+        out
     }
 }
 

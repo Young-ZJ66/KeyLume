@@ -373,70 +373,22 @@ unsafe fn draw_card(
         ctx.FillRoundedRectangle(&card, &sheen);
     }
 
-    // 112deg liquid sheen band.
-    let band = if light {
-        linear_brush(
-            ctx,
-            Vector2 { x: 0.0, y: 0.0 },
-            Vector2 { x: w, y: h },
-            &[
-                (0.0, rgba(255, 255, 255, 0.0)),
-                (0.36, rgba(255, 255, 255, 0.0)),
-                (0.44, rgba(255, 255, 255, 0.46)),
-                (0.48, rgba(150, 228, 255, 0.22)),
-                (0.52, rgba(255, 200, 160, 0.15)),
-                (0.58, rgba(255, 255, 255, 0.0)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?
-    } else {
-        linear_brush(
-            ctx,
-            Vector2 { x: 0.0, y: 0.0 },
-            Vector2 { x: w, y: h },
-            &[
-                (0.0, rgba(255, 255, 255, 0.0)),
-                (0.30, rgba(255, 255, 255, 0.0)),
-                (0.46, rgba(255, 255, 255, 0.23)),
-                (0.53, rgba(255, 255, 255, 0.025)),
-                (0.60, rgba(255, 255, 255, 0.0)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?
-    };
-    ctx.FillRoundedRectangle(&card, &band);
-
-    // 135deg edge highlight (prototype top-left / bottom-right rim sheen).
-    let edge = if light {
-        linear_brush(
-            ctx,
-            Vector2 { x: 0.0, y: 0.0 },
-            Vector2 { x: w, y: h },
-            &[
-                (0.0, rgba(255, 255, 255, 0.24)),
-                (0.16, rgba(150, 220, 255, 0.09)),
-                (0.34, rgba(255, 255, 255, 0.0)),
-                (0.68, rgba(255, 255, 255, 0.0)),
-                (0.84, rgba(255, 190, 140, 0.08)),
-                (1.0, rgba(255, 255, 255, 0.14)),
-            ],
-        )?
-    } else {
-        linear_brush(
-            ctx,
-            Vector2 { x: 0.0, y: 0.0 },
-            Vector2 { x: w, y: h },
-            &[
-                (0.0, rgba(255, 255, 255, 0.38)),
-                (0.15, rgba(255, 255, 255, 0.09)),
-                (0.32, rgba(255, 255, 255, 0.0)),
-                (0.70, rgba(255, 255, 255, 0.0)),
-                (0.86, rgba(255, 255, 255, 0.06)),
-                (1.0, rgba(255, 255, 255, 0.19)),
-            ],
-        )?
-    };
-    ctx.FillRoundedRectangle(&card, &edge);
+    // Soft neutral top-left sheen only; no colored diagonal stripes inside
+    // the real OSD glass (the colorful diagonal lives in the preview stage).
+    let sheen = linear_brush(
+        ctx,
+        Vector2 { x: 0.0, y: 0.0 },
+        Vector2 {
+            x: w * 0.7,
+            y: h * 0.7,
+        },
+        &[
+            (0.0, rgba(255, 255, 255, if light { 0.16 } else { 0.08 })),
+            (0.45, rgba(255, 255, 255, 0.0)),
+            (1.0, rgba(255, 255, 255, 0.0)),
+        ],
+    )?;
+    ctx.FillRoundedRectangle(&card, &sheen);
 
     // Soft glow behind the glyph.
     let glow_alpha = if light { 0.24 } else { 0.07 };
