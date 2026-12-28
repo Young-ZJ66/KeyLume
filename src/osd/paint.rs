@@ -25,6 +25,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 
+use crate::i18n::{t, Lang};
 use crate::input::LockKey;
 
 pub struct PaintParams {
@@ -32,6 +33,7 @@ pub struct PaintParams {
     pub light: bool,
     pub key: LockKey,
     pub on: bool,
+    pub lang: Lang,
 }
 
 const ACCENT: (f32, f32, f32) = (
@@ -110,6 +112,7 @@ fn text_format(
     size: f32,
     align: DWRITE_TEXT_ALIGNMENT,
     valign: windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT,
+    locale: PCWSTR,
 ) -> Result<IDWriteTextFormat, String> {
     unsafe {
         let format = dwrite
@@ -120,7 +123,7 @@ fn text_format(
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 size,
-                w!("zh-CN"),
+                locale,
             )
             .map_err(|e| e.to_string())?;
         format.SetTextAlignment(align).map_err(|e| e.to_string())?;
@@ -239,6 +242,8 @@ unsafe fn draw_card(
     let h = 140.0 * s;
     let radius = 24.0 * s;
     let light = params.light;
+    let locale_w = crate::platform::wide_null(params.lang.code());
+    let locale = PCWSTR(locale_w.as_ptr());
 
     let card = D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
@@ -251,15 +256,15 @@ unsafe fn draw_card(
         radiusY: (radius - 0.5).max(0.0),
     };
 
-    // Base tint: translucent glass layer over the DWM Acrylic backdrop.
+    // Base tint: a thin glass layer over the blurred backdrop rendered below.
     let base = if light {
-        rgba(222, 239, 255, 0.07)
+        rgba(240, 248, 255, 0.10)
     } else {
-        rgba(8, 13, 20, 0.32)
+        rgba(8, 13, 20, 0.30)
     };
     ctx.FillRoundedRectangle(&card, &solid(ctx, base)?);
 
-    // Soft center glow for legibility (light theme keeps the glass luminous).
+    // Soft center glow for legibility (kept light so the backdrop stays visible).
     if light {
         let center = radial_brush(
             ctx,
@@ -270,8 +275,8 @@ unsafe fn draw_card(
             w * 0.54,
             h * 0.46,
             &[
-                (0.0, rgba(255, 255, 255, 0.36)),
-                (0.52, rgba(255, 255, 255, 0.12)),
+                (0.0, rgba(255, 255, 255, 0.20)),
+                (0.52, rgba(255, 255, 255, 0.06)),
                 (0.82, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
@@ -287,8 +292,8 @@ unsafe fn draw_card(
             w * 0.42,
             h * 0.34,
             &[
-                (0.0, rgba(255, 255, 255, 0.46)),
-                (0.45, rgba(255, 255, 255, 0.14)),
+                (0.0, rgba(255, 255, 255, 0.26)),
+                (0.45, rgba(255, 255, 255, 0.07)),
                 (0.72, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
@@ -301,7 +306,7 @@ unsafe fn draw_card(
             w * 0.9,
             h * 0.8,
             &[
-                (0.0, rgba(40, 150, 245, 0.08)),
+                (0.0, rgba(40, 150, 245, 0.06)),
                 (0.58, rgba(40, 150, 245, 0.0)),
                 (1.0, rgba(40, 150, 245, 0.0)),
             ],
@@ -317,7 +322,7 @@ unsafe fn draw_card(
             w * 1.2,
             h * 0.9,
             &[
-                (0.0, rgba(255, 255, 255, 0.13)),
+                (0.0, rgba(255, 255, 255, 0.10)),
                 (0.44, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
@@ -330,7 +335,7 @@ unsafe fn draw_card(
             w * 0.9,
             h * 0.8,
             &[
-                (0.0, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.11)),
+                (0.0, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.08)),
                 (0.58, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.0)),
                 (1.0, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.0)),
             ],
@@ -360,9 +365,9 @@ unsafe fn draw_card(
             &[
                 (0.0, rgba(255, 255, 255, 0.0)),
                 (0.32, rgba(255, 255, 255, 0.0)),
-                (0.43, rgba(255, 255, 255, 0.30)),
-                (0.48, rgba(150, 228, 255, 0.10)),
-                (0.53, rgba(255, 200, 160, 0.06)),
+                (0.43, rgba(255, 255, 255, 0.16)),
+                (0.48, rgba(150, 228, 255, 0.06)),
+                (0.53, rgba(255, 200, 160, 0.04)),
                 (0.60, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
@@ -375,8 +380,8 @@ unsafe fn draw_card(
             &[
                 (0.0, rgba(255, 255, 255, 0.0)),
                 (0.30, rgba(255, 255, 255, 0.0)),
-                (0.43, rgba(255, 255, 255, 0.11)),
-                (0.50, rgba(255, 255, 255, 0.025)),
+                (0.43, rgba(255, 255, 255, 0.09)),
+                (0.50, rgba(255, 255, 255, 0.02)),
                 (0.60, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
@@ -385,7 +390,7 @@ unsafe fn draw_card(
     ctx.FillRoundedRectangle(&card, &band);
 
     // Soft glow behind the glyph.
-    let glow_alpha = if light { 0.50 } else { 0.09 };
+    let glow_alpha = if light { 0.24 } else { 0.07 };
     let glow_color = rgba(255, 255, 255, glow_alpha);
     let glow = radial_brush(
         ctx,
@@ -500,6 +505,7 @@ unsafe fn draw_card(
         glyph_size,
         DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        locale,
     )?;
     let glyph_layout = make_layout(dwrite, &glyph_fmt, glyph, w, 76.0 * s)?;
     let glyph_color = if light {
@@ -519,23 +525,35 @@ unsafe fn draw_card(
     );
 
     // Meta row: key name + state, horizontally centered.
-    let title = params.key.title();
-    let state_text = if params.on { "已开启" } else { "已关闭" };
+    let title = match params.key {
+        LockKey::Caps => t(params.lang, "osd.title.caps"),
+        LockKey::Num => t(params.lang, "osd.title.num"),
+        LockKey::Scroll => t(params.lang, "osd.title.scroll"),
+    };
+    let state_text = if params.on {
+        t(params.lang, "osd.state.on")
+    } else {
+        t(params.lang, "osd.state.off")
+    };
+    let ui_family = crate::platform::wide_null(params.lang.font_family());
+    let ui_family = PCWSTR(ui_family.as_ptr());
     let title_fmt = text_format(
         dwrite,
-        w!("Microsoft YaHei UI"),
+        ui_family,
         DWRITE_FONT_WEIGHT_REGULAR,
         12.0 * s,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        locale,
     )?;
     let state_fmt = text_format(
         dwrite,
-        w!("Microsoft YaHei UI"),
+        ui_family,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         12.0 * s,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        locale,
     )?;
     let title_layout = make_layout(dwrite, &title_fmt, title, 160.0 * s, 20.0 * s)?;
     let state_layout = make_layout(dwrite, &state_fmt, state_text, 160.0 * s, 20.0 * s)?;

@@ -1,14 +1,13 @@
-use std::ffi::c_void;
 use std::mem::size_of;
 
-use windows::core::{BOOL, PCWSTR};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HINSTANCE, HMODULE, HWND, POINT,
-    RECT,
+    GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HINSTANCE, HMODULE, HWND, LPARAM,
+    POINT, RECT,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
+    MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
@@ -24,10 +23,7 @@ use windows::Win32::UI::HiDpi::{
     MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
 
 use crate::input::{LockStates, VK_CAPITAL};
 
@@ -119,6 +115,100 @@ pub fn monitor_from_cursor() -> HMONITOR {
     cursor_monitor()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorDescriptor {
+    pub device: String,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+}
+
+unsafe extern "system" fn enum_monitor_proc(
+    hmonitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> windows::core::BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<MonitorDescriptor>);
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(hmonitor, &mut info.monitorInfo).as_bool() {
+        let len = info
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.szDevice.len());
+        let device = String::from_utf16_lossy(&info.szDevice[..len]);
+        let rect = info.monitorInfo.rcMonitor;
+        list.push(MonitorDescriptor {
+            device,
+            width: (rect.right - rect.left).max(0) as u32,
+            height: (rect.bottom - rect.top).max(0) as u32,
+            primary: (info.monitorInfo.dwFlags & 1) != 0,
+        });
+    }
+    windows::core::BOOL(1)
+}
+
+pub fn list_monitors() -> Vec<MonitorDescriptor> {
+    let mut list: Vec<MonitorDescriptor> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(enum_monitor_proc),
+            LPARAM(&mut list as *mut Vec<MonitorDescriptor> as isize),
+        );
+    }
+    list.sort_by(|a, b| {
+        b.primary
+            .cmp(&a.primary)
+            .then_with(|| a.device.cmp(&b.device))
+    });
+    list
+}
+
+/// Resolve a saved monitor device name to a live monitor. Falls back to the
+/// primary display when the saved device is empty or no longer connected.
+pub fn monitor_for_selection(device: &str) -> HMONITOR {
+    if device.is_empty() {
+        return primary_monitor();
+    }
+    unsafe extern "system" fn find_proc(
+        hmonitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> windows::core::BOOL {
+        let (target, slot) = &mut *(lparam.0 as *mut (String, Option<HMONITOR>));
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(hmonitor, &mut info.monitorInfo).as_bool() {
+            let len = info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.szDevice.len());
+            let device = String::from_utf16_lossy(&info.szDevice[..len]);
+            if device.eq_ignore_ascii_case(target) {
+                *slot = Some(hmonitor);
+            }
+        }
+        windows::core::BOOL(1)
+    }
+    unsafe {
+        let mut payload = (device.to_string(), None);
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(find_proc),
+            LPARAM(&mut payload as *mut (String, Option<HMONITOR>) as isize),
+        );
+        let payload = payload.1;
+        payload.unwrap_or_else(primary_monitor)
+    }
+}
+
 pub fn system_lock_states() -> LockStates {
     unsafe {
         LockStates {
@@ -159,19 +249,6 @@ pub fn system_theme_is_light() -> bool {
         } else {
             true
         }
-    }
-}
-
-pub fn animations_enabled() -> bool {
-    unsafe {
-        let mut enabled: BOOL = BOOL(1);
-        let ok = SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            Some(&mut enabled as *mut BOOL as *mut c_void),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        );
-        ok.is_ok() && enabled.as_bool()
     }
 }
 

@@ -36,6 +36,7 @@ impl Default for Config {
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralConfig {
     pub auto_start: bool,
+    pub reduced_motion: bool,
     pub language: String,
 }
 
@@ -43,6 +44,7 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             auto_start: false,
+            reduced_motion: false,
             language: "zh-CN".to_string(),
         }
     }
@@ -90,16 +92,6 @@ pub enum ThemeMode {
     Light,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[derive(Default)]
-pub enum MonitorStrategy {
-    #[default]
-    Foreground,
-    Primary,
-    Cursor,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OsdConfig {
@@ -111,7 +103,8 @@ pub struct OsdConfig {
     pub blur_percent: u32,
     pub real_glass: bool,
     pub theme: ThemeMode,
-    pub monitor: MonitorStrategy,
+    /// Monitor device name such as `\\.\DISPLAY1`; empty means the primary display.
+    pub monitor: String,
     pub offset_bottom_dp: i32,
 }
 
@@ -126,7 +119,7 @@ impl Default for OsdConfig {
             blur_percent: 50,
             real_glass: false,
             theme: ThemeMode::System,
-            monitor: MonitorStrategy::Foreground,
+            monitor: String::new(),
             offset_bottom_dp: 72,
         }
     }
@@ -205,9 +198,23 @@ impl Config {
             ));
         }
 
-        if self.general.language.trim().is_empty() {
-            self.general.language = GeneralConfig::default().language;
-            fixed.push("general.language -> zh-CN".to_string());
+        let canonical_lang = crate::i18n::Lang::from_code(&self.general.language).code();
+        if self.general.language != canonical_lang {
+            fixed.push(format!(
+                "general.language {} -> {}",
+                self.general.language, canonical_lang
+            ));
+            self.general.language = canonical_lang.to_string();
+        }
+
+        let trimmed_monitor = self.osd.monitor.trim().to_string();
+        let normalized_monitor = match trimmed_monitor.as_str() {
+            "foreground" | "primary" | "cursor" => String::new(),
+            _ => trimmed_monitor.chars().take(64).collect(),
+        };
+        if self.osd.monitor != normalized_monitor {
+            fixed.push("osd.monitor -> normalized".to_string());
+            self.osd.monitor = normalized_monitor;
         }
 
         if self.advanced.log_level.trim().is_empty() {

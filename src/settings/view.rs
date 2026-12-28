@@ -1,27 +1,31 @@
-use windows::core::{w, PCWSTR};
-use windows::Foundation::Numerics::Vector2;
+use std::mem::ManuallyDrop;
+
+use windows::core::{w, Interface, PCWSTR};
+use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1GradientStopCollection, ID2D1LinearGradientBrush,
-    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    ID2D1DeviceContext, ID2D1Geometry, ID2D1GradientStopCollection, ID2D1LinearGradientBrush,
+    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 
-use crate::config::{Config, MonitorStrategy, ThemeMode};
+use crate::config::{Config, ThemeMode};
+use crate::i18n::{t, tf, Lang};
 use crate::input::LockKey;
+use crate::platform::MonitorDescriptor;
 
 pub const WINDOW_W: f32 = 760.0;
-pub const WINDOW_H: f32 = 560.0;
+pub const WINDOW_H: f32 = 800.0;
 pub const TITLE_H: f32 = 44.0;
 pub const SIDEBAR_W: f32 = 190.0;
 
@@ -50,11 +54,14 @@ pub enum Action {
     Minimize,
     Close,
     ToggleAutoStart,
+    ToggleReducedMotion,
+    ToggleLanguageMenu,
+    SelectLanguage(usize),
     Theme(ThemeMode),
     ToggleKey(LockKey),
     ToggleRealGlass,
     Slider(SliderKind),
-    Monitor(MonitorStrategy),
+    Monitor(usize),
     PreviewKey(LockKey),
     DesktopPreview,
     ResetDefaults,
@@ -86,6 +93,9 @@ pub struct ViewState<'a> {
     pub preview_on: bool,
     pub system_light: bool,
     pub toast: Option<&'a str>,
+    pub lang: Lang,
+    pub monitors: &'a [MonitorDescriptor],
+    pub language_open: bool,
 }
 
 fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -102,6 +112,16 @@ fn scale_alpha(mut c: D2D1_COLOR_F, f: f32) -> D2D1_COLOR_F {
     c
 }
 
+fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, f: f32) -> D2D1_COLOR_F {
+    let f = f.clamp(0.0, 1.0);
+    D2D1_COLOR_F {
+        r: a.r + (b.r - a.r) * f,
+        g: a.g + (b.g - a.g) * f,
+        b: a.b + (b.b - a.b) * f,
+        a: a.a + (b.a - a.a) * f,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Palette {
     accent: D2D1_COLOR_F,
@@ -112,7 +132,6 @@ struct Palette {
     card_bg: D2D1_COLOR_F,
     card_border: D2D1_COLOR_F,
     sidebar_bg: D2D1_COLOR_F,
-    window_tint: D2D1_COLOR_F,
     divider: D2D1_COLOR_F,
     hover_bg: D2D1_COLOR_F,
     nav_active_bg: D2D1_COLOR_F,
@@ -127,6 +146,7 @@ struct Palette {
     app_mark_ink: D2D1_COLOR_F,
     close_hover: D2D1_COLOR_F,
     success: D2D1_COLOR_F,
+    panel_bg: D2D1_COLOR_F,
 }
 
 fn palette(light: bool) -> Palette {
@@ -140,14 +160,13 @@ fn palette(light: bool) -> Palette {
             card_bg: rgba(255, 255, 255, 0.56),
             card_border: rgba(255, 255, 255, 0.78),
             sidebar_bg: rgba(255, 255, 255, 0.24),
-            window_tint: rgba(255, 255, 255, 0.16),
             divider: rgba(8, 18, 28, 0.08),
             hover_bg: rgba(8, 18, 28, 0.06),
             nav_active_bg: rgba(0, 120, 212, 0.12),
             switch_off: rgba(8, 18, 28, 0.17),
             track: rgba(8, 18, 28, 0.13),
             thumb: rgba(255, 255, 255, 1.0),
-            chip_bg: rgba(255, 255, 255, 0.52),
+            chip_bg: rgba(255, 255, 255, 0.58),
             chip_border: rgba(8, 18, 28, 0.10),
             chip_text: rgba(8, 18, 28, 0.66),
             app_mark_bg: rgba(18, 28, 38, 0.96),
@@ -155,6 +174,7 @@ fn palette(light: bool) -> Palette {
             app_mark_ink: rgba(76, 194, 255, 1.0),
             close_hover: rgba(226, 17, 35, 0.94),
             success: rgba(42, 160, 94, 1.0),
+            panel_bg: rgba(250, 252, 255, 0.97),
         }
     } else {
         Palette {
@@ -166,7 +186,6 @@ fn palette(light: bool) -> Palette {
             card_bg: rgba(255, 255, 255, 0.055),
             card_border: rgba(255, 255, 255, 0.10),
             sidebar_bg: rgba(0, 0, 0, 0.16),
-            window_tint: rgba(8, 12, 18, 0.24),
             divider: rgba(255, 255, 255, 0.08),
             hover_bg: rgba(255, 255, 255, 0.07),
             nav_active_bg: rgba(76, 194, 255, 0.13),
@@ -181,6 +200,7 @@ fn palette(light: bool) -> Palette {
             app_mark_ink: rgba(76, 194, 255, 1.0),
             close_hover: rgba(226, 17, 35, 0.94),
             success: rgba(92, 224, 164, 1.0),
+            panel_bg: rgba(26, 32, 42, 0.97),
         }
     }
 }
@@ -192,6 +212,7 @@ struct Painter<'a> {
     hover: Option<Action>,
     active: Option<SliderKind>,
     hotspots: Vec<Hotspot>,
+    lang: Lang,
 }
 
 impl<'a> Painter<'a> {
@@ -393,6 +414,7 @@ impl<'a> Painter<'a> {
         wrap: bool,
         font: PCWSTR,
     ) -> Option<IDWriteTextFormat> {
+        let locale = crate::platform::wide_null(self.lang.code());
         unsafe {
             let format = self
                 .dwrite
@@ -403,7 +425,7 @@ impl<'a> Painter<'a> {
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     size,
-                    w!("zh-CN"),
+                    PCWSTR(locale.as_ptr()),
                 )
                 .ok()?;
             let _ = format.SetTextAlignment(halign);
@@ -432,6 +454,7 @@ impl<'a> Painter<'a> {
         valign: DWRITE_PARAGRAPH_ALIGNMENT,
         wrap: bool,
     ) {
+        let family = crate::platform::wide_null(self.lang.font_family());
         self.text_font(
             text,
             x,
@@ -444,7 +467,7 @@ impl<'a> Painter<'a> {
             halign,
             valign,
             wrap,
-            w!("Microsoft YaHei UI"),
+            PCWSTR(family.as_ptr()),
         );
     }
 
@@ -484,13 +507,14 @@ impl<'a> Painter<'a> {
     }
 
     fn text_width(&self, text: &str, size: f32, weight: DWRITE_FONT_WEIGHT) -> f32 {
+        let family = crate::platform::wide_null(self.lang.font_family());
         let Some(format) = self.make_format(
             size,
             weight,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
-            w!("Microsoft YaHei UI"),
+            PCWSTR(family.as_ptr()),
         ) else {
             return 0.0;
         };
@@ -511,12 +535,12 @@ impl<'a> Painter<'a> {
     }
 
     fn chip(&self, right: f32, center_y: f32, text: &str) {
-        let w = (self.text_width(text, 10.0, DWRITE_FONT_WEIGHT_MEDIUM) + 16.0).max(34.0);
-        let h = 22.0;
+        let w = (self.text_width(text, 10.0, DWRITE_FONT_WEIGHT_MEDIUM) + 18.0).max(36.0);
+        let h = 24.0;
         let x = right - w;
         let y = center_y - h / 2.0;
-        self.fill_round(x, y, w, h, 6.0, self.p.chip_bg);
-        self.stroke_round(x, y, w, h, 6.0, self.p.chip_border, 1.0);
+        self.fill_round(x, y, w, h, h / 2.0, self.p.chip_bg);
+        self.stroke_round(x, y, w, h, h / 2.0, self.p.chip_border, 1.0);
         self.text(
             text,
             x,
@@ -533,16 +557,16 @@ impl<'a> Painter<'a> {
     }
 
     fn card(&self, x: f32, y: f32, w: f32, h: f32) {
-        self.fill_round(x, y, w, h, 14.0, self.p.card_bg);
-        self.stroke_round(x, y, w, h, 14.0, self.p.card_border, 1.0);
+        self.fill_round(x, y, w, h, 16.0, self.p.card_bg);
+        self.stroke_round(x, y, w, h, 16.0, self.p.card_border, 1.0);
     }
 
     fn card_title(&self, x: f32, y: f32, title: &str) {
         self.text(
             title,
-            x + 14.0,
-            y + 10.0,
-            200.0,
+            x + 16.0,
+            y + 12.0,
+            240.0,
             18.0,
             12.0,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -558,7 +582,7 @@ impl<'a> Painter<'a> {
             label,
             x,
             center_y - 12.0,
-            220.0,
+            300.0,
             24.0,
             11.5,
             DWRITE_FONT_WEIGHT_REGULAR,
@@ -570,16 +594,16 @@ impl<'a> Painter<'a> {
     }
 
     fn toggle(&mut self, x: f32, y: f32, on: bool, action: Action) {
-        let w = 40.0;
-        let h = 22.0;
+        let w = 42.0;
+        let h = 24.0;
         let hovered = self.hovered(action);
         if hovered {
-            self.fill_round(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 14.0, self.p.hover_bg);
+            self.fill_round(x - 4.0, y - 4.0, w + 8.0, h + 8.0, 16.0, self.p.hover_bg);
         }
         let bg = if on { self.p.accent } else { self.p.switch_off };
-        self.fill_round(x, y, w, h, 11.0, bg);
-        let thumb_x = if on { x + w - 11.0 } else { x + 11.0 };
-        let thumb_r = if hovered { 8.2 } else { 7.6 };
+        self.fill_round(x, y, w, h, 12.0, bg);
+        let thumb_x = if on { x + w - 12.0 } else { x + 12.0 };
+        let thumb_r = if hovered { 8.6 } else { 8.0 };
         self.fill_ellipse(thumb_x, y + h / 2.0, thumb_r, thumb_r, self.p.thumb);
         self.hotspots.push(Hotspot {
             x: x - 8.0,
@@ -592,26 +616,34 @@ impl<'a> Painter<'a> {
     }
 
     fn segmented(&mut self, x: f32, y: f32, w: f32, h: f32, options: &[(&str, Action, bool)]) {
-        self.fill_round(x, y, w, h, 8.0, self.p.chip_bg);
-        self.stroke_round(x, y, w, h, 8.0, self.p.chip_border, 1.0);
+        let r = h / 2.0;
+        self.fill_round(x, y, w, h, r, self.p.chip_bg);
+        self.stroke_round(x, y, w, h, r, self.p.chip_border, 1.0);
         if options.is_empty() {
             return;
         }
-        let seg_w = (w - 4.0) / options.len() as f32;
+        let seg_w = (w - 6.0) / options.len() as f32;
         for (i, (label, action, selected)) in options.iter().enumerate() {
-            let sx = x + 2.0 + seg_w * i as f32;
-            let rect_w = seg_w - 1.0;
+            let sx = x + 3.0 + seg_w * i as f32;
+            let rect_w = seg_w - 2.0;
             if *selected {
-                self.fill_round(sx, y + 2.0, rect_w, h - 4.0, 6.0, self.p.accent);
+                self.fill_round(sx, y + 3.0, rect_w, h - 6.0, (h - 6.0) / 2.0, self.p.accent);
             } else if self.hovered(*action) {
-                self.fill_round(sx, y + 2.0, rect_w, h - 4.0, 6.0, self.p.hover_bg);
+                self.fill_round(
+                    sx,
+                    y + 3.0,
+                    rect_w,
+                    h - 6.0,
+                    (h - 6.0) / 2.0,
+                    self.p.hover_bg,
+                );
             }
             self.text(
                 label,
                 sx,
-                y + 2.0,
+                y + 3.0,
                 rect_w,
-                h - 4.0,
+                h - 6.0,
                 10.5,
                 if *selected {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD
@@ -650,32 +682,32 @@ impl<'a> Painter<'a> {
         fraction: f32,
     ) {
         let center_y = y + 14.0;
-        let track_x = card_x + 72.0;
-        let value_x = card_x + card_w - 14.0 - 38.0;
-        let track_w = (value_x - 8.0 - track_x).max(24.0);
+        let track_x = card_x + 106.0;
+        let value_x = card_x + card_w - 16.0 - 42.0;
+        let track_w = (value_x - 10.0 - track_x).max(24.0);
         let frac = fraction.clamp(0.0, 1.0);
         let thumb_x = track_x + track_w * frac;
         let active = self.active == Some(kind);
         let hovered = self.hovered(Action::Slider(kind));
 
-        self.row_label(card_x + 14.0, center_y, label);
-        self.fill_round(track_x, center_y - 2.0, track_w, 4.0, 2.0, self.p.track);
+        self.row_label(card_x + 16.0, center_y, label);
+        self.fill_round(track_x, center_y - 2.5, track_w, 5.0, 2.5, self.p.track);
         self.fill_round(
             track_x,
-            center_y - 2.0,
+            center_y - 2.5,
             (track_w * frac).max(0.0),
-            4.0,
-            2.0,
+            5.0,
+            2.5,
             self.p.accent,
         );
-        let thumb_r = if active || hovered { 7.4 } else { 6.4 };
+        let thumb_r = if active || hovered { 7.6 } else { 6.6 };
         if active || hovered {
             self.fill_ellipse(
                 thumb_x,
                 center_y,
-                thumb_r + 3.0,
-                thumb_r + 3.0,
-                scale_alpha(self.p.accent, 0.16),
+                thumb_r + 3.5,
+                thumb_r + 3.5,
+                scale_alpha(self.p.accent, 0.18),
             );
         }
         self.fill_ellipse(thumb_x, center_y, thumb_r, thumb_r, self.p.thumb);
@@ -683,7 +715,7 @@ impl<'a> Painter<'a> {
             value_text,
             value_x,
             y,
-            38.0,
+            42.0,
             28.0,
             10.5,
             DWRITE_FONT_WEIGHT_REGULAR,
@@ -702,21 +734,57 @@ impl<'a> Painter<'a> {
         });
     }
 
-    fn ghost_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, action: Action) {
+    fn fit_button_width(
+        &self,
+        label: &str,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        min_w: f32,
+    ) -> f32 {
+        (self.text_width(label, font_size, weight) + 30.0).max(min_w)
+    }
+
+    fn primary_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, action: Action) {
         let hovered = self.hovered(action);
-        self.fill_round(
-            x,
-            y,
-            w,
-            h,
-            8.0,
-            if hovered {
-                self.p.hover_bg
-            } else {
-                self.p.chip_bg
-            },
+        let r = h / 2.0;
+        if hovered {
+            self.fill_round(
+                x - 1.0,
+                y + 1.0,
+                w + 2.0,
+                h + 2.0,
+                r + 1.0,
+                scale_alpha(self.p.accent, 0.22),
+            );
+        }
+        let top = mix(
+            self.p.accent,
+            rgba(255, 255, 255, 1.0),
+            if hovered { 0.26 } else { 0.14 },
         );
-        self.stroke_round(x, y, w, h, 8.0, self.p.chip_border, 1.0);
+        let bottom = mix(
+            self.p.accent,
+            rgba(0, 0, 0, 1.0),
+            if hovered { 0.04 } else { 0.12 },
+        );
+        if let Some(b) = self.linear_brush(x, y, x, y + h, &[(0.0, top), (1.0, bottom)]) {
+            unsafe {
+                self.ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: x,
+                            top: y,
+                            right: x + w,
+                            bottom: y + h,
+                        },
+                        radiusX: r,
+                        radiusY: r,
+                    },
+                    &b,
+                );
+            }
+        }
+        self.stroke_round(x, y, w, h, r, rgba(255, 255, 255, 0.26), 1.0);
         self.text(
             label,
             x,
@@ -724,8 +792,110 @@ impl<'a> Painter<'a> {
             w,
             h,
             11.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            self.p.accent_ink,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        self.hotspots.push(Hotspot {
+            x,
+            y,
+            w,
+            h,
+            action,
+            track: None,
+        });
+    }
+
+    fn secondary_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, action: Action) {
+        let hovered = self.hovered(action);
+        let r = h / 2.0;
+        let bg = if hovered {
+            scale_alpha(self.p.accent, 0.12)
+        } else {
+            self.p.chip_bg
+        };
+        let border = if hovered {
+            scale_alpha(self.p.accent, 0.50)
+        } else {
+            self.p.chip_border
+        };
+        self.fill_round(x, y, w, h, r, bg);
+        self.stroke_round(x, y, w, h, r, border, 1.0);
+        self.text(
+            label,
+            x,
+            y,
+            w,
+            h,
+            10.8,
             DWRITE_FONT_WEIGHT_MEDIUM,
-            self.p.text,
+            if hovered {
+                self.p.accent_text
+            } else {
+                self.p.text
+            },
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        self.hotspots.push(Hotspot {
+            x,
+            y,
+            w,
+            h,
+            action,
+            track: None,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pill_button(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        label: &str,
+        selected: bool,
+        action: Action,
+    ) {
+        let hovered = self.hovered(action);
+        let r = h / 2.0;
+        let bg = if selected {
+            scale_alpha(self.p.accent, 0.16)
+        } else if hovered {
+            scale_alpha(self.p.accent, 0.09)
+        } else {
+            self.p.chip_bg
+        };
+        let border = if selected {
+            scale_alpha(self.p.accent, 0.55)
+        } else if hovered {
+            scale_alpha(self.p.accent, 0.38)
+        } else {
+            self.p.chip_border
+        };
+        self.fill_round(x, y, w, h, r, bg);
+        self.stroke_round(x, y, w, h, r, border, 1.0);
+        self.text(
+            label,
+            x,
+            y,
+            w,
+            h,
+            10.2,
+            if selected {
+                DWRITE_FONT_WEIGHT_SEMI_BOLD
+            } else {
+                DWRITE_FONT_WEIGHT_MEDIUM
+            },
+            if selected {
+                self.p.accent_text
+            } else {
+                self.p.text
+            },
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
@@ -792,7 +962,6 @@ fn draw_app_mark(p: &Painter<'_>, x: f32, y: f32, size: f32, radius: f32) {
 }
 
 fn draw_titlebar(p: &mut Painter<'_>) {
-    // Brand
     draw_app_mark(p, 18.0, 10.0, 24.0, 7.0);
     p.text(
         "SmartKey",
@@ -811,10 +980,10 @@ fn draw_titlebar(p: &mut Painter<'_>) {
     let sub_x = 50.0 + name_w + 10.0;
     p.fill_rect(sub_x, 15.0, 1.0, 14.0, p.p.divider);
     p.text(
-        "设置",
+        t(p.lang, "app.settings"),
         sub_x + 10.0,
         10.0,
-        60.0,
+        90.0,
         24.0,
         11.5,
         DWRITE_FONT_WEIGHT_REGULAR,
@@ -824,11 +993,10 @@ fn draw_titlebar(p: &mut Painter<'_>) {
         false,
     );
 
-    // Window buttons
     let (mx, my, mw, mh) = MIN_BTN;
     let (cx, cy, cw, ch) = CLOSE_BTN;
     if p.hovered(Action::Minimize) {
-        p.fill_round(mx, my, mw, mh, 7.0, p.p.hover_bg);
+        p.fill_round(mx, my, mw, mh, 8.0, p.p.hover_bg);
     }
     let m_icon_color = if p.hovered(Action::Minimize) {
         p.p.text
@@ -848,7 +1016,7 @@ fn draw_titlebar(p: &mut Painter<'_>) {
     });
 
     if p.hovered(Action::Close) {
-        p.fill_round(cx, cy, cw, ch, 7.0, p.p.close_hover);
+        p.fill_round(cx, cy, cw, ch, 8.0, p.p.close_hover);
     }
     let c_icon_color = if p.hovered(Action::Close) {
         rgba(255, 255, 255, 1.0)
@@ -918,12 +1086,12 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     let items = [
-        (Page::General, "常规", None),
-        (Page::Osd, "锁键提示", Some("OSD")),
-        (Page::About, "关于", None),
+        (Page::General, t(p.lang, "nav.general")),
+        (Page::Osd, t(p.lang, "nav.osd")),
+        (Page::About, t(p.lang, "nav.about")),
     ];
     let mut y = TITLE_H + 18.0;
-    for (page, label, badge) in items {
+    for (page, label) in items {
         let x = 12.0;
         let w = 166.0;
         let h = 36.0;
@@ -941,7 +1109,7 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
             label,
             x + 34.0,
             y,
-            110.0,
+            w - 44.0,
             h,
             12.0,
             if active {
@@ -954,25 +1122,6 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
         );
-        if let Some(badge) = badge {
-            let bx = x + w - 10.0 - 30.0;
-            let by = y + (h - 16.0) / 2.0;
-            p.fill_round(bx, by, 30.0, 16.0, 4.0, scale_alpha(p.p.accent, 0.12));
-            p.stroke_round(bx, by, 30.0, 16.0, 4.0, scale_alpha(p.p.accent, 0.30), 1.0);
-            p.text(
-                badge,
-                bx,
-                by,
-                30.0,
-                16.0,
-                8.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                p.p.accent_text,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                false,
-            );
-        }
         p.hotspots.push(Hotspot {
             x,
             y,
@@ -984,13 +1133,12 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         y += h + 4.0;
     }
 
-    // Status card
     let sx = 12.0;
     let sy = WINDOW_H - 52.0;
     let sw = 166.0;
     let sh = 38.0;
-    p.fill_round(sx, sy, sw, sh, 10.0, p.p.card_bg);
-    p.stroke_round(sx, sy, sw, sh, 10.0, p.p.card_border, 1.0);
+    p.fill_round(sx, sy, sw, sh, 12.0, p.p.card_bg);
+    p.stroke_round(sx, sy, sw, sh, 12.0, p.p.card_border, 1.0);
     p.fill_ellipse(
         sx + 16.0,
         sy + sh / 2.0,
@@ -1000,12 +1148,12 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
     p.fill_ellipse(sx + 16.0, sy + sh / 2.0, 3.2, 3.2, p.p.success);
     p.text(
-        "后台运行中",
+        t(p.lang, "status.running"),
         sx + 28.0,
         sy,
         sw - 36.0,
         sh,
-        11.0,
+        10.5,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         p.p.text,
         DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -1033,7 +1181,7 @@ fn draw_page_header(p: &mut Painter<'_>, eyebrow: &str, title: &str, show_reset:
         title,
         cx,
         71.0,
-        320.0,
+        360.0,
         30.0,
         22.0,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -1043,12 +1191,14 @@ fn draw_page_header(p: &mut Painter<'_>, eyebrow: &str, title: &str, show_reset:
         false,
     );
     if show_reset {
-        p.ghost_button(
-            cx + 526.0 - 86.0,
-            70.0,
-            86.0,
-            28.0,
-            "恢复默认",
+        let reset = t(p.lang, "action.reset");
+        let bw = p.fit_button_width(reset, 10.8, DWRITE_FONT_WEIGHT_MEDIUM, 96.0);
+        p.secondary_button(
+            cx + 526.0 - bw,
+            68.0,
+            bw,
+            30.0,
+            reset,
             Action::ResetDefaults,
         );
     }
@@ -1058,607 +1208,117 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let cx = 212.0;
     let cw = 526.0;
     let cfg = state.config;
-
-    // Startup card
-    let y = 106.0;
-    let h = 150.0;
-    p.card(cx, y, cw, h);
-    p.card_title(cx, y, "启动");
-    let mut row_y = y + 34.0;
-    p.row_label(cx + 14.0, row_y + 18.0, "开机自动启动");
-    p.toggle(
-        cx + cw - 14.0 - 40.0,
-        row_y + 7.0,
-        cfg.general.auto_start,
-        Action::ToggleAutoStart,
+    draw_page_header(
+        p,
+        t(p.lang, "page.general.eyebrow"),
+        t(p.lang, "page.general.title"),
+        true,
     );
-    p.fill_rect(cx + 14.0, row_y + 35.0, cw - 28.0, 1.0, p.p.divider);
-    row_y += 36.0;
-    p.row_label(cx + 14.0, row_y + 18.0, "单实例运行");
-    p.chip(cx + cw - 14.0, row_y + 18.0, "已开启");
-    p.fill_rect(cx + 14.0, row_y + 35.0, cw - 28.0, 1.0, p.p.divider);
-    row_y += 36.0;
-    p.row_label(cx + 14.0, row_y + 18.0, "减少动画");
-    p.chip(cx + cw - 14.0, row_y + 18.0, "跟随系统");
 
-    // Language card
-    let y = 106.0 + h + 10.0;
-    let h = 88.0;
-    p.card(cx, y, cw, h);
-    p.card_title(cx, y, "语言");
-    let row_y = y + 34.0;
-    p.row_label(cx + 14.0, row_y + 18.0, "界面语言");
-    p.chip(cx + cw - 14.0, row_y + 18.0, "简体中文");
-
-    // Update card
-    let y = y + h + 10.0;
-    let h = 88.0;
-    p.card(cx, y, cw, h);
-    p.card_title(cx, y, "更新");
-    let row_y = y + 34.0;
-    p.row_label(cx + 14.0, row_y + 18.0, "当前版本");
-    p.chip(
-        cx + cw - 14.0,
-        row_y + 18.0,
-        &format!("v{}", env!("CARGO_PKG_VERSION")),
-    );
-    p.ghost_button(
-        cx + cw - 14.0 - 84.0,
-        y + 8.0,
-        84.0,
-        24.0,
-        "检查更新",
-        Action::CheckUpdates,
-    );
+    let row_h = 64.0;
+    let mut y = 118.0;
+    let rows = 4;
+    // One flat list: no card grouping.
+    for i in 0..rows {
+        if i > 0 {
+            p.fill_rect(cx + 14.0, y, cw - 28.0, 1.0, p.p.divider);
+        }
+        let cy = y + row_h / 2.0;
+        match i {
+            0 => {
+                p.row_label(cx + 14.0, cy, t(p.lang, "general.autostart"));
+                p.toggle(
+                    cx + cw - 14.0 - 42.0,
+                    cy - 12.0,
+                    cfg.general.auto_start,
+                    Action::ToggleAutoStart,
+                );
+            }
+            1 => {
+                p.row_label(cx + 14.0, cy, t(p.lang, "general.reduced_motion"));
+                p.toggle(
+                    cx + cw - 14.0 - 42.0,
+                    cy - 12.0,
+                    cfg.general.reduced_motion,
+                    Action::ToggleReducedMotion,
+                );
+            }
+            2 => {
+                p.row_label(cx + 14.0, cy, t(p.lang, "general.language"));
+                let bw = 176.0;
+                let bx = cx + cw - 14.0 - bw;
+                let by = cy - 16.0;
+                let open = state.language_open;
+                let hovered = p.hovered(Action::ToggleLanguageMenu);
+                let bg = if open || hovered {
+                    scale_alpha(p.p.accent, 0.12)
+                } else {
+                    p.p.chip_bg
+                };
+                let border = if open || hovered {
+                    scale_alpha(p.p.accent, 0.50)
+                } else {
+                    p.p.chip_border
+                };
+                p.fill_round(bx, by, bw, 32.0, 16.0, bg);
+                p.stroke_round(bx, by, bw, 32.0, 16.0, border, 1.0);
+                p.text(
+                    state.lang.native_name(),
+                    bx + 14.0,
+                    by,
+                    bw - 44.0,
+                    32.0,
+                    10.8,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    if open || hovered {
+                        p.p.accent_text
+                    } else {
+                        p.p.text
+                    },
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    false,
+                );
+                // Chevron
+                let chx = bx + bw - 19.0;
+                let chy = by + 16.0;
+                let cc = if open || hovered {
+                    p.p.accent_text
+                } else {
+                    p.p.text2
+                };
+                if open {
+                    p.line(chx - 4.5, chy + 2.0, chx, chy - 2.5, cc, 1.3);
+                    p.line(chx, chy - 2.5, chx + 4.5, chy + 2.0, cc, 1.3);
+                } else {
+                    p.line(chx - 4.5, chy - 2.0, chx, chy + 2.5, cc, 1.3);
+                    p.line(chx, chy + 2.5, chx + 4.5, chy - 2.0, cc, 1.3);
+                }
+                p.hotspots.push(Hotspot {
+                    x: bx,
+                    y: by,
+                    w: bw,
+                    h: 32.0,
+                    action: Action::ToggleLanguageMenu,
+                    track: None,
+                });
+            }
+            _ => {
+                p.row_label(cx + 14.0, cy, t(p.lang, "general.version"));
+                let check = t(p.lang, "action.check_updates");
+                let btn_w = p.fit_button_width(check, 10.8, DWRITE_FONT_WEIGHT_MEDIUM, 96.0);
+                let btn_x = cx + cw - 14.0 - btn_w;
+                let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
+                p.chip(btn_x - 10.0, cy, &ver);
+                p.secondary_button(btn_x, cy - 15.0, btn_w, 30.0, check, Action::CheckUpdates);
+            }
+        }
+        y += row_h;
+    }
 }
 
-fn fmt_scale(v: f32) -> String {
-    format!("{}%", (v * 100.0).round() as i32)
-}
-
-fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
-    let cfg = state.config;
-    let ov = OsdView::from(cfg);
-    let cx = 212.0;
-    let left_x = cx;
-    let left_w = 282.0;
-    let right_x = cx + left_w + 12.0;
-    let right_w = 232.0;
-
-    // Left: keys card
-    let y = 106.0;
-    let h = 150.0;
-    p.card(left_x, y, left_w, h);
-    p.card_title(left_x, y, "监听按键");
-    let keys = [
-        (LockKey::Caps, "A", "大写锁定", cfg.osd.keys.caps_lock),
-        (LockKey::Num, "1", "数字键盘", cfg.osd.keys.num_lock),
-        (LockKey::Scroll, "⇅", "滚动锁定", cfg.osd.keys.scroll_lock),
-    ];
-    let mut row_y = y + 34.0;
-    for (idx, (key, glyph, label, on)) in keys.iter().enumerate() {
-        if idx > 0 {
-            p.fill_rect(left_x + 14.0, row_y - 1.0, left_w - 28.0, 1.0, p.p.divider);
-        }
-        let cy = row_y + 18.0;
-        let key_x = left_x + 14.0;
-        p.fill_round(key_x, cy - 11.0, 22.0, 22.0, 6.0, p.p.chip_bg);
-        p.stroke_round(key_x, cy - 11.0, 22.0, 22.0, 6.0, p.p.chip_border, 1.0);
-        p.text(
-            glyph,
-            key_x,
-            cy - 11.0,
-            22.0,
-            22.0,
-            if *key == LockKey::Scroll { 11.5 } else { 11.0 },
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            p.p.text2,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-        );
-        p.text(
-            label,
-            left_x + 46.0,
-            row_y,
-            160.0,
-            36.0,
-            12.0,
-            DWRITE_FONT_WEIGHT_REGULAR,
-            p.p.text,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-        );
-        p.toggle(
-            left_x + left_w - 14.0 - 40.0,
-            cy - 11.0,
-            *on,
-            Action::ToggleKey(*key),
-        );
-        row_y += 36.0;
-    }
-
-    // Left: appearance card
-    let y = 106.0 + 150.0 + 10.0;
-    let h = 204.0;
-    p.card(left_x, y, left_w, h);
-    p.card_title(left_x, y, "外观");
-
-    let theme_row_y = y + 34.0;
-    p.row_label(left_x + 14.0, theme_row_y + 17.0, "主题");
-    let seg_w = 144.0;
-    p.segmented(
-        left_x + left_w - 14.0 - seg_w,
-        theme_row_y + 5.0,
-        seg_w,
-        24.0,
-        &[
-            (
-                "系统",
-                Action::Theme(ThemeMode::System),
-                cfg.osd.theme == ThemeMode::System,
-            ),
-            (
-                "深色",
-                Action::Theme(ThemeMode::Dark),
-                cfg.osd.theme == ThemeMode::Dark,
-            ),
-            (
-                "浅色",
-                Action::Theme(ThemeMode::Light),
-                cfg.osd.theme == ThemeMode::Light,
-            ),
-        ],
-    );
-
-    let mut sy = y + 68.0;
-    p.slider_row(
-        left_x,
-        left_w,
-        sy,
-        "尺寸",
-        SliderKind::Scale,
-        &fmt_scale(ov.scale),
-        preview_fraction(SliderKind::Scale, &ov),
-    );
-    sy += 28.0;
-    p.slider_row(
-        left_x,
-        left_w,
-        sy,
-        "透明度",
-        SliderKind::Opacity,
-        &format!("{}%", (ov.opacity * 100.0).round() as i32),
-        preview_fraction(SliderKind::Opacity, &ov),
-    );
-    sy += 28.0;
-    p.slider_row(
-        left_x,
-        left_w,
-        sy,
-        "模糊度",
-        SliderKind::Blur,
-        &format!("{}%", ov.blur_percent),
-        preview_fraction(SliderKind::Blur, &ov),
-    );
-    sy += 28.0;
-    // Real glass row
-    let cy = sy + 17.0;
-    p.row_label(left_x + 14.0, cy, "真实玻璃");
-    let label_w = p.text_width("真实玻璃", 11.5, DWRITE_FONT_WEIGHT_REGULAR);
-    let badge_x = left_x + 14.0 + label_w + 6.0;
-    p.fill_round(
-        badge_x,
-        cy - 7.5,
-        28.0,
-        15.0,
-        4.0,
-        scale_alpha(p.p.accent, 0.12),
-    );
-    p.text(
-        "实验",
-        badge_x,
-        cy - 7.5,
-        28.0,
-        15.0,
-        8.5,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        p.p.accent_text,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    p.toggle(
-        left_x + left_w - 14.0 - 40.0,
-        cy - 11.0,
-        cfg.osd.real_glass,
-        Action::ToggleRealGlass,
-    );
-
-    // Right: preview card
-    let py = 106.0;
-    let ph = 238.0;
-    p.card(right_x, py, right_w, ph);
-    p.card_title(right_x, py, "实时预览");
-    // LIVE chip
-    let live_w = 42.0;
-    let lx = right_x + right_w - 14.0 - live_w;
-    let ly = py + 11.0;
-    p.fill_round(lx, ly, live_w, 16.0, 4.0, scale_alpha(p.p.accent, 0.10));
-    p.fill_ellipse(lx + 8.0, ly + 8.0, 2.2, 2.2, p.p.success);
-    p.text(
-        "LIVE",
-        lx + 12.0,
-        ly,
-        live_w - 14.0,
-        16.0,
-        8.5,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        p.p.accent_text,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-
-    let stage_x = right_x + 12.0;
-    let stage_y = py + 34.0;
-    let stage_w = right_w - 24.0;
-    let stage_h = 124.0;
-    p.fill_round(
-        stage_x,
-        stage_y,
-        stage_w,
-        stage_h,
-        12.0,
-        rgba(9, 15, 23, 0.94),
-    );
-    p.stroke_round(
-        stage_x,
-        stage_y,
-        stage_w,
-        stage_h,
-        12.0,
-        rgba(255, 255, 255, 0.14),
-        1.0,
-    );
-    if let Some(g) = p.radial_brush(
-        stage_x + stage_w * 0.26,
-        stage_y + stage_h * 0.34,
-        58.0,
-        46.0,
-        &[
-            (0.0, rgba(60, 180, 255, 0.42)),
-            (0.55, rgba(60, 180, 255, 0.14)),
-            (1.0, rgba(60, 180, 255, 0.0)),
-        ],
-    ) {
-        let r = D2D_RECT_F {
-            left: stage_x,
-            top: stage_y,
-            right: stage_x + stage_w,
-            bottom: stage_y + stage_h,
-        };
-        unsafe { p.ctx.FillRectangle(&r, &g) };
-    }
-    if let Some(g) = p.radial_brush(
-        stage_x + stage_w * 0.78,
-        stage_y + stage_h * 0.72,
-        54.0,
-        44.0,
-        &[
-            (0.0, rgba(150, 96, 255, 0.34)),
-            (0.55, rgba(150, 96, 255, 0.10)),
-            (1.0, rgba(150, 96, 255, 0.0)),
-        ],
-    ) {
-        let r = D2D_RECT_F {
-            left: stage_x,
-            top: stage_y,
-            right: stage_x + stage_w,
-            bottom: stage_y + stage_h,
-        };
-        unsafe { p.ctx.FillRectangle(&r, &g) };
-    }
-
-    let light = match cfg.osd.theme {
-        ThemeMode::System => state.system_light,
-        ThemeMode::Dark => false,
-        ThemeMode::Light => true,
-    };
-    draw_preview_card(p, stage_x, stage_y, stage_w, stage_h, state, light);
-
-    // Preview key buttons
-    let btn_y = stage_y + stage_h + 6.0;
-    let gap = 5.0;
-    let bw = (stage_w - gap * 2.0) / 3.0;
-    let mut bx = stage_x;
-    for (key, label) in [
-        (LockKey::Caps, "Caps"),
-        (LockKey::Num, "Num"),
-        (LockKey::Scroll, "Scroll"),
-    ] {
-        let selected = state.preview_key == key;
-        let action = Action::PreviewKey(key);
-        let hovered = p.hovered(action);
-        p.fill_round(
-            bx,
-            btn_y,
-            bw,
-            26.0,
-            8.0,
-            if selected {
-                scale_alpha(p.p.accent, 0.16)
-            } else if hovered {
-                p.p.hover_bg
-            } else {
-                p.p.chip_bg
-            },
-        );
-        p.stroke_round(
-            bx,
-            btn_y,
-            bw,
-            26.0,
-            8.0,
-            if selected {
-                scale_alpha(p.p.accent, 0.45)
-            } else {
-                p.p.chip_border
-            },
-            1.0,
-        );
-        p.text(
-            label,
-            bx,
-            btn_y,
-            bw,
-            26.0,
-            10.5,
-            if selected {
-                DWRITE_FONT_WEIGHT_SEMI_BOLD
-            } else {
-                DWRITE_FONT_WEIGHT_MEDIUM
-            },
-            if selected { p.p.accent_text } else { p.p.text2 },
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-        );
-        p.hotspots.push(Hotspot {
-            x: bx,
-            y: btn_y,
-            w: bw,
-            h: 26.0,
-            action,
-            track: None,
-        });
-        bx += bw + gap;
-    }
-
-    // Desktop preview button
-    let db_y = btn_y + 26.0 + 6.0;
-    let hovered = p.hovered(Action::DesktopPreview);
-    let fill = if hovered {
-        if light {
-            rgba(0, 108, 192, 1.0)
-        } else {
-            rgba(120, 214, 255, 1.0)
-        }
-    } else {
-        p.p.accent
-    };
-    p.fill_round(stage_x, db_y, stage_w, 30.0, 9.0, fill);
-    p.text(
-        "在桌面预览",
-        stage_x,
-        db_y,
-        stage_w,
-        30.0,
-        11.5,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        p.p.accent_ink,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    p.hotspots.push(Hotspot {
-        x: stage_x,
-        y: db_y,
-        w: stage_w,
-        h: 30.0,
-        action: Action::DesktopPreview,
-        track: None,
-    });
-
-    // Right: behavior card
-    let by = py + ph + 10.0;
-    let bh = 142.0;
-    p.card(right_x, by, right_w, bh);
-    p.card_title(right_x, by, "行为");
-    let mut sy = by + 30.0;
-    p.slider_row(
-        right_x,
-        right_w,
-        sy,
-        "停留时长",
-        SliderKind::Duration,
-        &format!("{}ms", ov.duration_ms),
-        preview_fraction(SliderKind::Duration, &ov),
-    );
-    sy += 28.0;
-    let cy = sy + 15.0;
-    p.row_label(right_x + 14.0, cy, "显示器");
-    let mon_w = 114.0;
-    p.segmented(
-        right_x + right_w - 14.0 - mon_w,
-        sy + 3.0,
-        mon_w,
-        24.0,
-        &[
-            (
-                "前台",
-                Action::Monitor(MonitorStrategy::Foreground),
-                cfg.osd.monitor == MonitorStrategy::Foreground,
-            ),
-            (
-                "主屏",
-                Action::Monitor(MonitorStrategy::Primary),
-                cfg.osd.monitor == MonitorStrategy::Primary,
-            ),
-            (
-                "光标",
-                Action::Monitor(MonitorStrategy::Cursor),
-                cfg.osd.monitor == MonitorStrategy::Cursor,
-            ),
-        ],
-    );
-    sy += 30.0;
-    p.slider_row(
-        right_x,
-        right_w,
-        sy,
-        "距底部",
-        SliderKind::Offset,
-        &format!("{}dp", ov.offset_bottom_dp),
-        preview_fraction(SliderKind::Offset, &ov),
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_preview_card(
-    p: &mut Painter<'_>,
-    stage_x: f32,
-    stage_y: f32,
-    stage_w: f32,
-    stage_h: f32,
-    state: &ViewState<'_>,
-    light: bool,
-) {
-    let cfg = state.config;
-    let alpha = cfg.osd.opacity.clamp(0.0, 1.0);
-    let f = (0.56_f32)
-        .max(0.56 * cfg.osd.scale.clamp(0.8, 1.5))
-        .min(0.80);
-    let cw = 180.0 * f;
-    let ch = 140.0 * f;
-    let cx = stage_x + (stage_w - cw) / 2.0;
-    let cy = stage_y + (stage_h - ch) / 2.0;
-    let radius = 24.0 * f;
-
-    let key = state.preview_key;
-    let on = state.preview_on;
-    let title = key.title();
-    let state_text = if on { "已开启" } else { "已关闭" };
-
-    // Soft shadow behind the mini card.
-    p.fill_round(
-        cx - 4.0,
-        cy + 2.0,
-        cw + 8.0,
-        ch + 6.0,
-        radius + 2.0,
-        rgba(0, 0, 0, 0.22 * alpha),
-    );
-
-    // Base tint + highlight.
-    if light {
-        p.fill_round(cx, cy, cw, ch, radius, rgba(236, 246, 255, 0.62 * alpha));
-        let g = p.linear_brush(
-            cx,
-            cy,
-            cx + cw,
-            cy + ch,
-            &[
-                (0.0, rgba(255, 255, 255, 0.34 * alpha)),
-                (0.42, rgba(255, 255, 255, 0.10 * alpha)),
-                (0.56, rgba(200, 240, 255, 0.16 * alpha)),
-                (1.0, rgba(255, 255, 255, 0.04 * alpha)),
-            ],
-        );
-        if let Some(g) = g {
-            let r = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: cx,
-                    top: cy,
-                    right: cx + cw,
-                    bottom: cy + ch,
-                },
-                radiusX: radius,
-                radiusY: radius,
-            };
-            unsafe { p.ctx.FillRoundedRectangle(&r, &g) };
-        }
-        p.stroke_round(
-            cx,
-            cy,
-            cw,
-            ch,
-            radius,
-            rgba(255, 255, 255, 0.92 * alpha),
-            (1.1 * f).max(0.8),
-        );
-    } else {
-        p.fill_round(cx, cy, cw, ch, radius, rgba(10, 16, 24, 0.66 * alpha));
-        let g = p.linear_brush(
-            cx,
-            cy,
-            cx + cw,
-            cy + ch,
-            &[
-                (0.0, rgba(255, 255, 255, 0.12 * alpha)),
-                (0.45, rgba(255, 255, 255, 0.03 * alpha)),
-                (0.60, rgba(255, 255, 255, 0.02 * alpha)),
-                (1.0, rgba(76, 194, 255, 0.06 * alpha)),
-            ],
-        );
-        if let Some(g) = g {
-            let r = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: cx,
-                    top: cy,
-                    right: cx + cw,
-                    bottom: cy + ch,
-                },
-                radiusX: radius,
-                radiusY: radius,
-            };
-            unsafe { p.ctx.FillRoundedRectangle(&r, &g) };
-        }
-        p.stroke_round(
-            cx,
-            cy,
-            cw,
-            ch,
-            radius,
-            rgba(255, 255, 255, 0.34 * alpha),
-            (1.0 * f).max(0.7),
-        );
-    }
-
-    // Status dot
-    let dot_x = cx + cw - 18.0 * f;
-    let dot_y = cy + 18.0 * f;
-    if on {
-        p.fill_ellipse(
-            dot_x,
-            dot_y,
-            7.0 * f,
-            7.0 * f,
-            rgba(76, 194, 255, 0.16 * alpha),
-        );
-        p.fill_ellipse(dot_x, dot_y, 3.0 * f, 3.0 * f, rgba(76, 194, 255, alpha));
-    } else {
-        let c = if light {
-            rgba(12, 22, 32, 0.24 * alpha)
-        } else {
-            rgba(255, 255, 255, 0.22 * alpha)
-        };
-        p.fill_ellipse(dot_x, dot_y, 3.0 * f, 3.0 * f, c);
-    }
-
-    // Glyph
-    let glyph = match key {
+fn key_glyph(key: LockKey, on: bool) -> &'static str {
+    match key {
         LockKey::Caps => {
             if on {
                 "A"
@@ -1667,67 +1327,423 @@ fn draw_preview_card(
             }
         }
         LockKey::Num => "1",
-        LockKey::Scroll => "⇅",
+        LockKey::Scroll => "\u{21C5}",
+    }
+}
+
+fn key_title(lang: Lang, key: LockKey) -> &'static str {
+    match key {
+        LockKey::Caps => t(lang, "osd.title.caps"),
+        LockKey::Num => t(lang, "osd.title.num"),
+        LockKey::Scroll => t(lang, "osd.title.scroll"),
+    }
+}
+
+fn key_english(key: LockKey) -> &'static str {
+    match key {
+        LockKey::Caps => "Caps Lock",
+        LockKey::Num => "Num Lock",
+        LockKey::Scroll => "Scroll Lock",
+    }
+}
+
+fn key_enabled(cfg: &Config, key: LockKey) -> bool {
+    match key {
+        LockKey::Caps => cfg.osd.keys.caps_lock,
+        LockKey::Num => cfg.osd.keys.num_lock,
+        LockKey::Scroll => cfg.osd.keys.scroll_lock,
+    }
+}
+
+fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &ViewState<'_>) {
+    let radius = 12.0;
+    let rounded = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        },
+        radiusX: radius,
+        radiusY: radius,
     };
-    let (font, glyph_size, glyph_weight) = match key {
-        LockKey::Scroll => (w!("Segoe UI Symbol"), 52.0 * f, DWRITE_FONT_WEIGHT_REGULAR),
-        _ => (
-            w!("Segoe UI Variable Display"),
-            62.0 * f,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        ),
+    let preview_light = match state.config.osd.theme {
+        ThemeMode::System => state.system_light,
+        ThemeMode::Dark => false,
+        ThemeMode::Light => true,
     };
-    let glyph_color = if light {
-        rgba(3, 13, 22, alpha)
+
+    // Rounded clip via a layer with a rounded-rectangle geometry mask.
+    let layer_ready = unsafe {
+        let factory = p.ctx.GetFactory().ok();
+        let geom = factory.and_then(|f| {
+            f.CreateRoundedRectangleGeometry(&rounded)
+                .ok()
+                .and_then(|g| g.cast::<ID2D1Geometry>().ok())
+        });
+        let layer = p.ctx.CreateLayer(None).ok();
+        match (geom, layer) {
+            (Some(geom), Some(layer)) => {
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: rounded.rect,
+                    geometricMask: ManuallyDrop::new(Some(geom)),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                p.ctx.PushLayer(&params, &layer);
+                true
+            }
+            _ => false,
+        }
+    };
+
+    if preview_light {
+        // Light: luminous rainbow diagonal bands over a cool white base.
+        if let Some(b) = p.linear_brush(
+            x,
+            y,
+            x + w,
+            y + h,
+            &[
+                (0.0, rgba(243, 247, 255, 1.0)),
+                (0.5, rgba(224, 236, 255, 1.0)),
+                (1.0, rgba(206, 225, 255, 1.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&rounded, &b);
+            }
+        }
+        // Diagonal rainbow ribbon.
+        let bands: [(f32, f32, D2D1_COLOR_F); 5] = [
+            (-26.0, 54.0, rgba(255, 156, 92, 0.58)),
+            (20.0, 48.0, rgba(255, 214, 102, 0.56)),
+            (62.0, 52.0, rgba(94, 226, 214, 0.52)),
+            (108.0, 54.0, rgba(96, 160, 255, 0.52)),
+            (156.0, 58.0, rgba(170, 128, 255, 0.46)),
+        ];
+        for (off, width, color) in bands {
+            p.line(
+                x + off,
+                y + h + 4.0,
+                x + off + h + 8.0,
+                y - 4.0,
+                color,
+                width,
+            );
+        }
+        // Fine white diagonal lines.
+        let mut off = -h;
+        while off < w + h {
+            p.line(
+                x + off,
+                y + h,
+                x + off + h,
+                y,
+                rgba(255, 255, 255, 0.42),
+                1.0,
+            );
+            off += 30.0;
+        }
+        // Soft radial light blooms.
+        for (cx, cy, rx, ry, color) in [
+            (0.12, 0.18, 0.34, 0.70, rgba(255, 255, 255, 0.62)),
+            (0.76, 0.10, 0.36, 0.74, rgba(255, 196, 128, 0.42)),
+            (0.88, 0.86, 0.36, 0.72, rgba(110, 170, 255, 0.40)),
+            (0.38, 0.94, 0.32, 0.58, rgba(120, 232, 222, 0.32)),
+        ] {
+            if let Some(b) = p.radial_brush(
+                x + w * cx,
+                y + h * cy,
+                w * rx,
+                h * ry,
+                &[(0.0, color), (1.0, scale_alpha(color, 0.0))],
+            ) {
+                unsafe {
+                    p.ctx.FillRectangle(
+                        &D2D_RECT_F {
+                            left: x,
+                            top: y,
+                            right: x + w,
+                            bottom: y + h,
+                        },
+                        &b,
+                    );
+                }
+            }
+        }
     } else {
-        rgba(255, 255, 255, 0.98 * alpha)
+        // Dark: deep gradient, colored blooms and fine white diagonal lines.
+        p.fill_round(x, y, w, h, radius, rgba(8, 16, 28, 1.0));
+        if let Some(b) = p.linear_brush(
+            x,
+            y,
+            x + w,
+            y + h,
+            &[
+                (0.0, rgba(10, 22, 38, 1.0)),
+                (0.55, rgba(14, 26, 44, 1.0)),
+                (1.0, rgba(10, 18, 32, 1.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRectangle(
+                    &D2D_RECT_F {
+                        left: x,
+                        top: y,
+                        right: x + w,
+                        bottom: y + h,
+                    },
+                    &b,
+                );
+            }
+        }
+        // Subtle diagonal color ribbons.
+        let bands: [(f32, f32, D2D1_COLOR_F); 3] = [
+            (-10.0, 62.0, rgba(56, 189, 248, 0.16)),
+            (78.0, 58.0, rgba(251, 146, 60, 0.13)),
+            (170.0, 66.0, rgba(139, 92, 246, 0.14)),
+        ];
+        for (off, width, color) in bands {
+            p.line(
+                x + off,
+                y + h + 4.0,
+                x + off + h + 8.0,
+                y - 4.0,
+                color,
+                width,
+            );
+        }
+        let mut off = -h;
+        while off < w + h {
+            p.line(
+                x + off,
+                y + h,
+                x + off + h,
+                y,
+                rgba(255, 255, 255, 0.08),
+                1.0,
+            );
+            off += 26.0;
+        }
+        for (cx, cy, rx, ry, color) in [
+            (0.18, 0.22, 0.38, 0.72, rgba(56, 189, 248, 0.42)),
+            (0.72, 0.12, 0.34, 0.68, rgba(251, 146, 60, 0.38)),
+            (0.92, 0.82, 0.38, 0.72, rgba(59, 130, 246, 0.42)),
+            (0.36, 0.92, 0.34, 0.60, rgba(168, 85, 247, 0.34)),
+        ] {
+            if let Some(b) = p.radial_brush(
+                x + w * cx,
+                y + h * cy,
+                w * rx,
+                h * ry,
+                &[(0.0, color), (1.0, scale_alpha(color, 0.0))],
+            ) {
+                unsafe {
+                    p.ctx.FillRectangle(
+                        &D2D_RECT_F {
+                            left: x,
+                            top: y,
+                            right: x + w,
+                            bottom: y + h,
+                        },
+                        &b,
+                    );
+                }
+            }
+        }
+    }
+
+    // Mini OSD card in the center of the stage.
+    let factor = 0.8 + 0.2 * state.config.osd.scale;
+    let mw = 98.0 * factor;
+    let mh = 76.0 * factor;
+    let mx = x + (w - mw) / 2.0;
+    let my = y + (h - mh) / 2.0;
+    let mr = 16.0 * factor;
+    let op = state.config.osd.opacity;
+    let mini_light = preview_light;
+    // Soft shadow under the card.
+    p.fill_round(
+        mx - 1.0,
+        my + 2.0,
+        mw + 2.0,
+        mh + 2.0,
+        mr + 1.0,
+        rgba(0, 0, 0, if mini_light { 0.10 } else { 0.28 } * op),
+    );
+    let base = if mini_light {
+        rgba(246, 251, 255, 0.42 * op)
+    } else {
+        rgba(8, 14, 24, 0.56 * op)
+    };
+    p.fill_round(mx, my, mw, mh, mr, base);
+    // Top-left highlight and bottom-right tint.
+    if let Some(b) = p.radial_brush(
+        mx + mw * 0.18,
+        my + mh * 0.08,
+        mw * 0.72,
+        mh * 0.66,
+        &[
+            (
+                0.0,
+                rgba(255, 255, 255, if mini_light { 0.42 } else { 0.16 } * op),
+            ),
+            (1.0, rgba(255, 255, 255, 0.0)),
+        ],
+    ) {
+        unsafe {
+            p.ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: mx,
+                        top: my,
+                        right: mx + mw,
+                        bottom: my + mh,
+                    },
+                    radiusX: mr,
+                    radiusY: mr,
+                },
+                &b,
+            );
+        }
+    }
+    // Diagonal liquid highlight.
+    if let Some(b) = p.linear_brush(
+        mx,
+        my,
+        mx + mw,
+        my + mh,
+        &[
+            (0.0, rgba(255, 255, 255, 0.0)),
+            (0.40, rgba(255, 255, 255, 0.0)),
+            (
+                0.48,
+                rgba(255, 255, 255, if mini_light { 0.24 } else { 0.10 } * op),
+            ),
+            (0.56, rgba(255, 255, 255, 0.0)),
+            (1.0, rgba(255, 255, 255, 0.0)),
+        ],
+    ) {
+        unsafe {
+            p.ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: mx,
+                        top: my,
+                        right: mx + mw,
+                        bottom: my + mh,
+                    },
+                    radiusX: mr,
+                    radiusY: mr,
+                },
+                &b,
+            );
+        }
+    }
+    let border = if mini_light {
+        rgba(255, 255, 255, 0.90 * op)
+    } else {
+        rgba(255, 255, 255, 0.36 * op)
+    };
+    p.stroke_round(mx, my, mw, mh, mr, border, 1.0);
+
+    // Status dot.
+    let dot_x = mx + mw - 11.0 * factor;
+    let dot_y = my + 11.0 * factor;
+    let accent = rgba(76, 194, 255, 1.0);
+    if state.preview_on {
+        p.fill_ellipse(
+            dot_x,
+            dot_y,
+            4.6 * factor,
+            4.6 * factor,
+            scale_alpha(accent, 0.18 * op),
+        );
+        p.fill_ellipse(
+            dot_x,
+            dot_y,
+            2.3 * factor,
+            2.3 * factor,
+            scale_alpha(accent, op),
+        );
+    } else {
+        let c = if mini_light {
+            rgba(12, 22, 32, 0.28 * op)
+        } else {
+            rgba(255, 255, 255, 0.24 * op)
+        };
+        p.fill_ellipse(dot_x, dot_y, 2.3 * factor, 2.3 * factor, c);
+    }
+
+    // Glyph.
+    let glyph = key_glyph(state.preview_key, state.preview_on);
+    let glyph_color = if mini_light {
+        rgba(3, 13, 22, op)
+    } else {
+        rgba(255, 255, 255, 0.98 * op)
+    };
+    let (gfont, gsize) = match state.preview_key {
+        LockKey::Scroll => (w!("Segoe UI Symbol"), 30.0 * factor),
+        _ => (w!("Segoe UI Variable Display"), 35.0 * factor),
     };
     p.text_font(
         glyph,
-        cx,
-        cy + 18.0 * f,
-        cw,
-        76.0 * f,
-        glyph_size,
-        glyph_weight,
+        mx,
+        my + 5.0 * factor,
+        mw,
+        42.0 * factor,
+        gsize,
+        if state.preview_key == LockKey::Scroll {
+            DWRITE_FONT_WEIGHT_REGULAR
+        } else {
+            DWRITE_FONT_WEIGHT_SEMI_BOLD
+        },
         glyph_color,
         DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
-        font,
+        gfont,
     );
 
-    // Meta row
-    let title_size = 12.0 * f;
-    let title_color = if light {
-        rgba(3, 10, 18, 0.90 * alpha)
+    // Meta row.
+    let title = key_title(p.lang, state.preview_key);
+    let state_text = if state.preview_on {
+        t(p.lang, "osd.state.on")
     } else {
-        rgba(255, 255, 255, 0.66 * alpha)
+        t(p.lang, "osd.state.off")
     };
-    let state_color = if on {
-        if light {
-            rgba(0, 79, 148, alpha)
+    let title_color = if mini_light {
+        rgba(3, 10, 18, 0.90 * op)
+    } else {
+        rgba(255, 255, 255, 0.70 * op)
+    };
+    let state_color = if state.preview_on {
+        if mini_light {
+            rgba(0, 79, 148, op)
         } else {
-            rgba(76, 194, 255, alpha)
+            scale_alpha(accent, op)
         }
-    } else if light {
-        rgba(3, 10, 18, 0.76 * alpha)
+    } else if mini_light {
+        rgba(3, 10, 18, 0.76 * op)
     } else {
-        rgba(255, 255, 255, 0.44 * alpha)
+        rgba(255, 255, 255, 0.46 * op)
     };
-    let gap = 5.0 * f;
-    let title_w = p.text_width(title, title_size, DWRITE_FONT_WEIGHT_REGULAR);
-    let state_w = p.text_width(state_text, title_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    let total = title_w + state_w + gap;
-    let start_x = cx + (cw - total) / 2.0;
-    let meta_y = cy + 95.0 * f;
+    let title_w = p.text_width(title, 7.4 * factor, DWRITE_FONT_WEIGHT_REGULAR);
+    let state_w = p.text_width(state_text, 7.4 * factor, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    let gap = 4.0 * factor;
+    let start_x = mx + (mw - (title_w + gap + state_w)) / 2.0;
+    let meta_y = my + mh - 20.0 * factor;
     p.text(
         title,
         start_x,
         meta_y,
         title_w + 4.0,
-        20.0 * f,
-        title_size,
+        14.0 * factor,
+        7.4 * factor,
         DWRITE_FONT_WEIGHT_REGULAR,
         title_color,
         DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -1739,8 +1755,8 @@ fn draw_preview_card(
         start_x + title_w + gap,
         meta_y,
         state_w + 4.0,
-        20.0 * f,
-        title_size,
+        14.0 * factor,
+        7.4 * factor,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         state_color,
         DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -1748,227 +1764,651 @@ fn draw_preview_card(
         false,
     );
 
-    // Clicking the card toggles the previewed state.
-    p.hotspots.push(Hotspot {
-        x: cx,
-        y: cy,
-        w: cw,
-        h: ch,
-        action: Action::PreviewKey(key),
-        track: None,
-    });
+    if layer_ready {
+        unsafe {
+            p.ctx.PopLayer();
+        }
+    }
 }
 
-fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
-    let _ = state;
+fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let cx = 212.0;
     let cw = 526.0;
-    let col_w = (cw - 12.0) / 2.0;
+    let cfg = state.config;
+    let lang = p.lang;
+    let view = OsdView::from(cfg);
+    draw_page_header(p, "SmartKey", t(lang, "nav.osd"), true);
 
-    // Hero row
-    draw_app_mark(p, cx, 108.0, 44.0, 12.0);
+    // Card 1: keys to watch.
+    let y = 104.0;
+    let h = 132.0;
+    p.card(cx, y, cw, h);
+    p.card_title(cx, y, t(lang, "osd.keys"));
+    let keys = [LockKey::Caps, LockKey::Num, LockKey::Scroll];
+    for (i, key) in keys.iter().enumerate() {
+        let row_y = y + 34.0 + i as f32 * 30.0;
+        // Keycap.
+        p.fill_round(cx + 16.0, row_y + 3.0, 26.0, 24.0, 7.0, p.p.chip_bg);
+        p.stroke_round(
+            cx + 16.0,
+            row_y + 3.0,
+            26.0,
+            24.0,
+            7.0,
+            p.p.chip_border,
+            1.0,
+        );
+        let (glyph, font, weight) = match key {
+            LockKey::Caps => (
+                "A",
+                w!("Segoe UI Variable Display"),
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            ),
+            LockKey::Num => (
+                "1",
+                w!("Segoe UI Variable Display"),
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            ),
+            LockKey::Scroll => (
+                "\u{21C5}",
+                w!("Segoe UI Symbol"),
+                DWRITE_FONT_WEIGHT_REGULAR,
+            ),
+        };
+        p.text_font(
+            glyph,
+            cx + 16.0,
+            row_y + 3.0,
+            26.0,
+            24.0,
+            13.0,
+            weight,
+            p.p.text,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            font,
+        );
+        let main = key_title(lang, *key);
+        let sub = key_english(*key);
+        let has_sub = !main.eq_ignore_ascii_case(sub);
+        if has_sub {
+            p.text(
+                main,
+                cx + 52.0,
+                row_y + 1.0,
+                260.0,
+                16.0,
+                11.2,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                p.p.text,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            );
+            p.text(
+                sub,
+                cx + 52.0,
+                row_y + 15.0,
+                260.0,
+                13.0,
+                9.0,
+                DWRITE_FONT_WEIGHT_REGULAR,
+                p.p.text2,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            );
+        } else {
+            p.text(
+                main,
+                cx + 52.0,
+                row_y + 3.0,
+                260.0,
+                24.0,
+                11.5,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                p.p.text,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            );
+        }
+        p.toggle(
+            cx + cw - 16.0 - 42.0,
+            row_y + 3.0,
+            key_enabled(cfg, *key),
+            Action::ToggleKey(*key),
+        );
+        if i < keys.len() - 1 {
+            p.fill_rect(cx + 52.0, row_y + 29.5, cw - 68.0, 1.0, p.p.divider);
+        }
+    }
+
+    // Card 2: appearance with embedded live preview.
+    let y = 246.0;
+    let h = 382.0;
+    p.card(cx, y, cw, h);
+    p.card_title(cx, y, t(lang, "osd.appearance"));
+
+    // Theme row.
+    let theme_cy = y + 46.0;
+    p.row_label(cx + 16.0, theme_cy, t(lang, "osd.theme"));
+    p.segmented(
+        cx + cw - 16.0 - 216.0,
+        theme_cy - 14.0,
+        216.0,
+        28.0,
+        &[
+            (
+                t(lang, "osd.theme.system"),
+                Action::Theme(ThemeMode::System),
+                cfg.osd.theme == ThemeMode::System,
+            ),
+            (
+                t(lang, "osd.theme.dark"),
+                Action::Theme(ThemeMode::Dark),
+                cfg.osd.theme == ThemeMode::Dark,
+            ),
+            (
+                t(lang, "osd.theme.light"),
+                Action::Theme(ThemeMode::Light),
+                cfg.osd.theme == ThemeMode::Light,
+            ),
+        ],
+    );
+
+    // Sliders.
+    let scale_text = format!("{}%", (view.scale * 100.0).round() as i32);
+    p.slider_row(
+        cx,
+        cw,
+        y + 66.0,
+        t(lang, "osd.scale"),
+        SliderKind::Scale,
+        &scale_text,
+        preview_fraction(SliderKind::Scale, &view),
+    );
+    let opacity_text = format!("{}%", (view.opacity * 100.0).round() as i32);
+    p.slider_row(
+        cx,
+        cw,
+        y + 98.0,
+        t(lang, "osd.opacity"),
+        SliderKind::Opacity,
+        &opacity_text,
+        preview_fraction(SliderKind::Opacity, &view),
+    );
+    let blur_text = format!("{}%", view.blur_percent);
+    p.slider_row(
+        cx,
+        cw,
+        y + 130.0,
+        t(lang, "osd.blur"),
+        SliderKind::Blur,
+        &blur_text,
+        preview_fraction(SliderKind::Blur, &view),
+    );
+
+    // Real glass row (experimental).
+    let glass_cy = y + 177.0;
+    p.row_label(cx + 16.0, glass_cy, t(lang, "osd.real_glass"));
+    let label_w = p.text_width(t(lang, "osd.real_glass"), 11.5, DWRITE_FONT_WEIGHT_REGULAR);
+    let badge = t(lang, "osd.experimental");
+    let bw = (p.text_width(badge, 8.5, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 14.0).max(34.0);
+    let bx = cx + 16.0 + label_w + 8.0;
+    let by = glass_cy - 8.0;
+    p.fill_round(bx, by, bw, 16.0, 8.0, scale_alpha(p.p.accent, 0.12));
+    p.stroke_round(bx, by, bw, 16.0, 8.0, scale_alpha(p.p.accent, 0.30), 1.0);
     p.text(
-        "SmartKey",
-        cx + 56.0,
-        108.0,
+        badge,
+        bx,
+        by,
+        bw,
+        16.0,
+        8.3,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        p.p.accent_text,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    p.toggle(
+        cx + cw - 16.0 - 42.0,
+        glass_cy - 12.0,
+        cfg.osd.real_glass,
+        Action::ToggleRealGlass,
+    );
+
+    p.fill_rect(cx + 16.0, y + 200.0, cw - 32.0, 1.0, p.p.divider);
+
+    // Preview header.
+    p.text(
+        t(lang, "osd.preview"),
+        cx + 16.0,
+        y + 208.0,
         180.0,
-        24.0,
         18.0,
+        11.5,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         p.p.text,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     );
-    p.chip(cx + cw, 120.0, &format!("v{}", env!("CARGO_PKG_VERSION")));
+    let live = "LIVE";
+    let live_w = p.text_width(live, 8.2, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 18.0;
+    let lx = cx + cw - 16.0 - live_w;
+    let ly = y + 210.0;
+    p.fill_round(lx, ly, live_w, 14.0, 7.0, scale_alpha(p.p.accent, 0.14));
+    p.fill_ellipse(lx + 8.0, ly + 7.0, 2.0, 2.0, p.p.accent);
     p.text(
-        "轻量、快速的 Windows 11 锁键提示工具",
-        cx + 56.0,
-        132.0,
-        320.0,
-        18.0,
-        11.0,
+        live,
+        lx + 12.0,
+        ly,
+        live_w - 12.0,
+        14.0,
+        8.0,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        p.p.accent_text,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+
+    // Preview stage with colorful diagonal backdrop.
+    draw_preview_stage(p, cx + 14.0, y + 230.0, cw - 28.0, 104.0, state);
+
+    // Preview keys + desktop preview button.
+    let row_y = y + 342.0;
+    let preview_keys = [
+        (LockKey::Caps, "Caps", Action::PreviewKey(LockKey::Caps)),
+        (LockKey::Num, "Num", Action::PreviewKey(LockKey::Num)),
+        (
+            LockKey::Scroll,
+            "Scroll",
+            Action::PreviewKey(LockKey::Scroll),
+        ),
+    ];
+    let mut kx = cx + 14.0;
+    for (key, label, action) in preview_keys {
+        let kw = if label.len() > 4 { 64.0 } else { 52.0 };
+        p.pill_button(kx, row_y, kw, 30.0, label, state.preview_key == key, action);
+        kx += kw + 8.0;
+    }
+    let desktop_preview = t(lang, "action.desktop_preview");
+    let preview_btn_w =
+        p.fit_button_width(desktop_preview, 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, 122.0);
+    p.primary_button(
+        cx + cw - 14.0 - preview_btn_w,
+        row_y,
+        preview_btn_w,
+        30.0,
+        desktop_preview,
+        Action::DesktopPreview,
+    );
+
+    // Card 3: behavior.
+    let y = 638.0;
+    let h = 148.0;
+    p.card(cx, y, cw, h);
+    p.card_title(cx, y, t(lang, "osd.behavior"));
+    let duration_text = format!("{} ms", view.duration_ms);
+    p.slider_row(
+        cx,
+        cw,
+        y + 36.0,
+        t(lang, "osd.duration"),
+        SliderKind::Duration,
+        &duration_text,
+        preview_fraction(SliderKind::Duration, &view),
+    );
+    let display_cy = y + 82.0;
+    p.row_label(cx + 16.0, display_cy, t(lang, "osd.monitor"));
+    // Actual connected displays.
+    let max_right = cx + cw - 16.0;
+    let chip_h = 26.0;
+    let mut chips: Vec<(String, Action, bool, bool)> = Vec::new();
+    if state.monitors.is_empty() {
+        chips.push((
+            tf(lang, "osd.monitor_n", &[("n", "1")]),
+            Action::Monitor(0),
+            true,
+            true,
+        ));
+    } else {
+        for (i, m) in state.monitors.iter().enumerate() {
+            let base = tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]);
+            let selected = if cfg.osd.monitor.is_empty() {
+                m.primary
+            } else {
+                m.device.eq_ignore_ascii_case(&cfg.osd.monitor)
+            };
+            let label = if m.primary && state.monitors.len() > 1 {
+                format!("{} · {}", base, t(lang, "osd.monitor_primary"))
+            } else {
+                base
+            };
+            chips.push((label, Action::Monitor(i), selected, m.primary));
+        }
+    }
+    // Lay chips right-aligned; drop the "Primary" suffix if they do not fit.
+    let avail = max_right - (cx + 16.0 + 78.0);
+    let total_width = |list: &[(String, Action, bool, bool)]| -> f32 {
+        list.iter()
+            .map(|(label, ..)| p.text_width(label, 10.0, DWRITE_FONT_WEIGHT_MEDIUM) + 24.0)
+            .sum::<f32>()
+            + 8.0 * (list.len().saturating_sub(1)) as f32
+    };
+    if total_width(&chips) > avail && state.monitors.len() > 1 {
+        for (i, (label, _, _, primary)) in chips.iter_mut().enumerate() {
+            if *primary {
+                *label = tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]);
+            }
+        }
+    }
+    let mut total = total_width(&chips);
+    if total > avail {
+        // Compact to numbered chips only.
+        for (i, (label, ..)) in chips.iter_mut().enumerate() {
+            *label = tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]);
+        }
+        total = total_width(&chips);
+    }
+    let mut chip_x = max_right - total;
+    for (label, action, selected, _primary) in chips {
+        let w = p.text_width(&label, 10.0, DWRITE_FONT_WEIGHT_MEDIUM) + 24.0;
+        let cy = display_cy - chip_h / 2.0;
+        let hovered = p.hovered(action);
+        let bg = if selected {
+            scale_alpha(p.p.accent, 0.16)
+        } else if hovered {
+            scale_alpha(p.p.accent, 0.09)
+        } else {
+            p.p.chip_bg
+        };
+        let border = if selected {
+            scale_alpha(p.p.accent, 0.55)
+        } else if hovered {
+            scale_alpha(p.p.accent, 0.38)
+        } else {
+            p.p.chip_border
+        };
+        p.fill_round(chip_x, cy, w, chip_h, chip_h / 2.0, bg);
+        p.stroke_round(chip_x, cy, w, chip_h, chip_h / 2.0, border, 1.0);
+        p.text(
+            &label,
+            chip_x,
+            cy,
+            w,
+            chip_h,
+            10.0,
+            if selected {
+                DWRITE_FONT_WEIGHT_SEMI_BOLD
+            } else {
+                DWRITE_FONT_WEIGHT_MEDIUM
+            },
+            if selected { p.p.accent_text } else { p.p.text },
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        p.hotspots.push(Hotspot {
+            x: chip_x,
+            y: cy,
+            w,
+            h: chip_h,
+            action,
+            track: None,
+        });
+        chip_x += w + 8.0;
+    }
+    let offset_text = format!("{} dp", view.offset_bottom_dp);
+    p.slider_row(
+        cx,
+        cw,
+        y + 106.0,
+        t(lang, "osd.offset"),
+        SliderKind::Offset,
+        &offset_text,
+        preview_fraction(SliderKind::Offset, &view),
+    );
+}
+
+fn draw_about_page(p: &mut Painter<'_>, _state: &ViewState<'_>) {
+    let cx = 212.0;
+    let cw = 526.0;
+    let lang = p.lang;
+    draw_page_header(p, "SmartKey", t(lang, "nav.about"), false);
+    let y = 104.0;
+    let h = 268.0;
+    p.card(cx, y, cw, h);
+    draw_app_mark(p, cx + 18.0, y + 18.0, 44.0, 12.0);
+    p.text(
+        "SmartKey",
+        cx + 76.0,
+        y + 18.0,
+        240.0,
+        24.0,
+        17.0,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        p.p.text,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    p.text(
+        t(lang, "about.desc"),
+        cx + 76.0,
+        y + 43.0,
+        cw - 96.0,
+        20.0,
+        10.5,
         DWRITE_FONT_WEIGHT_REGULAR,
         p.p.text2,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     );
+    p.fill_rect(cx + 18.0, y + 82.0, cw - 36.0, 1.0, p.p.divider);
 
-    let grid_y = 168.0;
-    let card_h = 144.0;
-    let gap = 12.0;
-
-    // Runtime card
-    let x = cx;
-    let y = grid_y;
-    p.card(x, y, col_w, card_h);
-    p.card_title(x, y, "运行环境");
     let rows = [
-        ("系统", "Windows 11 22H2+ · x64"),
-        ("渲染", "Rust · Win32 · Direct2D"),
-        ("常驻", "系统托盘 · 单实例"),
+        (
+            t(lang, "about.version"),
+            format!("v{}", env!("CARGO_PKG_VERSION")),
+        ),
+        (t(lang, "about.os"), "Windows 11 22H2+ · x64".to_string()),
+        (
+            t(lang, "about.render"),
+            "Rust · Win32 · Direct2D".to_string(),
+        ),
+        (
+            t(lang, "about.resident"),
+            t(lang, "about.resident_value").to_string(),
+        ),
+        (
+            t(lang, "about.privacy"),
+            t(lang, "about.privacy_value").to_string(),
+        ),
     ];
-    let mut ry = y + 36.0;
-    for (label, value) in rows {
-        p.row_label(x + 14.0, ry + 15.0, label);
+    let mut ry = y + 92.0;
+    for (i, (label, value)) in rows.iter().enumerate() {
+        if i > 0 {
+            p.fill_rect(cx + 18.0, ry, cw - 36.0, 1.0, p.p.divider);
+        }
+        p.text(
+            label,
+            cx + 18.0,
+            ry,
+            120.0,
+            34.0,
+            10.8,
+            DWRITE_FONT_WEIGHT_REGULAR,
+            p.p.text2,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
         p.text(
             value,
-            x + 90.0,
+            cx + 140.0,
             ry,
-            col_w - 104.0,
-            30.0,
-            10.5,
+            cw - 158.0,
+            34.0,
+            10.8,
             DWRITE_FONT_WEIGHT_MEDIUM,
-            p.p.text2,
+            p.p.text,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
         );
-        ry += 32.0;
+        ry += 34.0;
     }
-
-    // Privacy card
-    let x = cx + col_w + gap;
-    let y = grid_y;
-    p.card(x, y, col_w, card_h);
-    p.card_title(x, y, "隐私");
-    p.text(
-        "不联网、不收集遥测，也不记录任何输入内容。只读取 Caps Lock、Num Lock 与 Scroll Lock 的开关状态。",
-        x + 14.0,
-        y + 38.0,
-        col_w - 28.0,
-        60.0,
-        10.5,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        p.p.text2,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-        true,
-    );
-    p.text(
-        "配置仅保存在本机用户目录，可随时删除。",
-        x + 14.0,
-        y + 102.0,
-        col_w - 28.0,
-        30.0,
-        10.5,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        p.p.text2,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-        true,
-    );
-
-    // Docs card
-    let x = cx;
-    let y = grid_y + card_h + gap;
-    p.card(x, y, col_w, card_h);
-    p.card_title(x, y, "文档");
-    let docs = [
-        ("需求规格", "v0.1"),
-        ("技术方案", "v0.1"),
-        ("项目主页", "github.com/Young-ZJ66/SmartKey"),
-    ];
-    let mut ry = y + 36.0;
-    for (label, value) in docs {
-        p.row_label(x + 14.0, ry + 15.0, label);
-        p.text(
-            value,
-            x + 78.0,
-            ry,
-            col_w - 92.0,
-            30.0,
-            10.0,
-            DWRITE_FONT_WEIGHT_MEDIUM,
-            p.p.text2,
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-        );
-        ry += 32.0;
-    }
-
-    // Update card
-    let x = cx + col_w + gap;
-    let y = grid_y + card_h + gap;
-    p.card(x, y, col_w, card_h);
-    p.card_title(x, y, "更新");
-    p.row_label(x + 14.0, y + 51.0, "当前版本");
-    p.chip(
-        x + col_w - 14.0,
-        y + 51.0,
-        &format!("v{}", env!("CARGO_PKG_VERSION")),
-    );
-    p.row_label(x + 14.0, y + 83.0, "更新通道");
-    p.chip(x + col_w - 14.0, y + 83.0, "手动检查");
-    p.ghost_button(
-        x + 14.0,
-        y + 102.0,
-        96.0,
-        28.0,
-        "检查更新",
-        Action::CheckUpdates,
-    );
 }
 
-fn draw_toast(p: &mut Painter<'_>, text: &str) {
-    let w = (p.text_width(text, 11.5, DWRITE_FONT_WEIGHT_MEDIUM) + 32.0).max(120.0);
-    let h = 32.0;
-    let x = (WINDOW_W - w) / 2.0;
-    let y = WINDOW_H - 46.0;
-    p.fill_round(x, y, w, h, 10.0, rgba(18, 24, 32, 0.92));
-    p.stroke_round(x, y, w, h, 10.0, rgba(255, 255, 255, 0.12), 1.0);
+fn draw_language_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
+    let cx = 212.0;
+    let cw = 526.0;
+    let panel_w = 252.0;
+    let panel_x = cx + cw - 14.0 - panel_w;
+    let panel_y = 300.0;
+    let cols = 2usize;
+    let rows = Lang::ALL.len().div_ceil(cols);
+    let item_h = 32.0;
+    let pad = 8.0;
+    let panel_h = pad * 2.0 + rows as f32 * item_h;
+
+    // Soft shadow + panel.
+    p.fill_round(
+        panel_x,
+        panel_y + 4.0,
+        panel_w,
+        panel_h,
+        14.0,
+        rgba(0, 0, 0, 0.18),
+    );
+    p.fill_round(panel_x, panel_y, panel_w, panel_h, 14.0, p.p.panel_bg);
+    p.stroke_round(
+        panel_x,
+        panel_y,
+        panel_w,
+        panel_h,
+        14.0,
+        p.p.chip_border,
+        1.0,
+    );
+
+    let item_w = (panel_w - pad * 2.0 - 4.0) / cols as f32;
+    for (i, lang) in Lang::ALL.iter().enumerate() {
+        let col = i % cols;
+        let row = i / cols;
+        let ix = panel_x + pad + col as f32 * (item_w + 4.0);
+        let iy = panel_y + pad + row as f32 * item_h;
+        let action = Action::SelectLanguage(i);
+        let selected = *lang == state.lang;
+        let hovered = p.hovered(action);
+        if selected {
+            p.fill_round(
+                ix,
+                iy + 1.0,
+                item_w,
+                item_h - 2.0,
+                8.0,
+                scale_alpha(p.p.accent, 0.14),
+            );
+        } else if hovered {
+            p.fill_round(ix, iy + 1.0, item_w, item_h - 2.0, 8.0, p.p.hover_bg);
+        }
+        p.text(
+            lang.native_name(),
+            ix + 10.0,
+            iy,
+            item_w - 26.0,
+            item_h,
+            10.4,
+            if selected {
+                DWRITE_FONT_WEIGHT_SEMI_BOLD
+            } else {
+                DWRITE_FONT_WEIGHT_REGULAR
+            },
+            if selected { p.p.accent_text } else { p.p.text },
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        if selected {
+            let tx = ix + item_w - 17.0;
+            let ty = iy + item_h / 2.0;
+            p.line(tx - 4.0, ty, tx - 1.0, ty + 3.0, p.p.accent, 1.5);
+            p.line(tx - 1.0, ty + 3.0, tx + 4.5, ty - 3.5, p.p.accent, 1.5);
+        }
+        p.hotspots.push(Hotspot {
+            x: ix,
+            y: iy,
+            w: item_w,
+            h: item_h,
+            action,
+            track: None,
+        });
+    }
+}
+
+fn draw_toast(p: &Painter<'_>, state: &ViewState<'_>) {
+    let Some(toast) = state.toast else {
+        return;
+    };
+    if toast.is_empty() {
+        return;
+    }
+    let w = p.text_width(toast, 10.5, DWRITE_FONT_WEIGHT_MEDIUM) + 34.0;
+    let h = 34.0;
+    let x = 212.0 + (526.0 - w) / 2.0;
+    let y = WINDOW_H - 54.0;
+    let (bg, fg) = if state.system_light {
+        (rgba(18, 26, 36, 0.90), rgba(255, 255, 255, 1.0))
+    } else {
+        (rgba(244, 249, 255, 0.94), rgba(6, 16, 26, 1.0))
+    };
+    p.fill_round(x, y, w, h, h / 2.0, bg);
     p.text(
-        text,
+        toast,
         x,
         y,
         w,
         h,
-        11.5,
+        10.5,
         DWRITE_FONT_WEIGHT_MEDIUM,
-        rgba(255, 255, 255, 0.96),
+        fg,
         DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     );
 }
 
-pub unsafe fn paint_settings(
+pub fn paint_settings(
     ctx: &ID2D1DeviceContext,
     dwrite: &IDWriteFactory,
     state: &ViewState<'_>,
 ) -> Vec<Hotspot> {
-    let mut painter = Painter {
+    let mut p = Painter {
         ctx,
         dwrite,
         p: palette(state.system_light),
         hover: state.hover,
         active: state.active,
         hotspots: Vec::new(),
+        lang: state.lang,
     };
-
-    painter.fill_rect(0.0, 0.0, WINDOW_W, WINDOW_H, painter.p.window_tint);
-    draw_sidebar(&mut painter, state);
-    painter.fill_rect(0.0, TITLE_H - 0.5, WINDOW_W, 1.0, painter.p.divider);
-    draw_titlebar(&mut painter);
-
+    draw_titlebar(&mut p);
+    draw_sidebar(&mut p, state);
     match state.page {
-        Page::General => draw_general_page(&mut painter, state),
-        Page::Osd => draw_osd_page(&mut painter, state),
-        Page::About => draw_about_page(&mut painter, state),
+        Page::General => draw_general_page(&mut p, state),
+        Page::Osd => draw_osd_page(&mut p, state),
+        Page::About => draw_about_page(&mut p, state),
     }
-
-    // Page header sits above the page body; draw it last for consistent top layer.
-    match state.page {
-        Page::General => draw_page_header(&mut painter, "常规", "启动与行为", true),
-        Page::Osd => draw_page_header(&mut painter, "OSD", "锁键提示", true),
-        Page::About => draw_page_header(&mut painter, "关于", "SmartKey", false),
+    if state.language_open && state.page == Page::General {
+        draw_language_dropdown(&mut p, state);
     }
-
-    if let Some(toast) = state.toast {
-        draw_toast(&mut painter, toast);
-    }
-
-    painter.hotspots
+    draw_toast(&p, state);
+    p.hotspots
 }

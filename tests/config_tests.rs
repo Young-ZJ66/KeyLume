@@ -127,3 +127,32 @@ fn update_clamps_invalid_input_before_saving() {
     assert_eq!(reloaded.snapshot().osd.duration_ms, 400);
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn new_fields_normalize_language_monitor_and_reduced_motion() {
+    let dir = temp_dir("normalize");
+    let path = dir.join("config.json");
+    fs::write(
+        &path,
+        r#"{
+          "version": 1,
+          "general": { "reducedMotion": true, "language": "EN_us" },
+          "osd": { "monitor": "foreground" }
+        }"#,
+    )
+    .unwrap();
+
+    let store = ConfigStore::load(&path);
+    assert!(store.load_warning().is_some());
+    let cfg = store.snapshot();
+    assert!(cfg.general.reduced_motion);
+    assert_eq!(cfg.general.language, "en-US");
+    assert_eq!(cfg.osd.monitor, "");
+
+    // The corrected config was saved, so the next launch is silent.
+    let reloaded = ConfigStore::load(&path);
+    assert!(reloaded.load_warning().is_none());
+    assert_eq!(reloaded.snapshot().general.language, "en-US");
+    assert_eq!(reloaded.snapshot().osd.monitor, "");
+    let _ = fs::remove_dir_all(dir);
+}

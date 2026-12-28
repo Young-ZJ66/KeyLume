@@ -1,3 +1,4 @@
+pub mod glass;
 pub mod paint;
 pub mod renderer;
 

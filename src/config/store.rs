@@ -33,12 +33,14 @@ impl ConfigStore {
     pub fn load(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref().to_path_buf();
         let mut warning = None;
+        let mut sanitized = false;
 
         let config = match fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<Config>(&text) {
                 Ok(mut config) => {
                     let fixed = config.sanitize();
                     if !fixed.is_empty() {
+                        sanitized = true;
                         warning = Some(format!("配置参数已修正：{}", fixed.join(", ")));
                     }
                     config
@@ -65,11 +67,16 @@ impl ConfigStore {
             }
         };
 
-        Self {
+        let store = Self {
             path,
             config: RwLock::new(config),
             load_warning: warning,
+        };
+        if sanitized {
+            // Persist clamped values so the same correction is not reported again next launch.
+            let _ = store.save();
         }
+        store
     }
 
     pub fn path(&self) -> &Path {

@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{config_path, Config, ConfigStore};
+use crate::i18n::{t, tf, Lang};
 use crate::input::{InputMonitor, LockEvent, LockKey};
 use crate::osd::{spawn_render_thread, RenderHandle};
 use crate::platform::{
@@ -110,8 +111,9 @@ impl App {
 
         let hidden_hwnd = create_hidden_window()?;
         let input = InputMonitor::register(hidden_hwnd, system_lock_states())?;
+        let lang = Lang::from_code(&cfg.general.language);
 
-        let mut tray = TrayIcon::new(hidden_hwnd, WM_APP_TRAY);
+        let mut tray = TrayIcon::new(hidden_hwnd, WM_APP_TRAY, lang);
         tray.add();
 
         let show_settings_message = unsafe { RegisterWindowMessageW(SHOW_SETTINGS_MESSAGE) };
@@ -127,7 +129,10 @@ impl App {
 
         if let Some(warning) = load_warning {
             log_line(&format!("配置已重置: {warning}"));
-            tray.notify("配置已重置", &warning);
+            tray.notify(
+                t(lang, "notify.config_reset_title"),
+                t(lang, "notify.config_reset_body"),
+            );
         }
 
         log_line("SmartKey 启动完成");
@@ -177,10 +182,15 @@ impl App {
         }
     }
 
+    fn lang(&self) -> Lang {
+        Lang::from_code(&self.store.snapshot().general.language)
+    }
+
     pub fn about_text(&self) -> String {
-        format!(
-            "SmartKey {}\n\n轻量、快速的 Windows 11 锁键提示工具。\n\n• 系统级 Acrylic 毛玻璃 OSD\n• 全局监听 Caps Lock / Num Lock / Scroll Lock\n• 对性能几乎零影响\n\nhttps://github.com/Young-ZJ66/SmartKey",
-            env!("CARGO_PKG_VERSION")
+        tf(
+            self.lang(),
+            "about.body",
+            &[("version", env!("CARGO_PKG_VERSION"))],
         )
     }
 
@@ -232,6 +242,7 @@ impl App {
     fn build_tray_menu(&mut self) -> Option<HMENU> {
         self.refresh_pause_state();
         let cfg = self.store.snapshot();
+        let lang = Lang::from_code(&cfg.general.language);
         let paused = self.paused_until.is_some();
         unsafe {
             let menu = CreatePopupMenu().ok()?;
@@ -248,19 +259,19 @@ impl App {
                     MF_STRING
                 },
                 ID_ENABLE,
-                "启用 OSD",
+                t(lang, "tray.enable_osd"),
             );
             add(
                 MF_STRING,
                 ID_PAUSE,
                 if paused {
-                    "恢复提示"
+                    t(lang, "tray.resume")
                 } else {
-                    "暂停 1 小时"
+                    t(lang, "tray.pause")
                 },
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add(MF_STRING, ID_SETTINGS, "设置…");
+            add(MF_STRING, ID_SETTINGS, t(lang, "tray.settings"));
             add(
                 if cfg.general.auto_start {
                     MF_STRING | MF_CHECKED
@@ -268,11 +279,11 @@ impl App {
                     MF_STRING
                 },
                 ID_AUTOSTART,
-                "开机自启",
+                t(lang, "tray.autostart"),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add(MF_STRING, ID_ABOUT, "关于 SmartKey");
-            add(MF_STRING, ID_EXIT, "退出");
+            add(MF_STRING, ID_ABOUT, t(lang, "tray.about"));
+            add(MF_STRING, ID_EXIT, t(lang, "tray.exit"));
             Some(menu)
         }
     }
@@ -305,7 +316,8 @@ impl App {
                     }
                     Err(e) => {
                         log_line(&format!("开机自启设置失败: {e}"));
-                        self.tray.notify("开机自启设置失败", &e);
+                        let lang = self.lang();
+                        self.tray.notify(t(lang, "notify.autostart_failed"), &e);
                     }
                 }
             }
@@ -323,8 +335,13 @@ impl App {
         if previous.general.auto_start != updated.general.auto_start {
             if let Err(e) = set_auto_start(updated.general.auto_start) {
                 log_line(&format!("开机自启同步失败: {e}"));
-                self.tray.notify("开机自启设置失败", &e);
+                let lang = Lang::from_code(&updated.general.language);
+                self.tray.notify(t(lang, "notify.autostart_failed"), &e);
             }
+        }
+        if previous.general.language != updated.general.language {
+            let lang = Lang::from_code(&updated.general.language);
+            self.tray.set_language(lang);
         }
         if let Some(render) = &self.render {
             render.notify_config();
@@ -460,11 +477,11 @@ unsafe extern "system" fn app_wnd_proc(
                 let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
                 let cmd = cmd.0 as u32;
                 if cmd == ID_ABOUT {
-                    let text = {
+                    let (text, title) = {
                         let app = &mut *ptr;
-                        app.about_text()
+                        (app.about_text(), t(app.lang(), "tray.about").to_string())
                     };
-                    let title = menu_label("关于 SmartKey");
+                    let title = menu_label(&title);
                     let body = menu_label(&text);
                     MessageBoxW(
                         Some(hwnd),

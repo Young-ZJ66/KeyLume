@@ -1,5 +1,5 @@
 use std::ffi::c_void;
-use std::mem::size_of;
+use std::mem::{size_of, ManuallyDrop};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -8,8 +8,14 @@ use std::time::{Duration, Instant};
 use windows::core::{w, Interface, BOOL, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateDevice, ID2D1Device, ID2D1DeviceContext, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1CreateDevice, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Image,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{
@@ -27,22 +33,18 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
 };
-use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_EXCLUDED_FROM_PEEK, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
 };
-use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice};
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, ValidateRect, HMONITOR};
+use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGISurface};
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, ValidateRect};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::{
     CancelWaitableTimer, CreateWaitableTimerExW, SetWaitableTimer,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
 };
-use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, LoadCursorW, PeekMessageW, RegisterClassExW,
     SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW,
@@ -55,12 +57,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MsgWaitForMultipleObjectsEx, HTTRANSPARENT, MA_NOACTIVATE, MWMO_INPUTAVAILABLE,
 };
 
-use crate::config::{Config, ConfigStore, MonitorStrategy, ThemeMode};
+use crate::config::{Config, ConfigStore, ThemeMode};
+use crate::i18n::Lang;
 use crate::input::LockKey;
+use crate::osd::glass::render_backdrop;
 use crate::osd::paint::{paint_surface, PaintParams};
 use crate::platform::{
-    animations_enabled, foreground_window, module_instance, monitor_for_window,
-    monitor_from_cursor, monitor_metrics, primary_monitor, system_theme_is_light, trim_working_set,
+    foreground_window, module_instance, monitor_for_selection, monitor_for_window, monitor_metrics,
+    system_theme_is_light, trim_working_set,
 };
 
 pub const WM_APP_OSD_SHOW: u32 = WM_APP + 10;
@@ -77,7 +81,7 @@ enum Phase {
     FadeOut,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct TargetInfo {
     px_scale: f32,
     width: i32,
@@ -91,6 +95,7 @@ struct SurfaceSet {
     height: u32,
     px_scale: f32,
     light: bool,
+    lang: Lang,
     surfaces: Vec<IDCompositionSurface>,
 }
 
@@ -101,6 +106,9 @@ struct Graphics {
     _target: IDCompositionTarget,
     root: IDCompositionVisual,
     root_effect: IDCompositionEffectGroup,
+    backdrop_visual: IDCompositionVisual,
+    backdrop_surface: Option<IDCompositionSurface>,
+    backdrop_dims: (u32, u32),
     current_visual: IDCompositionVisual,
     current_effect: IDCompositionEffectGroup,
     incoming_visual: IDCompositionVisual,
@@ -166,6 +174,8 @@ impl Graphics {
             root.SetEffect(&root_effect)
                 .map_err(|e| format!("设置 root effect 失败: {e}"))?;
 
+            let backdrop_visual = dcomp.CreateVisual().map_err(|e| e.to_string())?;
+
             let current_visual = dcomp.CreateVisual().map_err(|e| e.to_string())?;
             let current_effect = dcomp.CreateEffectGroup().map_err(|e| e.to_string())?;
             current_visual
@@ -182,7 +192,9 @@ impl Graphics {
                 .SetOpacity2(0.0)
                 .map_err(|e| e.to_string())?;
 
-            root.AddVisual(&current_visual, true, None::<&IDCompositionVisual>)
+            root.AddVisual(&backdrop_visual, true, None::<&IDCompositionVisual>)
+                .map_err(|e| e.to_string())?;
+            root.AddVisual(&current_visual, true, Some(&backdrop_visual))
                 .map_err(|e| e.to_string())?;
             root.AddVisual(&incoming_visual, true, Some(&current_visual))
                 .map_err(|e| e.to_string())?;
@@ -206,6 +218,9 @@ impl Graphics {
                 _target: target,
                 root,
                 root_effect,
+                backdrop_visual,
+                backdrop_surface: None,
+                backdrop_dims: (0, 0),
                 current_visual,
                 current_effect,
                 incoming_visual,
@@ -223,6 +238,7 @@ impl Graphics {
         height: u32,
         px_scale: f32,
         light: bool,
+        lang: Lang,
     ) -> Result<SurfaceSet, String> {
         let mut surfaces = Vec::with_capacity(6);
         for key in [LockKey::Caps, LockKey::Num, LockKey::Scroll] {
@@ -247,8 +263,10 @@ impl Graphics {
                             light,
                             key,
                             on,
+                            lang,
                         },
-                    )?;
+                    )
+                    .map_err(|e| format!("绘制 {key:?} on={on} 失败: {e}"))?;
                 }
                 surfaces.push(surface);
             }
@@ -258,8 +276,118 @@ impl Graphics {
             height,
             px_scale,
             light,
+            lang,
             surfaces,
         })
+    }
+
+    fn update_backdrop(&mut self, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
+        unsafe {
+            if self.backdrop_dims != (width, height) || self.backdrop_surface.is_none() {
+                let surface = self
+                    .dcomp
+                    .CreateSurface(
+                        width,
+                        height,
+                        DXGI_FORMAT_B8G8R8A8_UNORM,
+                        DXGI_ALPHA_MODE_PREMULTIPLIED,
+                    )
+                    .map_err(|e| format!("创建背景 Surface 失败: {e}"))?;
+                self.backdrop_visual
+                    .SetContent(&surface)
+                    .map_err(|e| format!("设置背景内容失败: {e}"))?;
+                self.backdrop_surface = Some(surface);
+                self.backdrop_dims = (width, height);
+            }
+            let Some(surface) = self.backdrop_surface.clone() else {
+                return Err("背景 Surface 缺失".to_string());
+            };
+            let mut offset = windows::Win32::Foundation::POINT::default();
+            let dxgi_surface: IDXGISurface = surface
+                .BeginDraw(None, &mut offset)
+                .map_err(|e| format!("背景 BeginDraw 失败: {e}"))?;
+            let target_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: ManuallyDrop::new(None),
+            };
+            let target_bitmap: ID2D1Bitmap1 = self
+                .d2d_context
+                .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&target_props))
+                .map_err(|e| format!("创建背景目标位图失败: {e}"))?;
+            let target_image: ID2D1Image = target_bitmap.cast().map_err(|e| e.to_string())?;
+            self.d2d_context.SetTarget(Some(&target_image));
+            self.d2d_context.SetDpi(96.0, 96.0);
+            self.d2d_context.BeginDraw();
+            let local = D2D_RECT_F {
+                left: offset.x as f32,
+                top: offset.y as f32,
+                right: (offset.x as u32 + width) as f32,
+                bottom: (offset.y as u32 + height) as f32,
+            };
+            let full = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: width as f32,
+                bottom: height as f32,
+            };
+            self.d2d_context
+                .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            let transparent = D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            };
+            let clear_brush = self
+                .d2d_context
+                .CreateSolidColorBrush(&transparent, None)
+                .map_err(|e| e.to_string())?;
+            self.d2d_context.FillRectangle(&local, &clear_brush);
+            self.d2d_context
+                .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            let source_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                colorContext: ManuallyDrop::new(None),
+            };
+            let source = self
+                .d2d_context
+                .CreateBitmap(
+                    D2D_SIZE_U { width, height },
+                    Some(pixels.as_ptr() as *const c_void),
+                    width * 4,
+                    &source_props,
+                )
+                .map_err(|e| format!("创建背景源位图失败: {e}"))?;
+            self.d2d_context.DrawBitmap(
+                &source,
+                Some(&local),
+                1.0,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                Some(&full),
+                None,
+            );
+            let end_result = self.d2d_context.EndDraw(None, None);
+            let surface_end = surface.EndDraw();
+            self.d2d_context.SetTarget(None::<&ID2D1Image>);
+            end_result.map_err(|e| format!("背景 EndDraw 失败: {e}"))?;
+            surface_end.map_err(|e| format!("背景 Surface EndDraw 失败: {e}"))?;
+            self.dcomp
+                .Commit()
+                .map_err(|e| format!("背景 Commit 失败: {e}"))?;
+        }
+        Ok(())
     }
 
     fn set_current_surface(&self, surface: &IDCompositionSurface) -> Result<(), String> {
@@ -316,13 +444,15 @@ fn resolve_theme(cfg: &Config) -> bool {
 }
 
 fn compute_target(cfg: &Config, foreground: HWND) -> TargetInfo {
-    let hmonitor: HMONITOR = match cfg.osd.monitor {
-        MonitorStrategy::Foreground => monitor_for_window(foreground),
-        MonitorStrategy::Primary => primary_monitor(),
-        MonitorStrategy::Cursor => monitor_from_cursor(),
-    };
+    let hmonitor = monitor_for_selection(&cfg.osd.monitor);
     let metrics = monitor_metrics(hmonitor);
-    let dpi = metrics.dpi;
+    let mut dpi = metrics.dpi;
+    if !foreground.0.is_null() && monitor_for_window(foreground) == hmonitor {
+        let window_dpi = unsafe { GetDpiForWindow(foreground) };
+        if window_dpi > 0 {
+            dpi = window_dpi;
+        }
+    }
     let dpi_scale = dpi as f32 / 96.0;
     let px_scale = dpi_scale * cfg.osd.scale;
     let width = (180.0 * px_scale).round().max(1.0) as i32;
@@ -340,29 +470,10 @@ fn compute_target(cfg: &Config, foreground: HWND) -> TargetInfo {
     }
 }
 
-fn configure_dwm(hwnd: HWND, light: bool) {
+fn configure_dwm(hwnd: HWND, _light: bool) {
     unsafe {
-        let dark = BOOL::from(!light);
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark as *const BOOL as *const c_void,
-            size_of::<BOOL>() as u32,
-        );
-        let backdrop = DWMSBT_TRANSIENTWINDOW;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop as *const _ as *const c_void,
-            size_of::<i32>() as u32,
-        );
-        let corner = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner as *const _ as *const c_void,
-            size_of::<i32>() as u32,
-        );
+        // No DWM backdrop/frame: the glass is rendered by the app itself so
+        // DWM must not draw an extra border, shadow plate or tint layer.
         let excluded = BOOL::from(true);
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -370,13 +481,6 @@ fn configure_dwm(hwnd: HWND, light: bool) {
             &excluded as *const BOOL as *const c_void,
             size_of::<BOOL>() as u32,
         );
-        let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
     }
 }
 
@@ -431,6 +535,8 @@ struct RenderThread {
     current_width: i32,
     current_height: i32,
     current_px_scale: f32,
+    backdrop_rect: Option<(i32, i32, i32, i32, f32)>,
+    backdrop_blur: u32,
 }
 
 impl RenderThread {
@@ -485,16 +591,52 @@ impl RenderThread {
             current_width: 180,
             current_height: 140,
             current_px_scale: 1.0,
+            backdrop_rect: None,
+            backdrop_blur: 0,
         };
         // Pre-render the six lock-key states once so the first key press can
         // present a frame immediately.
         let cfg = render.store.snapshot();
         let target = compute_target(&cfg, foreground_window());
         let target_light = resolve_theme(&cfg);
-        if let Err(e) = render.ensure_surfaces(&target, target_light) {
+        let lang = Lang::from_code(&cfg.general.language);
+        if let Err(e) = render.ensure_surfaces(&target, target_light, lang) {
             log_error(&format!("OSD 表面预热失败: {e}"));
         }
         Ok(render)
+    }
+
+    fn backdrop_matches(&self, target: &TargetInfo, blur: u32) -> bool {
+        self.backdrop_blur == blur
+            && self.backdrop_rect.is_some_and(|(x, y, w, h, s)| {
+                x == target.x
+                    && y == target.y
+                    && w == target.width
+                    && h == target.height
+                    && (s - target.px_scale).abs() < 0.001
+            })
+    }
+
+    fn refresh_backdrop(&mut self, target: &TargetInfo, blur: u32) -> Result<(), String> {
+        let pixels = render_backdrop(
+            target.x,
+            target.y,
+            target.width as u32,
+            target.height as u32,
+            target.px_scale,
+            blur,
+        )?;
+        self.graphics
+            .update_backdrop(target.width as u32, target.height as u32, &pixels)?;
+        self.backdrop_rect = Some((
+            target.x,
+            target.y,
+            target.width,
+            target.height,
+            target.px_scale,
+        ));
+        self.backdrop_blur = blur;
+        Ok(())
     }
 
     fn arm_timer(&mut self) {
@@ -520,13 +662,19 @@ impl RenderThread {
         self.timer_armed = false;
     }
 
-    fn ensure_surfaces(&mut self, target: &TargetInfo, light: bool) -> Result<(), String> {
+    fn ensure_surfaces(
+        &mut self,
+        target: &TargetInfo,
+        light: bool,
+        lang: Lang,
+    ) -> Result<(), String> {
         let needs_rebuild = match &self.surfaces {
             Some(set) => {
                 set.width != target.width as u32
                     || set.height != target.height as u32
                     || (set.px_scale - target.px_scale).abs() > 0.001
                     || set.light != light
+                    || set.lang != lang
             }
             None => true,
         };
@@ -536,6 +684,7 @@ impl RenderThread {
                 target.height as u32,
                 target.px_scale,
                 light,
+                lang,
             )?;
             self.surfaces = Some(set);
             if let Some(set) = &self.surfaces {
@@ -627,14 +776,27 @@ impl RenderThread {
         }
         let target = compute_target(&cfg, foreground);
         let light = resolve_theme(&cfg);
-        let reduced = !animations_enabled();
-        if let Err(e) = self.ensure_surfaces(&target, light) {
+        let lang = Lang::from_code(&cfg.general.language);
+        let reduced = cfg.general.reduced_motion;
+        if let Err(e) = self.ensure_surfaces(&target, light, lang) {
             log_error(&format!("OSD 表面准备失败: {e}"));
             return;
         }
         self.reduced_motion = reduced;
         self.last_foreground = foreground;
         self.last_cfg_opacity = cfg.osd.opacity;
+        let was_visible = self.phase != Phase::Idle;
+        let blur = cfg.osd.blur_percent;
+        if !was_visible || !self.backdrop_matches(&target, blur) {
+            if was_visible {
+                unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                }
+            }
+            if let Err(e) = self.refresh_backdrop(&target, blur) {
+                log_error(&format!("OSD 背景抓取失败: {e}"));
+            }
+        }
         let now = Instant::now();
         let duration = Duration::from_millis(cfg.osd.duration_ms as u64);
         let idx = state_index(key, on);
@@ -695,7 +857,7 @@ impl RenderThread {
                         target.y,
                         target.width,
                         target.height,
-                        SWP_NOACTIVATE,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
                 self.arm_timer();
@@ -710,7 +872,7 @@ impl RenderThread {
                         target.y,
                         target.width,
                         target.height,
-                        SWP_NOACTIVATE,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
                 if self.current != Some((key, on)) {
@@ -733,18 +895,24 @@ impl RenderThread {
     fn handle_config_changed(&mut self) {
         let cfg = self.store.snapshot();
         let light = resolve_theme(&cfg);
+        self.reduced_motion = cfg.general.reduced_motion;
         if self.phase == Phase::Idle {
-            if let Some(set) = &self.surfaces {
-                if set.light != light {
-                    // Surfaces will be rebuilt on next show.
-                }
-            }
             return;
         }
         let target = compute_target(&cfg, self.last_foreground);
-        if let Err(e) = self.ensure_surfaces(&target, light) {
+        let lang = Lang::from_code(&cfg.general.language);
+        if let Err(e) = self.ensure_surfaces(&target, light, lang) {
             log_error(&format!("OSD 配置刷新失败: {e}"));
             return;
+        }
+        let blur = cfg.osd.blur_percent;
+        if !self.backdrop_matches(&target, blur) {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+            if let Err(e) = self.refresh_backdrop(&target, blur) {
+                log_error(&format!("OSD 背景刷新失败: {e}"));
+            }
         }
         self.last_cfg_opacity = cfg.osd.opacity;
         unsafe {
@@ -755,7 +923,7 @@ impl RenderThread {
                 target.y,
                 target.width,
                 target.height,
-                SWP_NOACTIVATE,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
         self.apply_root(self.last_alpha, self.last_scale, cfg.osd.opacity);
@@ -1039,8 +1207,4 @@ pub fn spawn_render_thread(store: Arc<ConfigStore>) -> Result<RenderHandle, Stri
         hwnd,
         join: Some(join),
     })
-}
-
-pub struct RenderConfigSnapshot {
-    pub monitor: MonitorStrategy,
 }

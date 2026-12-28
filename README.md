@@ -4,14 +4,15 @@ SmartKey 是一款面向 Windows 11 的轻量级键盘状态提示工具：按�
 
 ## 当前状态（V1）
 
-- **锁键 OSD**：Caps Lock（A/a）、Num Lock（1）、Scroll Lock（⇅）状态提示；DWM Acrylic 毛玻璃 + Direct2D / DirectWrite 自绘；深浅主题跟随系统或手动指定；支持尺寸、透明度、停留时长、显示器策略与垂直偏移。
+- **锁键 OSD**：Caps Lock（A/a）、Num Lock（1）、Scroll Lock（⇅）状态提示；应用自绘真玻璃（仅抓取 OSD 所在小区域 + 可分离盒式模糊 + 圆角逐像素透明卡片）+ Direct2D / DirectWrite 自绘；深浅主题跟随系统或手动指定；支持尺寸、透明度、模糊度（0~100%）、停留时长、实际显示器选择与垂直偏移。
 - **输入监听**：Raw Input（`RIDEV_INPUTSINK`）全局监听，不安装键盘钩子、不读取输入字符、不缓存按键。
 - **托盘与单实例**：托盘菜单（启用/暂停/设置/自启/关于/退出）、双击打开设置、第二实例唤起设置窗口；可选开机自启。
-- **设置窗口**：760×560 原生自绘窗口，常规 / 锁键提示 / 关于三页，实时预览与桌面预览；修改即时生效并原子写入配置。
+- **设置窗口**：760×800 原生自绘窗口，常规 / OSD / 关于三页；常规页为扁平列表（自启、减少动画开关、界面语言、版本/更新），OSD 页单列（监听按键、外观含彩色斜向预览舞台与桌面预览、行为），关于页单卡片多行软件信息；修改即时生效并原子写入配置。
+- **多语言**：内置 12 种常用语言（简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español、Português、Italiano、Русский、Tiếng Việt），设置窗口、OSD 与托盘文案即时切换。
 - **性能**：启动时预渲染 6 张状态表面；本机 release 实测首次 OSD 显示约 4ms、后续 <1ms，空闲 CPU 0.00ms/5s，空闲 Working Set 约 1~3MB；单文件约 0.6MB，静态链接 CRT，无 VC++ 运行库依赖。
 - **打包**：提供 Inno Setup 安装脚本与便携版打包脚本。
 
-> V1.1 规划中的「模糊度滑块」「真实玻璃（实验）」控件已出现在设置页并持久化到配置，但暂未改变 OSD 渲染；输入法自动切换规则属于 V2。
+> 「真实玻璃（实验）」开关已持久化但暂未改变 OSD 渲染，属于 V1.1；输入法自动切换规则属于 V2。
 
 ## 构建
 
@@ -32,7 +33,8 @@ cargo run --release
 ## 运行与配置
 
 - 启动后常驻系统托盘；双击托盘图标或再次运行 `smartkey.exe` 打开设置窗口。
-- 配置文件：`%APPDATA%\SmartKey\config.json`；损坏的配置会备份为 `config.bad-<时间戳>.json` 并回退默认值；越界参数自动钳制。
+- 配置文件：`%APPDATA%\SmartKey\config.json`；损坏的配置会备份为 `config.bad-<时间戳>.json` 并回退默认值；越界参数自动钳制并回写；旧版显示器策略字段自动迁移到主屏。
+- 主要配置：`general.reducedMotion`（默认 `false`）、`general.language`（默认 `zh-CN`）、`osd.blurPercent`（0~100，默认 50，真实控制背景模糊半径）、`osd.monitor`（实际显示器设备名，空字符串表示主屏）。
 - 便携模式：在 `smartkey.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
 - 日志：`%APPDATA%\SmartKey\smartkey.log`。
 
@@ -52,11 +54,12 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 ```text
 src/
   app.rs         核心消息循环、托盘、单实例、配置联动
+  i18n.rs        12 种语言文案与本地化
   input/         锁键状态机与 Raw Input 监听
-  osd/           OSD 窗口、Acrylic 背景、预渲染表面与动画
+  osd/           OSD 窗口、局部抓屏模糊玻璃（glass.rs）、预渲染表面与动画
   settings/      原生自绘设置窗口（D2D/DWrite/DComp + Mica）
   config/        配置模型、钳制、原子存储与损坏恢复
-  platform/      Win32 封装（DPI、显示器、注册表、主题、自启、工作集裁剪）
+  platform/      Win32 封装（DPI、显示器枚举、注册表、主题、自启、工作集裁剪）
   tray.rs        托盘图标与通知
 assets/          manifest、图标、资源脚本
 tools/           图标生成、Inno Setup 安装脚本与打包脚本
@@ -73,5 +76,5 @@ docs/            需求规格说明书、技术方案设计
 
 ## 文档中的后续规划
 
-- **V1.1**：模糊度连续调节、真实玻璃（B 方案，实验开关）、液态玻璃路线 A 视觉增强、音量 OSD 评估、英文 UI。
+- **V1.1**：真实玻璃（B 方案，实验开关）、液态玻璃路线 A 视觉增强、音量 OSD 评估。
 - **V2**：按前台窗口匹配规则自动切换输入法状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）。

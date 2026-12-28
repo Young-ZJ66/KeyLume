@@ -61,8 +61,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::app::App;
 use crate::config::{Config, ConfigStore};
+use crate::i18n::{t, Lang};
 use crate::input::LockKey;
-use crate::platform::{log_line, module_instance, system_theme_is_light, trim_working_set};
+use crate::platform::{
+    list_monitors, log_line, module_instance, system_theme_is_light, trim_working_set,
+    MonitorDescriptor,
+};
 use view::{
     Action, Hotspot, Page, SliderKind, ViewState, CLOSE_BTN, MIN_BTN, TITLE_H, WINDOW_H, WINDOW_W,
 };
@@ -327,11 +331,17 @@ struct SettingsState {
     cursor_hand: HCURSOR,
     cursor_arrow: HCURSOR,
     light: bool,
+    monitors: Vec<MonitorDescriptor>,
+    language_open: bool,
 }
 
 impl SettingsState {
     fn px_scale(&self) -> f32 {
         self.dpi as f32 / 96.0
+    }
+
+    fn current_lang(&self) -> Lang {
+        Lang::from_code(&self.store.snapshot().general.language)
     }
 
     fn paint(&mut self) {
@@ -350,6 +360,9 @@ impl SettingsState {
         let preview_key = self.preview_key;
         let preview_on = self.preview_on;
         let toast = self.toast.clone();
+        let lang = Lang::from_code(&cfg.general.language);
+        let monitors = &self.monitors;
+        let language_open = self.language_open;
         let state = ViewState {
             config: &cfg,
             page,
@@ -359,6 +372,9 @@ impl SettingsState {
             preview_on,
             system_light: light,
             toast: toast.as_deref(),
+            lang,
+            monitors,
+            language_open,
         };
         let (w, h) = {
             let s = self.dpi as f32 / 96.0;
@@ -405,7 +421,8 @@ impl SettingsState {
             Ok(_) => true,
             Err(e) => {
                 log_line(&format!("设置保存失败: {e}"));
-                self.show_toast("保存失败");
+                let text = t(self.current_lang(), "toast.save_failed").to_string();
+                self.show_toast(&text);
                 false
             }
         }
@@ -427,13 +444,15 @@ impl SettingsState {
         };
         if let Err(e) = result {
             log_line(&format!("配置保存失败: {e}"));
-            self.show_toast("保存失败");
+            let text = t(self.current_lang(), "toast.save_failed").to_string();
+            self.show_toast(&text);
         }
     }
 
     fn hide(&mut self) {
         self.tracking_mouse = false;
         self.hover = None;
+        self.language_open = false;
         if self.active_slider.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
@@ -456,10 +475,17 @@ impl SettingsState {
             let _ = SetForegroundWindow(self.hwnd);
             let _ = BringWindowToTop(self.hwnd);
         }
+        self.monitors = list_monitors();
         self.paint();
     }
 
     fn perform_action(&mut self, action: Action) {
+        if !matches!(
+            action,
+            Action::ToggleLanguageMenu | Action::SelectLanguage(_)
+        ) {
+            self.language_open = false;
+        }
         match action {
             Action::Nav(page) => {
                 self.page = page;
@@ -473,6 +499,24 @@ impl SettingsState {
             Action::ToggleAutoStart => {
                 let next = !self.store.snapshot().general.auto_start;
                 let _ = self.apply_config(|cfg| cfg.general.auto_start = next);
+                self.paint();
+            }
+            Action::ToggleReducedMotion => {
+                let _ = self
+                    .apply_config(|cfg| cfg.general.reduced_motion = !cfg.general.reduced_motion);
+                self.paint();
+            }
+            Action::ToggleLanguageMenu => {
+                self.language_open = !self.language_open;
+                self.paint();
+            }
+            Action::SelectLanguage(index) => {
+                if let Some(lang) = Lang::ALL.get(index).copied() {
+                    let _ = self.apply_config(|cfg| {
+                        cfg.general.language = lang.code().to_string();
+                    });
+                }
+                self.language_open = false;
                 self.paint();
             }
             Action::Theme(mode) => {
@@ -491,8 +535,19 @@ impl SettingsState {
                 let _ = self.apply_config(|cfg| cfg.osd.real_glass = !cfg.osd.real_glass);
                 self.paint();
             }
-            Action::Monitor(strategy) => {
-                let _ = self.apply_config(|cfg| cfg.osd.monitor = strategy);
+            Action::Monitor(index) => {
+                let device = self
+                    .monitors
+                    .get(index)
+                    .map(|m| {
+                        if m.primary {
+                            String::new()
+                        } else {
+                            m.device.clone()
+                        }
+                    })
+                    .unwrap_or_default();
+                let _ = self.apply_config(|cfg| cfg.osd.monitor = device);
                 self.paint();
             }
             Action::PreviewKey(key) => {
@@ -513,11 +568,13 @@ impl SettingsState {
                 let _ = self.apply_config(|cfg| *cfg = Config::default());
                 self.preview_key = LockKey::Caps;
                 self.preview_on = true;
-                self.show_toast("已恢复默认设置");
+                let text = t(self.current_lang(), "toast.defaults_restored").to_string();
+                self.show_toast(&text);
                 self.paint();
             }
             Action::CheckUpdates => {
-                self.show_toast("已是最新版本");
+                let text = t(self.current_lang(), "toast.up_to_date").to_string();
+                self.show_toast(&text);
                 self.paint();
             }
             Action::Slider(_) => {}
@@ -572,6 +629,7 @@ impl SettingsState {
         self.hover = self.hit_test(dx, dy).map(|h| h.action);
         let Some(hotspot) = self.hit_test(dx, dy) else {
             self.active_slider = None;
+            self.language_open = false;
             self.paint();
             return;
         };
@@ -812,13 +870,29 @@ impl SettingsWindow {
                 return Err(e);
             }
         };
+        let actual_dpi = unsafe { GetDpiForWindow(hwnd) };
+        let dpi = if actual_dpi >= 48 {
+            actual_dpi
+        } else {
+            metrics.dpi.max(48)
+        };
+        if dpi != metrics.dpi {
+            let s = dpi as f32 / 96.0;
+            let w2 = (WINDOW_W * s).round() as i32;
+            let h2 = (WINDOW_H * s).round() as i32;
+            let x2 = work.left + ((work.right - work.left - w2) / 2).max(0);
+            let y2 = work.top + ((work.bottom - work.top - h2) / 2).max(0);
+            unsafe {
+                let _ = SetWindowPos(hwnd, None, x2, y2, w2, h2, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
 
         let mut state = Box::new(SettingsState {
             hwnd,
             store,
             app_ptr,
             gfx: Some(gfx),
-            dpi: metrics.dpi.max(48),
+            dpi: dpi.max(48),
             page: Page::General,
             hover: None,
             active_slider: None,
@@ -830,6 +904,8 @@ impl SettingsWindow {
             cursor_hand,
             cursor_arrow,
             light: system_theme_is_light(),
+            monitors: list_monitors(),
+            language_open: false,
         });
         unsafe {
             SetWindowLongPtrW(

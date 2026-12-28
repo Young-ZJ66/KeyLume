@@ -8,6 +8,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, HICON};
 
+use crate::i18n::{tf, Lang};
 use crate::platform::module_instance;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,10 +28,11 @@ pub struct TrayIcon {
     added: bool,
     paused: bool,
     tip: String,
+    lang: Lang,
 }
 
 impl TrayIcon {
-    pub fn new(hwnd: HWND, callback_message: u32) -> Self {
+    pub fn new(hwnd: HWND, callback_message: u32, lang: Lang) -> Self {
         let hinstance: HINSTANCE = module_instance();
         let icon_normal = unsafe {
             LoadIconW(Some(hinstance), w!("IDI_ICON"))
@@ -44,7 +46,7 @@ impl TrayIcon {
         };
         let icon_paused =
             unsafe { LoadIconW(Some(hinstance), w!("IDI_ICON_PAUSED")).unwrap_or(icon_normal) };
-        let tip = normal_tip();
+        let tip = normal_tip(lang);
         Self {
             hwnd,
             callback_message,
@@ -53,7 +55,18 @@ impl TrayIcon {
             added: false,
             paused: false,
             tip,
+            lang,
         }
+    }
+
+    pub fn set_language(&mut self, lang: Lang) {
+        self.lang = lang;
+        self.tip = if self.paused {
+            tf(lang, "tray.tip_paused", &[("version", APP_VERSION)])
+        } else {
+            normal_tip(lang)
+        };
+        self.refresh();
     }
 
     fn base_data(&self) -> NOTIFYICONDATAW {
@@ -116,13 +129,15 @@ impl TrayIcon {
         self.paused = paused;
         self.tip = if paused {
             match remaining_minutes {
-                Some(minutes) if minutes > 0 => {
-                    format!("SmartKey {APP_VERSION} · 已暂停（剩余 {minutes} 分钟）")
-                }
-                _ => format!("SmartKey {APP_VERSION} · 已暂停"),
+                Some(minutes) if minutes > 0 => tf(
+                    self.lang,
+                    "tray.tip_paused_remaining",
+                    &[("version", APP_VERSION), ("minutes", &minutes.to_string())],
+                ),
+                _ => tf(self.lang, "tray.tip_paused", &[("version", APP_VERSION)]),
             }
         } else {
-            normal_tip()
+            normal_tip(self.lang)
         };
         self.refresh();
     }
@@ -142,8 +157,8 @@ impl TrayIcon {
     }
 }
 
-fn normal_tip() -> String {
-    format!("SmartKey {APP_VERSION} · 锁键提示运行中")
+fn normal_tip(lang: Lang) -> String {
+    tf(lang, "tray.tip_running", &[("version", APP_VERSION)])
 }
 
 pub fn menu_label(text: &str) -> Vec<u16> {
