@@ -258,25 +258,41 @@ unsafe fn draw_card(
 
     // Base tint: a thin glass layer over the blurred backdrop rendered below.
     let base = if light {
-        rgba(240, 248, 255, 0.10)
+        rgba(222, 239, 255, 0.07)
     } else {
-        rgba(8, 13, 20, 0.30)
+        rgba(8, 13, 20, 0.26)
     };
     ctx.FillRoundedRectangle(&card, &solid(ctx, base)?);
 
-    // Soft center glow for legibility (kept light so the backdrop stays visible).
     if light {
+        // Lower soft glow (prototype radial 54% x 18% at 50% 75%).
+        let lower = radial_brush(
+            ctx,
+            Vector2 {
+                x: w * 0.50,
+                y: h * 0.75,
+            },
+            w * 0.54,
+            h * 0.18,
+            &[
+                (0.0, rgba(255, 255, 255, 0.42)),
+                (0.55, rgba(255, 255, 255, 0.15)),
+                (1.0, rgba(255, 255, 255, 0.0)),
+            ],
+        )?;
+        ctx.FillRoundedRectangle(&card, &lower);
+
         let center = radial_brush(
             ctx,
             Vector2 {
-                x: w * 0.5,
-                y: h * 0.57,
+                x: w * 0.50,
+                y: h * 0.54,
             },
-            w * 0.54,
-            h * 0.46,
+            w * 0.52,
+            h * 0.44,
             &[
-                (0.0, rgba(255, 255, 255, 0.20)),
-                (0.52, rgba(255, 255, 255, 0.06)),
+                (0.0, rgba(255, 255, 255, 0.30)),
+                (0.55, rgba(255, 255, 255, 0.08)),
                 (0.82, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
@@ -289,11 +305,11 @@ unsafe fn draw_card(
                 x: w * 0.16,
                 y: h * 0.05,
             },
-            w * 0.42,
-            h * 0.34,
+            w * 0.38,
+            h * 0.32,
             &[
-                (0.0, rgba(255, 255, 255, 0.26)),
-                (0.45, rgba(255, 255, 255, 0.07)),
+                (0.0, rgba(255, 255, 255, 0.46)),
+                (0.45, rgba(255, 255, 255, 0.12)),
                 (0.72, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
@@ -306,7 +322,7 @@ unsafe fn draw_card(
             w * 0.9,
             h * 0.8,
             &[
-                (0.0, rgba(40, 150, 245, 0.06)),
+                (0.0, rgba(40, 150, 245, 0.10)),
                 (0.58, rgba(40, 150, 245, 0.0)),
                 (1.0, rgba(40, 150, 245, 0.0)),
             ],
@@ -322,7 +338,7 @@ unsafe fn draw_card(
             w * 1.2,
             h * 0.9,
             &[
-                (0.0, rgba(255, 255, 255, 0.10)),
+                (0.0, rgba(255, 255, 255, 0.13)),
                 (0.44, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
@@ -335,28 +351,29 @@ unsafe fn draw_card(
             w * 0.9,
             h * 0.8,
             &[
-                (0.0, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.08)),
+                (0.0, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.115)),
                 (0.58, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.0)),
                 (1.0, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.0)),
             ],
         )?;
         ctx.FillRoundedRectangle(&card, &bottom_right);
 
+        // 145deg ambient sheen.
         let sheen = linear_brush(
             ctx,
             Vector2 { x: 0.0, y: 0.0 },
             Vector2 { x: w, y: h },
             &[
                 (0.0, rgba(255, 255, 255, 0.02)),
-                (0.36, rgba(255, 255, 255, 0.012)),
-                (0.62, rgba(255, 255, 255, 0.004)),
+                (0.38, rgba(255, 255, 255, 0.01)),
+                (0.64, rgba(255, 255, 255, 0.005)),
                 (1.0, rgba(255, 255, 255, 0.032)),
             ],
         )?;
         ctx.FillRoundedRectangle(&card, &sheen);
     }
 
-    // Diagonal liquid highlight band.
+    // 112deg liquid sheen band.
     let band = if light {
         linear_brush(
             ctx,
@@ -364,11 +381,11 @@ unsafe fn draw_card(
             Vector2 { x: w, y: h },
             &[
                 (0.0, rgba(255, 255, 255, 0.0)),
-                (0.32, rgba(255, 255, 255, 0.0)),
-                (0.43, rgba(255, 255, 255, 0.16)),
-                (0.48, rgba(150, 228, 255, 0.06)),
-                (0.53, rgba(255, 200, 160, 0.04)),
-                (0.60, rgba(255, 255, 255, 0.0)),
+                (0.36, rgba(255, 255, 255, 0.0)),
+                (0.44, rgba(255, 255, 255, 0.46)),
+                (0.48, rgba(150, 228, 255, 0.22)),
+                (0.52, rgba(255, 200, 160, 0.15)),
+                (0.58, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
         )?
@@ -380,14 +397,46 @@ unsafe fn draw_card(
             &[
                 (0.0, rgba(255, 255, 255, 0.0)),
                 (0.30, rgba(255, 255, 255, 0.0)),
-                (0.43, rgba(255, 255, 255, 0.09)),
-                (0.50, rgba(255, 255, 255, 0.02)),
+                (0.46, rgba(255, 255, 255, 0.23)),
+                (0.53, rgba(255, 255, 255, 0.025)),
                 (0.60, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
         )?
     };
     ctx.FillRoundedRectangle(&card, &band);
+
+    // 135deg edge highlight (prototype top-left / bottom-right rim sheen).
+    let edge = if light {
+        linear_brush(
+            ctx,
+            Vector2 { x: 0.0, y: 0.0 },
+            Vector2 { x: w, y: h },
+            &[
+                (0.0, rgba(255, 255, 255, 0.24)),
+                (0.16, rgba(150, 220, 255, 0.09)),
+                (0.34, rgba(255, 255, 255, 0.0)),
+                (0.68, rgba(255, 255, 255, 0.0)),
+                (0.84, rgba(255, 190, 140, 0.08)),
+                (1.0, rgba(255, 255, 255, 0.14)),
+            ],
+        )?
+    } else {
+        linear_brush(
+            ctx,
+            Vector2 { x: 0.0, y: 0.0 },
+            Vector2 { x: w, y: h },
+            &[
+                (0.0, rgba(255, 255, 255, 0.38)),
+                (0.15, rgba(255, 255, 255, 0.09)),
+                (0.32, rgba(255, 255, 255, 0.0)),
+                (0.70, rgba(255, 255, 255, 0.0)),
+                (0.86, rgba(255, 255, 255, 0.06)),
+                (1.0, rgba(255, 255, 255, 0.19)),
+            ],
+        )?
+    };
+    ctx.FillRoundedRectangle(&card, &edge);
 
     // Soft glow behind the glyph.
     let glow_alpha = if light { 0.24 } else { 0.07 };
@@ -410,7 +459,7 @@ unsafe fn draw_card(
 
     // Border: crisp outer edge plus a softer inner rim.
     let border_color = if light {
-        rgba(255, 255, 255, 0.92)
+        rgba(255, 255, 255, 0.95)
     } else {
         rgba(255, 255, 255, 0.38)
     };

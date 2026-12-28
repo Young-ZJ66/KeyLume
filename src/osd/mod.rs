@@ -1,4 +1,5 @@
 pub mod glass;
+pub mod host_glass;
 pub mod paint;
 pub mod renderer;
 

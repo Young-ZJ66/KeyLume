@@ -61,6 +61,7 @@ use crate::config::{Config, ConfigStore, ThemeMode};
 use crate::i18n::Lang;
 use crate::input::LockKey;
 use crate::osd::glass::render_backdrop;
+use crate::osd::host_glass::{apply_round_region, create_glass_window, HostBackdrop};
 use crate::osd::paint::{paint_surface, PaintParams};
 use crate::platform::{
     foreground_window, module_instance, monitor_for_selection, monitor_for_window, monitor_metrics,
@@ -515,6 +516,9 @@ unsafe extern "system" fn osd_wnd_proc(
 struct RenderThread {
     store: Arc<ConfigStore>,
     hwnd: HWND,
+    glass_hwnd: HWND,
+    host_glass: Option<HostBackdrop>,
+    glass_blur: u32,
     graphics: Graphics,
     timer: HANDLE,
     timer_armed: bool,
@@ -549,6 +553,25 @@ impl RenderThread {
         let light = resolve_theme(&store.snapshot());
         configure_dwm(hwnd, light);
 
+        let glass_hwnd = match create_glass_window(hinstance) {
+            Ok(h) => h,
+            Err(e) => {
+                log_error(&format!("创建实时玻璃窗口失败，回退抓屏玻璃: {e}"));
+                HWND::default()
+            }
+        };
+        let host_glass = if glass_hwnd.0.is_null() {
+            None
+        } else {
+            match HostBackdrop::new(glass_hwnd) {
+                Ok(glass) => Some(glass),
+                Err(e) => {
+                    log_error(&format!("实时玻璃初始化失败，回退抓屏玻璃: {e}"));
+                    None
+                }
+            }
+        };
+
         let graphics = Graphics::new(hwnd)?;
         let timer = unsafe {
             CreateWaitableTimerExW(
@@ -571,6 +594,9 @@ impl RenderThread {
         let mut render = Self {
             store,
             hwnd,
+            glass_hwnd,
+            host_glass,
+            glass_blur: 50,
             graphics,
             timer,
             timer_armed: false,
@@ -604,6 +630,61 @@ impl RenderThread {
             log_error(&format!("OSD 表面预热失败: {e}"));
         }
         Ok(render)
+    }
+
+    fn prepare_host_glass(&mut self, target: &TargetInfo, blur: u32) {
+        self.glass_blur = blur;
+        if let Some(glass) = &mut self.host_glass {
+            if let Err(e) = glass.resize(
+                target.width as f32,
+                target.height as f32,
+                24.0 * target.px_scale,
+            ) {
+                log_error(&format!("实时玻璃尺寸更新失败: {e}"));
+            }
+            apply_round_region(
+                self.glass_hwnd,
+                target.width,
+                target.height,
+                target.px_scale,
+            );
+        }
+    }
+
+    fn show_windows(&self, target: &TargetInfo) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                target.x,
+                target.y,
+                target.width,
+                target.height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            if self.host_glass.is_some() {
+                let _ = ShowWindow(self.glass_hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    self.glass_hwnd,
+                    Some(self.hwnd),
+                    target.x,
+                    target.y,
+                    target.width,
+                    target.height,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
+
+    fn hide_windows(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            if self.host_glass.is_some() {
+                let _ = ShowWindow(self.glass_hwnd, SW_HIDE);
+            }
+        }
     }
 
     fn backdrop_matches(&self, target: &TargetInfo, blur: u32) -> bool {
@@ -738,6 +819,11 @@ impl RenderThread {
                 log_error(&format!("DComp Commit 失败: {e}"));
             }
         }
+        if let Some(glass) = &self.host_glass {
+            if let Err(e) = glass.apply(opacity, s, self.glass_blur) {
+                log_error(&format!("实时玻璃参数更新失败: {e}"));
+            }
+        }
         self.last_alpha = alpha;
         self.last_scale = s;
         self.last_cfg_opacity = cfg_opacity;
@@ -787,7 +873,9 @@ impl RenderThread {
         self.last_cfg_opacity = cfg.osd.opacity;
         let was_visible = self.phase != Phase::Idle;
         let blur = cfg.osd.blur_percent;
-        if !was_visible || !self.backdrop_matches(&target, blur) {
+        if self.host_glass.is_some() {
+            self.prepare_host_glass(&target, blur);
+        } else if !was_visible || !self.backdrop_matches(&target, blur) {
             if was_visible {
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -820,18 +908,7 @@ impl RenderThread {
                 self.hold_deadline = now + duration;
                 self.phase = Phase::FadeIn;
                 self.apply_root(0.0, if reduced { 1.0 } else { 0.94 }, cfg.osd.opacity);
-                unsafe {
-                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        Some(HWND_TOPMOST),
-                        target.x,
-                        target.y,
-                        target.width,
-                        target.height,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                }
+                self.show_windows(&target);
                 self.arm_timer();
             }
             Phase::FadeOut => {
@@ -849,32 +926,12 @@ impl RenderThread {
                 self.fade_start = now;
                 self.hold_deadline = now + duration;
                 self.phase = Phase::FadeIn;
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        Some(HWND_TOPMOST),
-                        target.x,
-                        target.y,
-                        target.width,
-                        target.height,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                }
+                self.show_windows(&target);
                 self.arm_timer();
             }
             Phase::FadeIn | Phase::Hold => {
                 self.hold_deadline = now + duration;
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        Some(HWND_TOPMOST),
-                        target.x,
-                        target.y,
-                        target.width,
-                        target.height,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                }
+                self.show_windows(&target);
                 if self.current != Some((key, on)) {
                     if self.cross_start.is_some() {
                         self.finish_crossfade();
@@ -906,7 +963,9 @@ impl RenderThread {
             return;
         }
         let blur = cfg.osd.blur_percent;
-        if !self.backdrop_matches(&target, blur) {
+        if self.host_glass.is_some() {
+            self.prepare_host_glass(&target, blur);
+        } else if !self.backdrop_matches(&target, blur) {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
@@ -915,18 +974,8 @@ impl RenderThread {
             }
         }
         self.last_cfg_opacity = cfg.osd.opacity;
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                target.x,
-                target.y,
-                target.width,
-                target.height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-        }
         self.apply_root(self.last_alpha, self.last_scale, cfg.osd.opacity);
+        self.show_windows(&target);
     }
 
     fn tick(&mut self, now: Instant) {
@@ -975,9 +1024,7 @@ impl RenderThread {
                     .clamp(0.0, 1.0);
                 if t >= 1.0 {
                     self.apply_root(0.0, 1.0, self.last_cfg_opacity);
-                    unsafe {
-                        let _ = ShowWindow(self.hwnd, SW_HIDE);
-                    }
+                    self.hide_windows();
                     self.phase = Phase::Idle;
                     self.current = None;
                     self.incoming = None;
@@ -1071,9 +1118,7 @@ impl RenderThread {
             }
             if saw_quit {
                 self.disarm_timer();
-                unsafe {
-                    let _ = ShowWindow(self.hwnd, SW_HIDE);
-                }
+                self.hide_windows();
                 return;
             }
         }

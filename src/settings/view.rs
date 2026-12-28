@@ -1355,7 +1355,895 @@ fn key_enabled(cfg: &Config, key: LockKey) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn preview_radial(
+    p: &Painter<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    stops: &[(f32, D2D1_COLOR_F)],
+) {
+    if let Some(b) = p.radial_brush(x + w * cx, y + h * cy, w * rx, h * ry, stops) {
+        unsafe {
+            p.ctx.FillRectangle(
+                &D2D_RECT_F {
+                    left: x,
+                    top: y,
+                    right: x + w,
+                    bottom: y + h,
+                },
+                &b,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn preview_linear(
+    p: &Painter<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    stops: &[(f32, D2D1_COLOR_F)],
+) {
+    if let Some(b) = p.linear_brush(x + w * x0, y + h * y0, x + w * x1, y + h * y1, stops) {
+        unsafe {
+            p.ctx.FillRectangle(
+                &D2D_RECT_F {
+                    left: x,
+                    top: y,
+                    right: x + w,
+                    bottom: y + h,
+                },
+                &b,
+            );
+        }
+    }
+}
+
+fn preview_conic_ring(
+    p: &Painter<'_>,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    thickness: f32,
+    colors: [D2D1_COLOR_F; 4],
+    opacity: f32,
+) {
+    let stops = [
+        (0.0, colors[0]),
+        (0.34, colors[1]),
+        (0.67, colors[2]),
+        (1.0, colors[3]),
+    ];
+    let segments = 96;
+    let color_at = |t: f32| -> D2D1_COLOR_F {
+        for pair in stops.windows(2) {
+            let (p0, c0) = pair[0];
+            let (p1, c1) = pair[1];
+            if t >= p0 && t <= p1 {
+                let f = if (p1 - p0).abs() < 1e-4 {
+                    0.0
+                } else {
+                    (t - p0) / (p1 - p0)
+                };
+                return mix(c0, c1, f);
+            }
+        }
+        colors[3]
+    };
+    let angle = |t: f32| -> (f32, f32) {
+        let deg = 205.0 + 360.0 * t;
+        let rad = deg.to_radians();
+        (cx + radius * rad.cos(), cy + radius * rad.sin())
+    };
+    // Soft outer halo then the crisp band, mimicking the blurred conic ring.
+    for pass in 0..2 {
+        let (thick, alpha) = if pass == 0 {
+            (thickness * 2.1, opacity * 0.28)
+        } else {
+            (thickness, opacity)
+        };
+        for i in 0..segments {
+            let t0 = i as f32 / segments as f32;
+            let t1 = (i + 1) as f32 / segments as f32;
+            let c = scale_alpha(color_at(t0), alpha);
+            let (x0, y0) = angle(t0);
+            let (x1, y1) = angle(t1);
+            p.line(x0, y0, x1, y1, c, thick);
+        }
+    }
+}
+
 fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &ViewState<'_>) {
+    let radius = 12.0;
+    let rounded = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        },
+        radiusX: radius,
+        radiusY: radius,
+    };
+    let preview_light = match state.config.osd.theme {
+        ThemeMode::System => state.system_light,
+        ThemeMode::Dark => false,
+        ThemeMode::Light => true,
+    };
+
+    // Rounded clip via a layer with a rounded-rectangle geometry mask.
+    let layer_ready = unsafe {
+        let factory = p.ctx.GetFactory().ok();
+        let geom = factory.and_then(|f| {
+            f.CreateRoundedRectangleGeometry(&rounded)
+                .ok()
+                .and_then(|g| g.cast::<ID2D1Geometry>().ok())
+        });
+        let layer = p.ctx.CreateLayer(None).ok();
+        match (geom, layer) {
+            (Some(geom), Some(layer)) => {
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: rounded.rect,
+                    geometricMask: ManuallyDrop::new(Some(geom)),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                p.ctx.PushLayer(&params, &layer);
+                true
+            }
+            _ => false,
+        }
+    };
+
+    let dx = h * 0.58;
+    let center_x0 = x + w * 0.5 - dx * 0.5;
+    if preview_light {
+        // Prototype light stage: sky gradient + four color blooms + rainbow diagonal ribbon.
+        preview_linear(
+            p,
+            x,
+            y,
+            w,
+            h,
+            0.0,
+            0.0,
+            0.35,
+            1.0,
+            &[
+                (0.0, rgba(105, 172, 230, 1.0)),
+                (0.55, rgba(183, 226, 255, 1.0)),
+                (1.0, rgba(95, 176, 226, 1.0)),
+            ],
+        );
+        preview_radial(
+            p,
+            x,
+            y,
+            w,
+            h,
+            0.15,
+            0.12,
+            0.48,
+            0.72,
+            &[
+                (0.0, rgba(255, 120, 52, 0.85)),
+                (0.68, rgba(255, 120, 52, 0.0)),
+                (1.0, rgba(255, 120, 52, 0.0)),
+            ],
+        );
+        preview_radial(
+            p,
+            x,
+            y,
+            w,
+            h,
+            0.86,
+            0.18,
+            0.44,
+            0.68,
+            &[
+                (0.0, rgba(36, 112, 242, 0.80)),
+                (0.68, rgba(36, 112, 242, 0.0)),
+                (1.0, rgba(36, 112, 242, 0.0)),
+            ],
+        );
+        preview_radial(
+            p,
+            x,
+            y,
+            w,
+            h,
+            0.48,
+            0.80,
+            0.50,
+            0.72,
+            &[
+                (0.0, rgba(10, 180, 150, 0.76)),
+                (0.68, rgba(10, 180, 150, 0.0)),
+                (1.0, rgba(10, 180, 150, 0.0)),
+            ],
+        );
+        preview_radial(
+            p,
+            x,
+            y,
+            w,
+            h,
+            0.72,
+            0.88,
+            0.38,
+            0.60,
+            &[
+                (0.0, rgba(255, 178, 48, 0.78)),
+                (0.72, rgba(255, 178, 48, 0.0)),
+                (1.0, rgba(255, 178, 48, 0.0)),
+            ],
+        );
+
+        // Rainbow ribbon along the 118deg diagonal.
+        let ribbon = [
+            rgba(255, 96, 44, 0.62),
+            rgba(255, 196, 64, 0.58),
+            rgba(24, 202, 160, 0.56),
+            rgba(24, 190, 214, 0.54),
+            rgba(24, 118, 255, 0.58),
+            rgba(128, 80, 255, 0.54),
+        ];
+        for (i, color) in ribbon.iter().enumerate() {
+            let off = (i as f32 - 2.5) * h * 0.105;
+            p.line(
+                center_x0 + off,
+                y + h + 4.0,
+                center_x0 + off + dx,
+                y - 4.0,
+                *color,
+                h * 0.15,
+            );
+        }
+        // White diagonal highlight streak.
+        p.line(
+            x + w * 0.5 - dx * 0.5,
+            y + h + 2.0,
+            x + w * 0.5 + dx * 0.5,
+            y - 2.0,
+            rgba(255, 255, 255, 0.88),
+            2.0,
+        );
+
+        // Conic rainbow ring behind the card.
+        preview_conic_ring(
+            p,
+            x + w * 0.5,
+            y + h * 0.52,
+            h * 0.44,
+            h * 0.055,
+            [
+                rgba(0, 136, 232, 0.92),
+                rgba(124, 96, 255, 0.78),
+                rgba(255, 116, 64, 0.88),
+                rgba(0, 136, 232, 0.92),
+            ],
+            0.55,
+        );
+
+        // Bottom status strip.
+        p.fill_rect(x, y + h - 22.0, w, 22.0, rgba(226, 242, 255, 0.52));
+        p.fill_rect(x, y + h - 22.0, w, 1.0, rgba(255, 255, 255, 0.82));
+    } else {
+        // Prototype dark stage.
+        preview_linear(
+            p,
+            x,
+            y,
+            w,
+            h,
+            0.0,
+            0.0,
+            0.35,
+            1.0,
+            &[
+                (0.0, rgba(6, 10, 14, 1.0)),
+                (0.55, rgba(11, 19, 27, 1.0)),
+                (1.0, rgba(8, 13, 19, 1.0)),
+            ],
+        );
+        preview_radial(
+            p,
+            x,
+            y,
+            w,
+            h,
+            0.15,
+            0.12,
+            0.48,
+            0.72,
+            &[
+                (0.0, rgba(25, 132, 152, 0.58)),
+                (0.70, rgba(25, 132, 152, 0.0)),
+                (1.0, rgba(25, 132, 152, 0.0)),
+            ],
+        );
+        preview_radial(
+            p,
+            x,
+            y,
+            w,
+            h,
+            0.86,
+            0.18,
+            0.44,
+            0.68,
+            &[
+                (0.0, rgba(168, 104, 42, 0.44)),
+                (0.70, rgba(168, 104, 42, 0.0)),
+                (1.0, rgba(168, 104, 42, 0.0)),
+            ],
+        );
+        preview_radial(
+            p,
+            x,
+            y,
+            w,
+            h,
+            0.48,
+            0.80,
+            0.50,
+            0.72,
+            &[
+                (0.0, rgba(76, 194, 255, 0.34)),
+                (0.70, rgba(76, 194, 255, 0.0)),
+                (1.0, rgba(76, 194, 255, 0.0)),
+            ],
+        );
+        preview_radial(
+            p,
+            x,
+            y,
+            w,
+            h,
+            0.72,
+            0.88,
+            0.38,
+            0.60,
+            &[
+                (0.0, rgba(255, 155, 80, 0.20)),
+                (0.72, rgba(255, 155, 80, 0.0)),
+                (1.0, rgba(255, 155, 80, 0.0)),
+            ],
+        );
+        // Fine white diagonal hairline.
+        p.line(
+            x + w * 0.5 - dx * 0.5,
+            y + h + 2.0,
+            x + w * 0.5 + dx * 0.5,
+            y - 2.0,
+            rgba(255, 255, 255, 0.14),
+            1.4,
+        );
+        // Conic color ring behind the card.
+        preview_conic_ring(
+            p,
+            x + w * 0.5,
+            y + h * 0.52,
+            h * 0.44,
+            h * 0.055,
+            [
+                rgba(76, 194, 255, 0.75),
+                rgba(122, 110, 255, 0.48),
+                rgba(255, 160, 90, 0.58),
+                rgba(76, 194, 255, 0.75),
+            ],
+            0.50,
+        );
+        // Bottom status strip.
+        p.fill_rect(x, y + h - 22.0, w, 22.0, rgba(8, 12, 16, 0.60));
+        p.fill_rect(x, y + h - 22.0, w, 1.0, rgba(255, 255, 255, 0.06));
+    }
+
+    // Real glass chip (only when the experimental toggle is on).
+    if state.config.osd.real_glass {
+        let label = format!(
+            "{} · {}",
+            t(p.lang, "osd.real_glass"),
+            t(p.lang, "osd.experimental")
+        );
+        let tw = p.text_width(&label, 8.4, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        let cw = tw + 30.0;
+        p.fill_round(
+            x + 10.0,
+            y + 9.0,
+            cw,
+            20.0,
+            10.0,
+            if preview_light {
+                rgba(255, 255, 255, 0.58)
+            } else {
+                rgba(255, 255, 255, 0.14)
+            },
+        );
+        p.stroke_round(
+            x + 10.0,
+            y + 9.0,
+            cw,
+            20.0,
+            10.0,
+            scale_alpha(p.p.accent, 0.42),
+            1.0,
+        );
+        p.fill_ellipse(x + 19.0, y + 19.0, 2.0, 2.0, p.p.accent);
+        p.text(
+            &label,
+            x + 25.0,
+            y + 9.0,
+            cw - 31.0,
+            20.0,
+            8.4,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            p.p.accent_text,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+    }
+
+    // Mini OSD card, matching the prototype's .62 scale and bottom placement.
+    let card_scale = 0.62 * state.config.osd.scale;
+    let mw = 180.0 * card_scale;
+    let mh = 140.0 * card_scale;
+    let mx = x + (w - mw) / 2.0;
+    let my = y + h - 12.0 - mh;
+    let mr = 24.0 * card_scale;
+    let op = state.config.osd.opacity.clamp(0.0, 1.0);
+    let mini_light = preview_light;
+    let base_card = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: mx,
+            top: my,
+            right: mx + mw,
+            bottom: my + mh,
+        },
+        radiusX: mr,
+        radiusY: mr,
+    };
+
+    // Apply the user opacity to the whole preview card through a D2D layer.
+    let card_layer_ready = unsafe {
+        match p.ctx.CreateLayer(None).ok() {
+            Some(layer) => {
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: base_card.rect,
+                    geometricMask: ManuallyDrop::new(None),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: op,
+                    opacityBrush: ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                p.ctx.PushLayer(&params, &layer);
+                true
+            }
+            None => false,
+        }
+    };
+
+    // Card background layers.
+    if mini_light {
+        if let Ok(b) = unsafe {
+            p.ctx
+                .CreateSolidColorBrush(&rgba(222, 239, 255, 0.10), None)
+        } {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.radial_brush(
+            mx + mw * 0.5,
+            my + mh * 0.75,
+            mw * 0.54,
+            mh * 0.22,
+            &[
+                (0.0, rgba(255, 255, 255, 0.44)),
+                (0.55, rgba(255, 255, 255, 0.16)),
+                (1.0, rgba(255, 255, 255, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.radial_brush(
+            mx + mw * 0.5,
+            my + mh * 0.54,
+            mw * 0.52,
+            mh * 0.44,
+            &[
+                (0.0, rgba(255, 255, 255, 0.30)),
+                (0.55, rgba(255, 255, 255, 0.08)),
+                (0.82, rgba(255, 255, 255, 0.0)),
+                (1.0, rgba(255, 255, 255, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.radial_brush(
+            mx + mw * 0.16,
+            my + mh * 0.05,
+            mw * 0.38,
+            mh * 0.32,
+            &[
+                (0.0, rgba(255, 255, 255, 0.50)),
+                (0.72, rgba(255, 255, 255, 0.0)),
+                (1.0, rgba(255, 255, 255, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.radial_brush(
+            mx + mw,
+            my + mh,
+            mw * 0.9,
+            mh * 0.8,
+            &[
+                (0.0, rgba(40, 150, 245, 0.11)),
+                (0.58, rgba(40, 150, 245, 0.0)),
+                (1.0, rgba(40, 150, 245, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.linear_brush(
+            mx,
+            my,
+            mx + mw,
+            my + mh,
+            &[
+                (0.0, rgba(255, 255, 255, 0.04)),
+                (0.42, rgba(255, 255, 255, 0.015)),
+                (1.0, rgba(255, 255, 255, 0.022)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        // 112deg liquid sheen band.
+        if let Some(b) = p.linear_brush(
+            mx,
+            my,
+            mx + mw,
+            my + mh,
+            &[
+                (0.0, rgba(255, 255, 255, 0.0)),
+                (0.36, rgba(255, 255, 255, 0.0)),
+                (0.44, rgba(255, 255, 255, 0.46)),
+                (0.48, rgba(150, 228, 255, 0.22)),
+                (0.52, rgba(255, 200, 160, 0.15)),
+                (0.58, rgba(255, 255, 255, 0.0)),
+                (1.0, rgba(255, 255, 255, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        // 135deg edge highlight.
+        if let Some(b) = p.linear_brush(
+            mx,
+            my,
+            mx + mw,
+            my + mh,
+            &[
+                (0.0, rgba(255, 255, 255, 0.24)),
+                (0.16, rgba(150, 220, 255, 0.09)),
+                (0.34, rgba(255, 255, 255, 0.0)),
+                (0.68, rgba(255, 255, 255, 0.0)),
+                (0.84, rgba(255, 190, 140, 0.08)),
+                (1.0, rgba(255, 255, 255, 0.14)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+    } else {
+        if let Ok(b) = unsafe { p.ctx.CreateSolidColorBrush(&rgba(8, 13, 20, 0.26), None) } {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.radial_brush(
+            mx + mw * 0.10,
+            my,
+            mw * 1.2,
+            mh * 0.9,
+            &[
+                (0.0, rgba(255, 255, 255, 0.13)),
+                (0.44, rgba(255, 255, 255, 0.0)),
+                (1.0, rgba(255, 255, 255, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.radial_brush(
+            mx + mw,
+            my + mh,
+            mw * 0.9,
+            mh * 0.8,
+            &[
+                (0.0, rgba(76, 194, 255, 0.115)),
+                (0.58, rgba(76, 194, 255, 0.0)),
+                (1.0, rgba(76, 194, 255, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.linear_brush(
+            mx,
+            my,
+            mx + mw,
+            my + mh,
+            &[
+                (0.0, rgba(255, 255, 255, 0.02)),
+                (0.38, rgba(255, 255, 255, 0.01)),
+                (0.64, rgba(255, 255, 255, 0.005)),
+                (1.0, rgba(255, 255, 255, 0.032)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        // 112deg liquid sheen band.
+        if let Some(b) = p.linear_brush(
+            mx,
+            my,
+            mx + mw,
+            my + mh,
+            &[
+                (0.0, rgba(255, 255, 255, 0.0)),
+                (0.30, rgba(255, 255, 255, 0.0)),
+                (0.46, rgba(255, 255, 255, 0.23)),
+                (0.53, rgba(255, 255, 255, 0.025)),
+                (0.60, rgba(255, 255, 255, 0.0)),
+                (1.0, rgba(255, 255, 255, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.linear_brush(
+            mx,
+            my,
+            mx + mw,
+            my + mh,
+            &[
+                (0.0, rgba(255, 255, 255, 0.38)),
+                (0.15, rgba(255, 255, 255, 0.09)),
+                (0.32, rgba(255, 255, 255, 0.0)),
+                (0.70, rgba(255, 255, 255, 0.0)),
+                (0.86, rgba(255, 255, 255, 0.06)),
+                (1.0, rgba(255, 255, 255, 0.19)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+    }
+
+    // Glow behind the glyph.
+    let glow_alpha = if mini_light { 0.36 } else { 0.07 };
+    if let Some(b) = p.radial_brush(
+        mx + mw * 0.5,
+        my + mh * 0.42,
+        mw * 0.34,
+        mh * 0.30,
+        &[
+            (0.0, rgba(255, 255, 255, glow_alpha)),
+            (0.55, rgba(255, 255, 255, glow_alpha * 0.35)),
+            (1.0, rgba(255, 255, 255, 0.0)),
+        ],
+    ) {
+        unsafe {
+            p.ctx.FillRoundedRectangle(&base_card, &b);
+        }
+    }
+
+    // Border.
+    let border = if mini_light {
+        rgba(
+            255,
+            255,
+            255,
+            if state.config.osd.real_glass {
+                1.0
+            } else {
+                0.94
+            },
+        )
+    } else {
+        rgba(
+            255,
+            255,
+            255,
+            if state.config.osd.real_glass {
+                0.50
+            } else {
+                0.38
+            },
+        )
+    };
+    p.stroke_round(mx, my, mw, mh, mr, border, 1.0);
+    p.stroke_round(
+        mx + 1.5,
+        my + 1.5,
+        mw - 3.0,
+        mh - 3.0,
+        (mr - 1.5).max(0.0),
+        if mini_light {
+            rgba(255, 255, 255, 0.30)
+        } else {
+            rgba(255, 255, 255, 0.06)
+        },
+        0.8,
+    );
+
+    // Status dot.
+    let dot_x = mx + 162.0 * card_scale;
+    let dot_y = my + 18.0 * card_scale;
+    let accent = rgba(76, 194, 255, 1.0);
+    if state.preview_on {
+        p.fill_ellipse(
+            dot_x,
+            dot_y,
+            7.0 * card_scale,
+            7.0 * card_scale,
+            scale_alpha(accent, 0.13),
+        );
+        p.fill_ellipse(dot_x, dot_y, 3.0 * card_scale, 3.0 * card_scale, accent);
+    } else {
+        let c = if mini_light {
+            rgba(12, 22, 32, 0.24)
+        } else {
+            rgba(255, 255, 255, 0.22)
+        };
+        p.fill_ellipse(dot_x, dot_y, 3.0 * card_scale, 3.0 * card_scale, c);
+    }
+
+    // Glyph.
+    let glyph = key_glyph(state.preview_key, state.preview_on);
+    let glyph_color = if mini_light {
+        rgba(3, 13, 22, 1.0)
+    } else {
+        rgba(255, 255, 255, 0.98)
+    };
+    let (gfont, gsize) = match state.preview_key {
+        LockKey::Scroll => (w!("Segoe UI Symbol"), 52.0 * card_scale),
+        _ => (w!("Segoe UI Variable Display"), 62.0 * card_scale),
+    };
+    p.text_font(
+        glyph,
+        mx,
+        my + 20.0 * card_scale,
+        mw,
+        74.0 * card_scale,
+        gsize,
+        if state.preview_key == LockKey::Scroll {
+            DWRITE_FONT_WEIGHT_REGULAR
+        } else {
+            DWRITE_FONT_WEIGHT_SEMI_BOLD
+        },
+        glyph_color,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+        gfont,
+    );
+
+    // Meta row: title + state, centered horizontally.
+    let title = key_title(p.lang, state.preview_key);
+    let state_text = if state.preview_on {
+        t(p.lang, "osd.state.on")
+    } else {
+        t(p.lang, "osd.state.off")
+    };
+    let meta_size = 12.0 * card_scale;
+    let title_w = p.text_width(title, meta_size, DWRITE_FONT_WEIGHT_REGULAR);
+    let state_w = p.text_width(state_text, meta_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    let gap = 7.0 * card_scale;
+    let meta_x = mx + (mw - (title_w + gap + state_w)) / 2.0;
+    let meta_y = my + 94.0 * card_scale;
+    let meta_h = 16.0 * card_scale;
+    let title_color = if mini_light {
+        rgba(3, 10, 18, 0.90)
+    } else {
+        rgba(255, 255, 255, 0.66)
+    };
+    let state_color = if state.preview_on {
+        if mini_light {
+            rgba(0, 79, 148, 1.0)
+        } else {
+            accent
+        }
+    } else if mini_light {
+        rgba(3, 10, 18, 0.76)
+    } else {
+        rgba(255, 255, 255, 0.44)
+    };
+    p.text(
+        title,
+        meta_x,
+        meta_y,
+        title_w + 4.0,
+        meta_h,
+        meta_size,
+        DWRITE_FONT_WEIGHT_REGULAR,
+        title_color,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    p.text(
+        state_text,
+        meta_x + title_w + gap,
+        meta_y,
+        state_w + 4.0,
+        meta_h,
+        meta_size,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        state_color,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+
+    if card_layer_ready {
+        unsafe {
+            p.ctx.PopLayer();
+        }
+    }
+    if layer_ready {
+        unsafe {
+            p.ctx.PopLayer();
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn draw_preview_stage_legacy(
+    p: &Painter<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    state: &ViewState<'_>,
+) {
     let radius = 12.0;
     let rounded = D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
@@ -1887,7 +2775,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
 
     // Card 2: appearance with embedded live preview.
     let y = 246.0;
-    let h = 382.0;
+    let h = 420.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.appearance"));
 
@@ -2017,10 +2905,10 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Preview stage with colorful diagonal backdrop.
-    draw_preview_stage(p, cx + 14.0, y + 230.0, cw - 28.0, 104.0, state);
+    draw_preview_stage(p, cx + 14.0, y + 230.0, cw - 28.0, 142.0, state);
 
     // Preview keys + desktop preview button.
-    let row_y = y + 342.0;
+    let row_y = y + 380.0;
     let preview_keys = [
         (LockKey::Caps, "Caps", Action::PreviewKey(LockKey::Caps)),
         (LockKey::Num, "Num", Action::PreviewKey(LockKey::Num)),
@@ -2049,21 +2937,21 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Card 3: behavior.
-    let y = 638.0;
-    let h = 148.0;
+    let y = 674.0;
+    let h = 122.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.behavior"));
     let duration_text = format!("{} ms", view.duration_ms);
     p.slider_row(
         cx,
         cw,
-        y + 36.0,
+        y + 30.0,
         t(lang, "osd.duration"),
         SliderKind::Duration,
         &duration_text,
         preview_fraction(SliderKind::Duration, &view),
     );
-    let display_cy = y + 82.0;
+    let display_cy = y + 71.0;
     p.row_label(cx + 16.0, display_cy, t(lang, "osd.monitor"));
     // Actual connected displays.
     let max_right = cx + cw - 16.0;
@@ -2167,7 +3055,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     p.slider_row(
         cx,
         cw,
-        y + 106.0,
+        y + 96.0,
         t(lang, "osd.offset"),
         SliderKind::Offset,
         &offset_text,
