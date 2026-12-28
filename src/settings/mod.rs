@@ -1,0 +1,904 @@
+mod view;
+
+use std::ffi::c_void;
+use std::mem::{size_of, ManuallyDrop};
+use std::sync::Arc;
+
+use windows::core::{w, Interface, BOOL, PCWSTR};
+use windows::Foundation::Numerics::Matrix3x2;
+use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateDevice, ID2D1Device, ID2D1DeviceContext, ID2D1Image, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_9_3,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionSurface, IDCompositionTarget,
+    IDCompositionVisual,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
+};
+use windows::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
+};
+use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGISurface};
+use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA;
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer,
+    LoadCursorW, LoadIconW, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HCURSOR,
+    HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNORMAL,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+};
+
+use crate::app::App;
+use crate::config::{Config, ConfigStore};
+use crate::input::LockKey;
+use crate::platform::{log_line, module_instance, system_theme_is_light, trim_working_set};
+use view::{
+    Action, Hotspot, Page, SliderKind, ViewState, CLOSE_BTN, MIN_BTN, TITLE_H, WINDOW_H, WINDOW_W,
+};
+
+const CLASS_NAME: PCWSTR = w!("SmartKey.Settings");
+const TOAST_TIMER_ID: usize = 1;
+const VK_ESCAPE: usize = 0x1B;
+
+fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
+    let levels = [
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_0,
+        D3D_FEATURE_LEVEL_9_3,
+    ];
+    let mut last_error = String::new();
+    for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+        unsafe {
+            let mut device: Option<ID3D11Device> = None;
+            let mut context: Option<ID3D11DeviceContext> = None;
+            let result = D3D11CreateDevice(
+                None::<&IDXGIAdapter>,
+                driver,
+                windows::Win32::Foundation::HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            );
+            match result {
+                Ok(()) => {
+                    if let (Some(device), Some(context)) = (device, context) {
+                        return Ok((device, context));
+                    }
+                }
+                Err(e) => last_error = e.to_string(),
+            }
+        }
+    }
+    Err(format!("设置窗口 D3D11 初始化失败: {last_error}"))
+}
+
+struct SettingsGfx {
+    _d3d_device: ID3D11Device,
+    _d3d_context: ID3D11DeviceContext,
+    dcomp: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    root: IDCompositionVisual,
+    _d2d_device: ID2D1Device,
+    d2d_context: ID2D1DeviceContext,
+    dwrite: IDWriteFactory,
+    surface: Option<IDCompositionSurface>,
+    surface_w: u32,
+    surface_h: u32,
+}
+
+impl SettingsGfx {
+    fn new(hwnd: HWND) -> Result<Self, String> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let (d3d_device, d3d_context) = create_d3d()?;
+        unsafe {
+            let dxgi_device: IDXGIDevice = d3d_device
+                .cast()
+                .map_err(|e| format!("获取 IDXGIDevice 失败: {e}"))?;
+            let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)
+                .map_err(|e| format!("DCompositionCreateDevice 失败: {e}"))?;
+            let target = dcomp
+                .CreateTargetForHwnd(hwnd, true)
+                .map_err(|e| format!("DComp 创建 Target 失败: {e}"))?;
+            let root = dcomp
+                .CreateVisual()
+                .map_err(|e| format!("DComp 创建 Visual 失败: {e}"))?;
+            target
+                .SetRoot(&root)
+                .map_err(|e| format!("DComp SetRoot 失败: {e}"))?;
+            dcomp
+                .Commit()
+                .map_err(|e| format!("DComp Commit 失败: {e}"))?;
+
+            let d2d_device = D2D1CreateDevice(&dxgi_device, None)
+                .map_err(|e| format!("D2D1CreateDevice 失败: {e}"))?;
+            let d2d_context = d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .map_err(|e| format!("创建 D2D DeviceContext 失败: {e}"))?;
+            d2d_context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+                .map_err(|e| format!("创建 DirectWrite 工厂失败: {e}"))?;
+            Ok(Self {
+                _d3d_device: d3d_device,
+                _d3d_context: d3d_context,
+                dcomp,
+                _target: target,
+                root,
+                _d2d_device: d2d_device,
+                d2d_context,
+                dwrite,
+                surface: None,
+                surface_w: 0,
+                surface_h: 0,
+            })
+        }
+    }
+
+    fn ensure_surface(&mut self, w: u32, h: u32) -> Result<(), String> {
+        if self.surface.is_some() && self.surface_w == w && self.surface_h == h {
+            return Ok(());
+        }
+        unsafe {
+            let surface = self
+                .dcomp
+                .CreateSurface(
+                    w,
+                    h,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    DXGI_ALPHA_MODE_PREMULTIPLIED,
+                )
+                .map_err(|e| format!("创建设置窗口表面失败: {e}"))?;
+            self.root
+                .SetContent(&surface)
+                .map_err(|e| format!("设置窗口 SetContent 失败: {e}"))?;
+            self.dcomp
+                .Commit()
+                .map_err(|e| format!("DComp Commit 失败: {e}"))?;
+            self.surface = Some(surface);
+            self.surface_w = w;
+            self.surface_h = h;
+        }
+        Ok(())
+    }
+
+    fn paint(
+        &mut self,
+        state: &ViewState<'_>,
+        scale: f32,
+        wpx: u32,
+        hpx: u32,
+    ) -> Result<Vec<Hotspot>, String> {
+        self.ensure_surface(wpx, hpx)?;
+        let surface = self
+            .surface
+            .as_ref()
+            .ok_or_else(|| "设置窗口表面不可用".to_string())?;
+        unsafe {
+            let mut offset = POINT::default();
+            let dxgi_surface: IDXGISurface = surface
+                .BeginDraw(None, &mut offset)
+                .map_err(|e| format!("设置窗口 BeginDraw 失败: {e}"))?;
+            let bitmap_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: ManuallyDrop::new(None),
+            };
+            let bitmap = self
+                .d2d_context
+                .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&bitmap_props))
+                .map_err(|e| format!("设置窗口创建 D2D 位图失败: {e}"))?;
+            let image: ID2D1Image = bitmap.cast().map_err(|e| format!("位图转换失败: {e}"))?;
+
+            self.d2d_context.SetTarget(&image);
+            self.d2d_context.SetDpi(96.0, 96.0);
+            self.d2d_context.BeginDraw();
+            let transform = Matrix3x2 {
+                m11: scale,
+                m12: 0.0,
+                m21: 0.0,
+                m22: scale,
+                m31: offset.x as f32,
+                m32: offset.y as f32,
+            };
+            self.d2d_context.SetTransform(&transform);
+
+            // Erase only our atlas region.
+            let full = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: WINDOW_W,
+                bottom: WINDOW_H,
+            };
+            self.d2d_context
+                .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            if let Ok(clear) = self
+                .d2d_context
+                .CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)
+            {
+                self.d2d_context.FillRectangle(&full, &clear);
+            }
+            self.d2d_context
+                .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+
+            let hotspots = view::paint_settings(&self.d2d_context, &self.dwrite, state);
+
+            let end_result = self.d2d_context.EndDraw(None, None);
+            let surface_end = surface.EndDraw();
+            self.d2d_context.SetTarget(None::<&ID2D1Image>);
+            let identity = Matrix3x2::identity();
+            self.d2d_context.SetTransform(&identity);
+            end_result.map_err(|e| format!("设置窗口 EndDraw 失败: {e}"))?;
+            surface_end.map_err(|e| format!("设置窗口 Surface EndDraw 失败: {e}"))?;
+            self.dcomp
+                .Commit()
+                .map_err(|e| format!("DComp Commit 失败: {e}"))?;
+            Ok(hotspots)
+        }
+    }
+}
+
+fn configure_dwm(hwnd: HWND, light: bool) {
+    unsafe {
+        let dark = BOOL::from(!light);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const BOOL as *const c_void,
+            size_of::<BOOL>() as u32,
+        );
+        let backdrop = DWMSBT_MAINWINDOW;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as *const c_void,
+            size_of::<i32>() as u32,
+        );
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const c_void,
+            size_of::<i32>() as u32,
+        );
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
+}
+
+struct SettingsState {
+    hwnd: HWND,
+    store: Arc<ConfigStore>,
+    app_ptr: *mut App,
+    gfx: Option<SettingsGfx>,
+    dpi: u32,
+    page: Page,
+    hover: Option<Action>,
+    active_slider: Option<SliderKind>,
+    preview_key: LockKey,
+    preview_on: bool,
+    toast: Option<String>,
+    hotspots: Vec<Hotspot>,
+    tracking_mouse: bool,
+    cursor_hand: HCURSOR,
+    cursor_arrow: HCURSOR,
+    light: bool,
+}
+
+impl SettingsState {
+    fn px_scale(&self) -> f32 {
+        self.dpi as f32 / 96.0
+    }
+
+    fn paint(&mut self) {
+        let Some(gfx) = self.gfx.as_mut() else {
+            return;
+        };
+        let cfg = self.store.snapshot();
+        let light = system_theme_is_light();
+        if light != self.light {
+            configure_dwm(self.hwnd, light);
+            self.light = light;
+        }
+        let page = self.page;
+        let hover = self.hover;
+        let active = self.active_slider;
+        let preview_key = self.preview_key;
+        let preview_on = self.preview_on;
+        let toast = self.toast.clone();
+        let state = ViewState {
+            config: &cfg,
+            page,
+            hover,
+            active,
+            preview_key,
+            preview_on,
+            system_light: light,
+            toast: toast.as_deref(),
+        };
+        let (w, h) = {
+            let s = self.dpi as f32 / 96.0;
+            (
+                (WINDOW_W * s).round().max(1.0) as u32,
+                (WINDOW_H * s).round().max(1.0) as u32,
+            )
+        };
+        let scale = self.dpi as f32 / 96.0;
+        match gfx.paint(&state, scale, w, h) {
+            Ok(hotspots) => self.hotspots = hotspots,
+            Err(e) => log_line(&format!("设置窗口绘制失败: {e}")),
+        }
+    }
+
+    fn to_dp(&self, x: i32, y: i32) -> (f32, f32) {
+        let s = self.px_scale();
+        (x as f32 / s, y as f32 / s)
+    }
+
+    fn hit_test(&self, x: f32, y: f32) -> Option<Hotspot> {
+        self.hotspots
+            .iter()
+            .rev()
+            .find(|h| h.contains(x, y))
+            .copied()
+    }
+
+    fn show_toast(&mut self, text: &str) {
+        self.toast = Some(text.to_string());
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TOAST_TIMER_ID);
+            SetTimer(Some(self.hwnd), TOAST_TIMER_ID, 2200, None);
+        }
+    }
+
+    fn apply_config<F: FnOnce(&mut Config)>(&mut self, mutate: F) -> bool {
+        let result = if let Some(app) = unsafe { App::settings(self.app_ptr) } {
+            app.apply_config(mutate)
+        } else {
+            self.store.update(mutate)
+        };
+        match result {
+            Ok(_) => true,
+            Err(e) => {
+                log_line(&format!("设置保存失败: {e}"));
+                self.show_toast("保存失败");
+                false
+            }
+        }
+    }
+
+    fn apply_live<F: FnOnce(&mut Config)>(&mut self, mutate: F) {
+        if let Some(app) = unsafe { App::settings(self.app_ptr) } {
+            app.apply_config_memory(mutate);
+        } else {
+            self.store.update_in_memory(mutate);
+        }
+    }
+
+    fn persist(&mut self) {
+        let result = if let Some(app) = unsafe { App::settings(self.app_ptr) } {
+            app.persist_config()
+        } else {
+            self.store.save()
+        };
+        if let Err(e) = result {
+            log_line(&format!("配置保存失败: {e}"));
+            self.show_toast("保存失败");
+        }
+    }
+
+    fn hide(&mut self) {
+        self.tracking_mouse = false;
+        self.hover = None;
+        if self.active_slider.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.persist();
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+        trim_working_set();
+    }
+
+    fn show(&mut self) {
+        unsafe {
+            let dpi = GetDpiForWindow(self.hwnd);
+            if dpi >= 48 && dpi != self.dpi {
+                self.dpi = dpi;
+            }
+            let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = BringWindowToTop(self.hwnd);
+        }
+        self.paint();
+    }
+
+    fn perform_action(&mut self, action: Action) {
+        match action {
+            Action::Nav(page) => {
+                self.page = page;
+                self.hover = None;
+                self.active_slider = None;
+                self.paint();
+            }
+            Action::Minimize | Action::Close => {
+                self.hide();
+            }
+            Action::ToggleAutoStart => {
+                let next = !self.store.snapshot().general.auto_start;
+                let _ = self.apply_config(|cfg| cfg.general.auto_start = next);
+                self.paint();
+            }
+            Action::Theme(mode) => {
+                let _ = self.apply_config(|cfg| cfg.osd.theme = mode);
+                self.paint();
+            }
+            Action::ToggleKey(key) => {
+                let _ = self.apply_config(|cfg| match key {
+                    LockKey::Caps => cfg.osd.keys.caps_lock = !cfg.osd.keys.caps_lock,
+                    LockKey::Num => cfg.osd.keys.num_lock = !cfg.osd.keys.num_lock,
+                    LockKey::Scroll => cfg.osd.keys.scroll_lock = !cfg.osd.keys.scroll_lock,
+                });
+                self.paint();
+            }
+            Action::ToggleRealGlass => {
+                let _ = self.apply_config(|cfg| cfg.osd.real_glass = !cfg.osd.real_glass);
+                self.paint();
+            }
+            Action::Monitor(strategy) => {
+                let _ = self.apply_config(|cfg| cfg.osd.monitor = strategy);
+                self.paint();
+            }
+            Action::PreviewKey(key) => {
+                if self.preview_key == key {
+                    self.preview_on = !self.preview_on;
+                } else {
+                    self.preview_key = key;
+                    self.preview_on = true;
+                }
+                self.paint();
+            }
+            Action::DesktopPreview => {
+                if let Some(app) = unsafe { App::settings(self.app_ptr) } {
+                    app.preview_osd(self.preview_key, self.preview_on);
+                }
+            }
+            Action::ResetDefaults => {
+                let _ = self.apply_config(|cfg| *cfg = Config::default());
+                self.preview_key = LockKey::Caps;
+                self.preview_on = true;
+                self.show_toast("已恢复默认设置");
+                self.paint();
+            }
+            Action::CheckUpdates => {
+                self.show_toast("已是最新版本");
+                self.paint();
+            }
+            Action::Slider(_) => {}
+        }
+    }
+
+    fn slider_track(&self, kind: SliderKind) -> Option<(f32, f32)> {
+        self.hotspots.iter().find_map(|h| match h.action {
+            Action::Slider(k) if k == kind => h.track,
+            _ => None,
+        })
+    }
+
+    fn update_slider(&mut self, kind: SliderKind, x_dp: f32) {
+        let Some((tx, tw)) = self.slider_track(kind) else {
+            return;
+        };
+        let f = ((x_dp - tx) / tw.max(1.0)).clamp(0.0, 1.0);
+        match kind {
+            SliderKind::Scale => {
+                let idx = (f * 14.0).round() as i32;
+                let scale = (80 + 5 * idx) as f32 / 100.0;
+                self.apply_live(|cfg| cfg.osd.scale = scale);
+            }
+            SliderKind::Opacity => {
+                let pct = ((0.3 + f * 0.7) * 100.0).round().clamp(30.0, 100.0) as u32;
+                self.apply_live(|cfg| cfg.osd.opacity = pct as f32 / 100.0);
+            }
+            SliderKind::Blur => {
+                let pct = (f * 100.0).round() as u32;
+                self.apply_live(|cfg| cfg.osd.blur_percent = pct);
+            }
+            SliderKind::Duration => {
+                let idx = (f * 26.0).round() as u32;
+                let ms = 400 + idx * 100;
+                self.apply_live(|cfg| cfg.osd.duration_ms = ms);
+            }
+            SliderKind::Offset => {
+                let idx = (f * 100.0).round() as i32;
+                let offset = idx * 4;
+                self.apply_live(|cfg| cfg.osd.offset_bottom_dp = offset);
+            }
+        }
+        self.paint();
+    }
+
+    fn on_mouse_down(&mut self, x: i32, y: i32) {
+        unsafe {
+            let _ = SetFocus(Some(self.hwnd));
+        }
+        let (dx, dy) = self.to_dp(x, y);
+        self.hover = self.hit_test(dx, dy).map(|h| h.action);
+        let Some(hotspot) = self.hit_test(dx, dy) else {
+            self.active_slider = None;
+            self.paint();
+            return;
+        };
+        match hotspot.action {
+            Action::Slider(kind) => {
+                self.active_slider = Some(kind);
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                self.update_slider(kind, dx);
+            }
+            other => {
+                self.active_slider = None;
+                self.perform_action(other);
+            }
+        }
+    }
+
+    fn on_mouse_move(&mut self, x: i32, y: i32) {
+        let (dx, dy) = self.to_dp(x, y);
+        if let Some(kind) = self.active_slider {
+            self.update_slider(kind, dx);
+        } else {
+            let hover = self.hit_test(dx, dy).map(|h| h.action);
+            if hover != self.hover {
+                self.hover = hover;
+                self.paint();
+            }
+        }
+        if !self.tracking_mouse {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            self.tracking_mouse = true;
+        }
+    }
+
+    fn on_mouse_up(&mut self) {
+        if self.active_slider.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.persist();
+            self.paint();
+        }
+    }
+
+    fn on_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_NCCALCSIZE => {
+                if wparam.0 != 0 {
+                    LRESULT(0)
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_NCHITTEST => {
+                let sx = lparam.0 as i16 as i32;
+                let sy = (lparam.0 >> 16) as i16 as i32;
+                let mut pt = POINT { x: sx, y: sy };
+                unsafe {
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                }
+                let (dx, dy) = self.to_dp(pt.x, pt.y);
+                let in_min = dx >= MIN_BTN.0
+                    && dx <= MIN_BTN.0 + MIN_BTN.2
+                    && dy >= MIN_BTN.1
+                    && dy <= MIN_BTN.1 + MIN_BTN.3;
+                let in_close = dx >= CLOSE_BTN.0
+                    && dx <= CLOSE_BTN.0 + CLOSE_BTN.2
+                    && dy >= CLOSE_BTN.1
+                    && dy <= CLOSE_BTN.1 + CLOSE_BTN.3;
+                if (0.0..TITLE_H).contains(&dy) && !in_min && !in_close {
+                    LRESULT(HTCAPTION as isize)
+                } else {
+                    LRESULT(HTCLIENT as isize)
+                }
+            }
+            WM_NCLBUTTONDBLCLK => LRESULT(0),
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                unsafe {
+                    let _ = ValidateRect(Some(hwnd), None);
+                }
+                self.paint();
+                LRESULT(0)
+            }
+            WM_SIZE => LRESULT(0),
+            WM_DPICHANGED => {
+                let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
+                if new_dpi >= 48 {
+                    self.dpi = new_dpi;
+                }
+                let rect = unsafe { *(lparam.0 as *const RECT) };
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                self.paint();
+                LRESULT(0)
+            }
+            WM_SETTINGCHANGE => {
+                self.paint();
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let x = lparam.0 as i16 as i32;
+                let y = (lparam.0 >> 16) as i16 as i32;
+                self.on_mouse_move(x, y);
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                self.tracking_mouse = false;
+                if self.hover.take().is_some() {
+                    self.paint();
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let x = lparam.0 as i16 as i32;
+                let y = (lparam.0 >> 16) as i16 as i32;
+                self.on_mouse_down(x, y);
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                self.on_mouse_up();
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                if self.active_slider.take().is_some() {
+                    self.persist();
+                    self.paint();
+                }
+                LRESULT(0)
+            }
+            WM_SETCURSOR => {
+                let hit = (lparam.0 & 0xFFFF) as u32;
+                if hit == HTCLIENT {
+                    let cursor = if self.active_slider.is_some() || self.hover.is_some() {
+                        self.cursor_hand
+                    } else {
+                        self.cursor_arrow
+                    };
+                    unsafe {
+                        SetCursor(Some(cursor));
+                    }
+                    LRESULT(1)
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_KEYDOWN => {
+                if wparam.0 == VK_ESCAPE {
+                    self.hide();
+                    LRESULT(0)
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_TIMER => {
+                if wparam.0 == TOAST_TIMER_ID {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TOAST_TIMER_ID);
+                    }
+                    self.toast = None;
+                    self.paint();
+                    LRESULT(0)
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_CLOSE => {
+                self.hide();
+                LRESULT(0)
+            }
+            WM_DESTROY => LRESULT(0),
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+}
+
+pub struct SettingsWindow {
+    state: Box<SettingsState>,
+}
+
+impl SettingsWindow {
+    pub fn create(store: Arc<ConfigStore>, app_ptr: *mut App) -> Result<Self, String> {
+        register_class()?;
+        let hinstance = module_instance();
+        let metrics = crate::platform::monitor_metrics(crate::platform::primary_monitor());
+        let s = metrics.dpi as f32 / 96.0;
+        let w = (WINDOW_W * s).round() as i32;
+        let h = (WINDOW_H * s).round() as i32;
+        let work = metrics.work;
+        let x = work.left + ((work.right - work.left - w) / 2).max(0);
+        let y = work.top + ((work.bottom - work.top - h) / 2).max(0);
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
+                CLASS_NAME,
+                w!("SmartKey 设置"),
+                WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX,
+                x,
+                y,
+                w,
+                h,
+                None,
+                None,
+                Some(hinstance),
+                None,
+            )
+        }
+        .map_err(|e| format!("创建设置窗口失败: {e}"))?;
+        configure_dwm(hwnd, system_theme_is_light());
+
+        let cursor_hand = unsafe { LoadCursorW(None, IDC_HAND).unwrap_or_default() };
+        let cursor_arrow = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
+
+        let gfx = match SettingsGfx::new(hwnd) {
+            Ok(g) => g,
+            Err(e) => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return Err(e);
+            }
+        };
+
+        let mut state = Box::new(SettingsState {
+            hwnd,
+            store,
+            app_ptr,
+            gfx: Some(gfx),
+            dpi: metrics.dpi.max(48),
+            page: Page::General,
+            hover: None,
+            active_slider: None,
+            preview_key: LockKey::Caps,
+            preview_on: true,
+            toast: None,
+            hotspots: Vec::new(),
+            tracking_mouse: false,
+            cursor_hand,
+            cursor_arrow,
+            light: system_theme_is_light(),
+        });
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd,
+                GWLP_USERDATA,
+                &*state as *const SettingsState as isize,
+            );
+        }
+        state.paint();
+        Ok(Self { state })
+    }
+
+    pub fn show(&mut self) {
+        self.state.show();
+    }
+
+    pub fn force_destroy(&mut self) {
+        let hwnd = self.state.hwnd;
+        if !hwnd.0.is_null() {
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(hwnd);
+            }
+            self.state.hwnd = HWND::default();
+            self.state.gfx = None;
+        }
+    }
+}
+
+fn register_class() -> Result<(), String> {
+    let hinstance = module_instance();
+    unsafe {
+        let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        let icon = LoadIconW(Some(hinstance), w!("IDI_ICON")).unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+            lpfnWndProc: Some(settings_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: icon,
+            hCursor: cursor,
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(std::ptr::null_mut()),
+            lpszMenuName: PCWSTR::null(),
+            lpszClassName: CLASS_NAME,
+            hIconSm: icon,
+        };
+        let atom = RegisterClassExW(&wc);
+        if atom == 0 {
+            let err = GetLastError();
+            if err != windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS {
+                return Err(format!("注册设置窗口类失败 (错误 {})", err.0));
+            }
+        }
+        Ok(())
+    }
+}
+
+unsafe extern "system" fn settings_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *ptr;
+    state.on_message(hwnd, msg, wparam, lparam)
+}
