@@ -1,0 +1,15 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Debug symbols
+*.pdb
+
+# Local tool / agent state
+.mimosa/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
