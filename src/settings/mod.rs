@@ -63,7 +63,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR,
     WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::app::App;
@@ -955,6 +955,24 @@ impl SettingsState {
         match msg {
             WM_NCCALCSIZE => {
                 if wparam.0 != 0 {
+                    let params = unsafe {
+                        &mut *(lparam.0
+                            as *mut windows::Win32::UI::WindowsAndMessaging::NCCALCSIZE_PARAMS)
+                    };
+                    unsafe {
+                        if IsZoomed(hwnd).as_bool() {
+                            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                            let mut mi = MONITORINFO {
+                                cbSize: size_of::<MONITORINFO>() as u32,
+                                rcMonitor: Default::default(),
+                                rcWork: Default::default(),
+                                dwFlags: 0,
+                            };
+                            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                                params.rgrc[0] = mi.rcWork;
+                            }
+                        }
+                    }
                     LRESULT(0)
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1228,7 +1246,7 @@ impl SettingsWindow {
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
                 CLASS_NAME,
                 w!("KeyLume 设置"),
-                WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
+                WS_OVERLAPPEDWINDOW,
                 x,
                 y,
                 w,
