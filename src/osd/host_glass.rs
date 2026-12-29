@@ -255,17 +255,10 @@ impl HostBackdrop {
     /// the user opacity setting; `blur_percent` 0..=100 fades the blurred layer
     /// in over the sharp desktop visible through the transparent window.
     pub fn apply(&self, opacity: f32, scale: f32, blur_percent: u32) -> Result<(), String> {
-        // The host backdrop provides one fixed system blur level. Fade it in
-        // over the first 40% of the slider, then keep full blur so common
-        // settings (e.g. the 50% default) never leak crisp text through.
-        // Fade the backdrop layer in over the sharp desktop visible through
-        // the transparent window; applies to both plain HostBackdrop and the
-        // Win2D effect chain so low blur settings stay transparent.
-        let strength = if blur_percent == 0 {
-            0.0
-        } else {
-            (blur_percent as f32 / 40.0).clamp(0.0, 1.0)
-        };
+        // Fade the backdrop layer in linearly over the full 0..100 slider so
+        // the entire range stays responsive for both plain HostBackdrop and
+        // the Win2D effect chain.
+        let strength = (blur_percent.min(100) as f32 / 100.0).clamp(0.0, 1.0);
         self.root
             .SetCenterPoint(Vector3 {
                 x: self.dims.0 / 2.0,
