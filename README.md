@@ -24,7 +24,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 
 | | |
 | :--- | :--- |
-| 🪟 **真正的实时毛玻璃** | 基于 Windows.UI.Composition **HostBackdropBrush** 实时采样并模糊窗口后方。切换背景时玻璃即时变化，不是截图贴图，没有旧背景残留。 |
+| 🪟 **真正的实时毛玻璃** | 默认基于 Windows.UI.Composition **HostBackdropBrush** 实时采样并模糊窗口后方，叠加无色液态玻璃高光与中性白描边。开启「真实玻璃」后，进一步用 DXGI Desktop Duplication + D3D11 着色器实时实现边缘折射、轻微放大与色散，背景变化即时更新，不是截图贴图，没有旧背景残留。 |
 | ⚡ **毫秒级响应** | 通过 Raw Input（`RIDEV_INPUTSINK`）监听锁键，不安装键盘钩子；6 张状态表面启动时预渲染。本机实测首次显示约 **4 ms**，后续 **< 1 ms**。 |
 | 🪶 **原生轻量** | Rust + Win32 + Direct2D / DirectWrite / DirectComposition 全原生实现，静态链接 CRT，单文件约 **0.8 MB**，无 VC++ 运行库依赖。 |
 | 🎨 **为细节而生** | 自绘玻璃卡片、预乘 alpha 圆角、淡入淡出与交叉过渡、弹簧阻尼开关；支持主题（跟随系统 / 深色 / 浅色）、尺寸、透明度、模糊度（0~100%）、停留时长、显示器与底部偏移。 |
@@ -129,13 +129,13 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 | `osd.theme` | `system` / `dark` / `light` |
 | `osd.monitor` | 实际显示器设备名，空字符串表示主屏 |
 | `osd.offsetBottomDp` | 距屏幕底部偏移，`0 ~ 400` dp，默认 `72` |
-| `osd.realGlass` | 「真实玻璃」开关（默认关闭）：降低底色、增强无色液态玻璃质感（棱镜感高光、柔光折射、顶部光边、镜面高光与厚度内阴影） |
+| `osd.realGlass` | 「真实玻璃」开关（默认关闭）：开启实时折射层（DXGI 桌面捕获 + D3D11 着色器：边缘透镜折射、1.035× 轻微放大、边缘色散与可调模糊）；仅在 OSD 显示期间采集，不写盘。开启时 OSD 自身通过 `WDA_EXCLUDEFROMCAPTURE` 从系统截图中排除 |
 
 > **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
 
 ## 🗺️ 路线图
 
-- [x] **V1.0** — 锁键 OSD（Caps Lock / Num Lock / Scroll Lock）、HostBackdropBrush 实时玻璃、Raw Input 监听、托盘与单实例、原生设置窗口、12 种语言、安装包与便携版
+- [x] **V1.0** — 锁键 OSD（Caps Lock / Num Lock / Scroll Lock）、HostBackdropBrush 实时玻璃、无色液态玻璃默认外观、真实玻璃实时折射（实验）、Raw Input 监听、托盘与单实例、原生设置窗口、12 种语言、安装包与便携版
 - [ ] **V1.1** — 液态玻璃视觉增强、音量 OSD 评估
 - [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）
 

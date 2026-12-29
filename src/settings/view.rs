@@ -2080,7 +2080,6 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     let mr = 24.0 * card_scale;
     let op = state.config.osd.opacity.clamp(0.0, 1.0);
     let blur_p = state.config.osd.blur_percent.clamp(0, 100) as f32 / 100.0;
-    let real = state.config.osd.real_glass;
     let mini_light = preview_light;
     let base_card = D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
@@ -2116,19 +2115,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     // Card background layers.
     if mini_light {
         if let Ok(b) = unsafe {
-            p.ctx.CreateSolidColorBrush(
-                &rgba(
-                    222,
-                    239,
-                    255,
-                    if real {
-                        0.008 + 0.045 * blur_p
-                    } else {
-                        0.015 + 0.085 * blur_p
-                    },
-                ),
-                None,
-            )
+            p.ctx
+                .CreateSolidColorBrush(&rgba(222, 239, 255, 0.008 + 0.045 * blur_p), None)
         } {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
@@ -2329,19 +2317,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     } else {
         if let Ok(b) = unsafe {
-            p.ctx.CreateSolidColorBrush(
-                &rgba(
-                    8,
-                    13,
-                    20,
-                    if real {
-                        0.015 + 0.13 * blur_p
-                    } else {
-                        0.03 + 0.23 * blur_p
-                    },
-                ),
-                None,
-            )
+            p.ctx
+                .CreateSolidColorBrush(&rgba(8, 13, 20, 0.015 + 0.13 * blur_p), None)
         } {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
@@ -2504,9 +2481,9 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     }
 
-    // Real glass (liquid glass) optical layer (matches the OSD card):
+    // Liquid glass optical layer (default, matches the OSD card):
     // colourless lens glow, soft diagonal flow, specular glint and neutral rim.
-    if real {
+    {
         if let Some(b) = p.radial_brush(
             mx + mw * 0.16,
             my + mh * 0.04,
@@ -2588,8 +2565,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     }
 
-    // Border. Real glass uses a neutral white rim gradient.
-    if real {
+    // Border: neutral white rim gradient (liquid glass default).
+    {
         let (top_a, mid_a, bot_a) = if mini_light {
             (0.92, 0.40, 0.74)
         } else {
@@ -2612,13 +2589,6 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
                     .DrawRoundedRectangle(&base_card, &b, (1.25 * card_scale).max(1.0), None);
             }
         }
-    } else {
-        let border = if mini_light {
-            rgba(255, 255, 255, 0.94)
-        } else {
-            rgba(255, 255, 255, 0.38)
-        };
-        p.stroke_round(mx, my, mw, mh, mr, border, 1.0);
     }
     p.stroke_round(
         mx + 1.5,

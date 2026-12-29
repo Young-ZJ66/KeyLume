@@ -38,7 +38,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGISurface};
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, ValidateRect};
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, ValidateRect, HMONITOR};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::{
     CancelWaitableTimer, CreateWaitableTimerExW, SetWaitableTimer,
@@ -47,11 +47,12 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, LoadCursorW, PeekMessageW, RegisterClassExW,
-    SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW,
-    MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, WM_APP, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT,
-    WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    HWND_TOPMOST, IDC_ARROW, MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP,
+    WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MsgWaitForMultipleObjectsEx, HTTRANSPARENT, MA_NOACTIVATE, MWMO_INPUTAVAILABLE,
@@ -63,6 +64,7 @@ use crate::input::LockKey;
 use crate::osd::glass::render_backdrop;
 use crate::osd::host_glass::{create_glass_window, HostBackdrop};
 use crate::osd::paint::{paint_surface, PaintParams};
+use crate::osd::refract::{RefractionCapture, RefractionPipeline};
 use crate::platform::{
     foreground_window, module_instance, monitor_for_selection, monitor_for_window, monitor_metrics,
     system_theme_is_light, trim_working_set,
@@ -89,6 +91,7 @@ struct TargetInfo {
     height: i32,
     x: i32,
     y: i32,
+    monitor: HMONITOR,
 }
 
 struct SurfaceSet {
@@ -97,13 +100,12 @@ struct SurfaceSet {
     px_scale: f32,
     light: bool,
     lang: Lang,
-    real_glass: bool,
     surfaces: Vec<IDCompositionSurface>,
 }
 
 struct Graphics {
-    _d3d_device: ID3D11Device,
-    _d3d_context: ID3D11DeviceContext,
+    d3d_device: ID3D11Device,
+    d3d_context: ID3D11DeviceContext,
     dcomp: IDCompositionDevice,
     _target: IDCompositionTarget,
     root: IDCompositionVisual,
@@ -111,6 +113,11 @@ struct Graphics {
     backdrop_visual: IDCompositionVisual,
     backdrop_surface: Option<IDCompositionSurface>,
     backdrop_dims: (u32, u32),
+    refract_visual: IDCompositionVisual,
+    refract_effect: IDCompositionEffectGroup,
+    refract_surface: Option<IDCompositionSurface>,
+    refract_dims: (u32, u32),
+    refract_pipeline: Option<RefractionPipeline>,
     current_visual: IDCompositionVisual,
     current_effect: IDCompositionEffectGroup,
     incoming_visual: IDCompositionVisual,
@@ -178,6 +185,13 @@ impl Graphics {
 
             let backdrop_visual = dcomp.CreateVisual().map_err(|e| e.to_string())?;
 
+            let refract_visual = dcomp.CreateVisual().map_err(|e| e.to_string())?;
+            let refract_effect = dcomp.CreateEffectGroup().map_err(|e| e.to_string())?;
+            refract_visual
+                .SetEffect(&refract_effect)
+                .map_err(|e| e.to_string())?;
+            refract_effect.SetOpacity2(0.0).map_err(|e| e.to_string())?;
+
             let current_visual = dcomp.CreateVisual().map_err(|e| e.to_string())?;
             let current_effect = dcomp.CreateEffectGroup().map_err(|e| e.to_string())?;
             current_visual
@@ -196,7 +210,9 @@ impl Graphics {
 
             root.AddVisual(&backdrop_visual, true, None::<&IDCompositionVisual>)
                 .map_err(|e| e.to_string())?;
-            root.AddVisual(&current_visual, true, Some(&backdrop_visual))
+            root.AddVisual(&refract_visual, true, Some(&backdrop_visual))
+                .map_err(|e| e.to_string())?;
+            root.AddVisual(&current_visual, true, Some(&refract_visual))
                 .map_err(|e| e.to_string())?;
             root.AddVisual(&incoming_visual, true, Some(&current_visual))
                 .map_err(|e| e.to_string())?;
@@ -214,8 +230,8 @@ impl Graphics {
                 .map_err(|e| format!("创建 DirectWrite 工厂失败: {e}"))?;
 
             Ok(Self {
-                _d3d_device: d3d_device,
-                _d3d_context: d3d_context,
+                d3d_device,
+                d3d_context,
                 dcomp,
                 _target: target,
                 root,
@@ -223,6 +239,11 @@ impl Graphics {
                 backdrop_visual,
                 backdrop_surface: None,
                 backdrop_dims: (0, 0),
+                refract_visual,
+                refract_effect,
+                refract_surface: None,
+                refract_dims: (0, 0),
+                refract_pipeline: None,
                 current_visual,
                 current_effect,
                 incoming_visual,
@@ -241,7 +262,6 @@ impl Graphics {
         px_scale: f32,
         light: bool,
         lang: Lang,
-        real_glass: bool,
     ) -> Result<SurfaceSet, String> {
         let mut surfaces = Vec::with_capacity(6);
         for key in [LockKey::Caps, LockKey::Num, LockKey::Scroll] {
@@ -267,7 +287,6 @@ impl Graphics {
                             key,
                             on,
                             lang,
-                            real_glass,
                         },
                     )
                     .map_err(|e| format!("绘制 {key:?} on={on} 失败: {e}"))?;
@@ -281,7 +300,6 @@ impl Graphics {
             px_scale,
             light,
             lang,
-            real_glass,
             surfaces,
         })
     }
@@ -395,6 +413,86 @@ impl Graphics {
         Ok(())
     }
 
+    fn warm_refraction(&mut self) {
+        if self.refract_pipeline.is_none() {
+            match RefractionPipeline::new(&self.d3d_device) {
+                Ok(pipeline) => self.refract_pipeline = Some(pipeline),
+                Err(e) => log_error(&format!("折射着色器预热失败: {e}")),
+            }
+        }
+    }
+
+    fn update_refraction(
+        &mut self,
+        width: u32,
+        height: u32,
+        srv: &windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView,
+        px_scale: f32,
+        blur_percent: u32,
+    ) -> Result<(), String> {
+        if self.refract_pipeline.is_none() {
+            let pipeline = RefractionPipeline::new(&self.d3d_device)?;
+            self.refract_pipeline = Some(pipeline);
+        }
+        unsafe {
+            if self.refract_dims != (width, height) || self.refract_surface.is_none() {
+                let surface = self
+                    .dcomp
+                    .CreateSurface(
+                        width,
+                        height,
+                        DXGI_FORMAT_B8G8R8A8_UNORM,
+                        DXGI_ALPHA_MODE_PREMULTIPLIED,
+                    )
+                    .map_err(|e| format!("创建折射 Surface 失败: {e}"))?;
+                self.refract_visual
+                    .SetContent(&surface)
+                    .map_err(|e| format!("设置折射内容失败: {e}"))?;
+                self.refract_surface = Some(surface);
+                self.refract_dims = (width, height);
+            }
+            let Some(surface) = self.refract_surface.clone() else {
+                return Err("折射 Surface 缺失".to_string());
+            };
+            let Some(pipeline) = self.refract_pipeline.as_ref() else {
+                return Err("折射管线缺失".to_string());
+            };
+            let result = pipeline.render(
+                &self.d3d_device,
+                &self.d3d_context,
+                srv,
+                &surface,
+                width,
+                height,
+                px_scale,
+                blur_percent,
+            );
+            match result {
+                Ok(()) => {
+                    self.refract_effect
+                        .SetOpacity2(1.0)
+                        .map_err(|e| format!("显示折射层失败: {e}"))?;
+                    self.dcomp
+                        .Commit()
+                        .map_err(|e| format!("折射 Commit 失败: {e}"))?;
+                    Ok(())
+                }
+                Err(e) => {
+                    let _ = self.refract_effect.SetOpacity2(0.0);
+                    let _ = self.dcomp.Commit();
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    fn disable_refraction(&mut self) {
+        unsafe {
+            let _ = self.refract_effect.SetOpacity2(0.0);
+            let _ = self.dcomp.Commit();
+        }
+    }
+
     fn set_current_surface(&self, surface: &IDCompositionSurface) -> Result<(), String> {
         unsafe {
             self.current_visual
@@ -472,6 +570,7 @@ fn compute_target(cfg: &Config, foreground: HWND) -> TargetInfo {
         height,
         x,
         y,
+        monitor: hmonitor,
     }
 }
 
@@ -545,6 +644,8 @@ struct RenderThread {
     current_px_scale: f32,
     backdrop_rect: Option<(i32, i32, i32, i32, f32)>,
     backdrop_blur: u32,
+    refract: Option<RefractionCapture>,
+    current_target: Option<TargetInfo>,
 }
 
 impl RenderThread {
@@ -622,6 +723,8 @@ impl RenderThread {
             current_px_scale: 1.0,
             backdrop_rect: None,
             backdrop_blur: 0,
+            refract: None,
+            current_target: None,
         };
         // Pre-render the six lock-key states once so the first key press can
         // present a frame immediately.
@@ -629,8 +732,11 @@ impl RenderThread {
         let target = compute_target(&cfg, foreground_window());
         let target_light = resolve_theme(&cfg);
         let lang = Lang::from_code(&cfg.general.language);
-        if let Err(e) = render.ensure_surfaces(&target, target_light, lang, cfg.osd.real_glass) {
+        if let Err(e) = render.ensure_surfaces(&target, target_light, lang) {
             log_error(&format!("OSD 表面预热失败: {e}"));
+        }
+        if cfg.osd.real_glass {
+            render.graphics.warm_refraction();
         }
         Ok(render)
     }
@@ -644,6 +750,105 @@ impl RenderThread {
                 24.0 * target.px_scale,
             ) {
                 log_error(&format!("实时玻璃尺寸更新失败: {e}"));
+            }
+        }
+    }
+
+    fn set_capture_exclusion(&self, exclude: bool) {
+        if cfg!(debug_assertions) && std::env::var_os("KEYLUME_DEBUG_CAPTURE").is_some() {
+            return;
+        }
+        let affinity = if exclude {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
+        unsafe {
+            if let Err(e) = SetWindowDisplayAffinity(self.hwnd, affinity) {
+                log_error(&format!("设置 OSD 捕获排除失败: {e}"));
+            }
+            if self.host_glass.is_some() {
+                if let Err(e) = SetWindowDisplayAffinity(self.glass_hwnd, affinity) {
+                    log_error(&format!("设置玻璃窗口捕获排除失败: {e}"));
+                }
+            }
+        }
+    }
+
+    fn stop_refraction(&mut self) {
+        self.set_capture_exclusion(false);
+        if self.refract.is_some() {
+            self.refract = None;
+            self.graphics.disable_refraction();
+        }
+    }
+
+    fn ensure_refraction_capture(&mut self, target: &TargetInfo) {
+        let needs_new = match &self.refract {
+            Some(cap) => !cap.matches(
+                target.monitor,
+                target.x,
+                target.y,
+                target.width as u32,
+                target.height as u32,
+            ),
+            None => true,
+        };
+        if needs_new {
+            self.refract = None;
+            self.graphics.disable_refraction();
+            // Keep our own windows out of desktop capture so the refraction
+            // layer only ever samples what is behind the OSD.
+            self.set_capture_exclusion(true);
+            match RefractionCapture::start(
+                &self.graphics.d3d_device,
+                target.monitor,
+                target.x,
+                target.y,
+                target.width as u32,
+                target.height as u32,
+            ) {
+                Ok(cap) => self.refract = Some(cap),
+                Err(e) => {
+                    self.set_capture_exclusion(false);
+                    log_error(&format!("实时折射初始化失败，继续使用实时玻璃: {e}"));
+                }
+            }
+        }
+    }
+
+    fn poll_refraction(&mut self, target: &TargetInfo, blur: u32) {
+        if self.refract.is_none() {
+            return;
+        }
+        let poll = match self.refract.as_mut() {
+            Some(cap) => cap.poll(&self.graphics.d3d_device, &self.graphics.d3d_context),
+            None => return,
+        };
+        match poll {
+            Ok(true) => {
+                let srv = self.refract.as_ref().and_then(|cap| cap.srv()).cloned();
+                if let Some(srv) = srv {
+                    if let Err(e) = self.graphics.update_refraction(
+                        target.width as u32,
+                        target.height as u32,
+                        &srv,
+                        target.px_scale,
+                        blur,
+                    ) {
+                        log_error(&format!("实时折射绘制失败，回退实时玻璃: {e}"));
+                        self.refract = None;
+                        self.graphics.disable_refraction();
+                        self.set_capture_exclusion(false);
+                    }
+                }
+            }
+            Ok(false) => {}
+            Err(e) => {
+                log_error(&format!("实时折射帧获取失败，回退实时玻璃: {e}"));
+                self.refract = None;
+                self.graphics.disable_refraction();
+                self.set_capture_exclusion(false);
             }
         }
     }
@@ -745,7 +950,6 @@ impl RenderThread {
         target: &TargetInfo,
         light: bool,
         lang: Lang,
-        real_glass: bool,
     ) -> Result<(), String> {
         let needs_rebuild = match &self.surfaces {
             Some(set) => {
@@ -754,7 +958,6 @@ impl RenderThread {
                     || (set.px_scale - target.px_scale).abs() > 0.001
                     || set.light != light
                     || set.lang != lang
-                    || set.real_glass != real_glass
             }
             None => true,
         };
@@ -765,7 +968,6 @@ impl RenderThread {
                 target.px_scale,
                 light,
                 lang,
-                real_glass,
             )?;
             self.surfaces = Some(set);
             if let Some(set) = &self.surfaces {
@@ -862,7 +1064,7 @@ impl RenderThread {
         let target = compute_target(&cfg, foreground);
         let light = resolve_theme(&cfg);
         let lang = Lang::from_code(&cfg.general.language);
-        if let Err(e) = self.ensure_surfaces(&target, light, lang, cfg.osd.real_glass) {
+        if let Err(e) = self.ensure_surfaces(&target, light, lang) {
             log_error(&format!("OSD 表面准备失败: {e}"));
             return;
         }
@@ -881,6 +1083,13 @@ impl RenderThread {
             if let Err(e) = self.refresh_backdrop(&target, blur) {
                 log_error(&format!("OSD 背景抓取失败: {e}"));
             }
+        }
+        self.current_target = Some(target);
+        if cfg.osd.real_glass {
+            self.ensure_refraction_capture(&target);
+            self.poll_refraction(&target, blur);
+        } else {
+            self.stop_refraction();
         }
         let now = Instant::now();
         let duration = Duration::from_millis(cfg.osd.duration_ms as u64);
@@ -949,12 +1158,15 @@ impl RenderThread {
     fn handle_config_changed(&mut self) {
         let cfg = self.store.snapshot();
         let light = resolve_theme(&cfg);
+        if cfg.osd.real_glass {
+            self.graphics.warm_refraction();
+        }
         if self.phase == Phase::Idle {
             return;
         }
         let target = compute_target(&cfg, self.last_foreground);
         let lang = Lang::from_code(&cfg.general.language);
-        if let Err(e) = self.ensure_surfaces(&target, light, lang, cfg.osd.real_glass) {
+        if let Err(e) = self.ensure_surfaces(&target, light, lang) {
             log_error(&format!("OSD 配置刷新失败: {e}"));
             return;
         }
@@ -969,6 +1181,13 @@ impl RenderThread {
                 log_error(&format!("OSD 背景刷新失败: {e}"));
             }
         }
+        self.current_target = Some(target);
+        if cfg.osd.real_glass {
+            self.ensure_refraction_capture(&target);
+            self.poll_refraction(&target, blur);
+        } else {
+            self.stop_refraction();
+        }
         self.last_cfg_opacity = cfg.osd.opacity;
         self.apply_root(self.last_alpha, self.last_scale, cfg.osd.opacity);
         self.show_windows(&target);
@@ -978,6 +1197,11 @@ impl RenderThread {
         if self.phase == Phase::Idle {
             self.disarm_timer();
             return;
+        }
+        if self.refract.is_some() {
+            if let Some(target) = self.current_target {
+                self.poll_refraction(&target, self.glass_blur);
+            }
         }
         const FADE_IN_MS: f32 = 120.0;
         const FADE_OUT_MS: f32 = 180.0;
@@ -1016,6 +1240,8 @@ impl RenderThread {
                     .clamp(0.0, 1.0);
                 if t >= 1.0 {
                     self.apply_root(0.0, 1.0, self.last_cfg_opacity);
+                    self.stop_refraction();
+                    self.current_target = None;
                     self.hide_windows();
                     self.phase = Phase::Idle;
                     self.current = None;
@@ -1110,6 +1336,7 @@ impl RenderThread {
             }
             if saw_quit {
                 self.disarm_timer();
+                self.stop_refraction();
                 self.hide_windows();
                 return;
             }

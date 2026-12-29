@@ -34,7 +34,6 @@ pub struct PaintParams {
     pub key: LockKey,
     pub on: bool,
     pub lang: Lang,
-    pub real_glass: bool,
 }
 
 const ACCENT: (f32, f32, f32) = (
@@ -243,7 +242,6 @@ unsafe fn draw_card(
     let h = 140.0 * s;
     let radius = 24.0 * s;
     let light = params.light;
-    let real = params.real_glass;
     let locale_w = crate::platform::wide_null(params.lang.code());
     let locale = PCWSTR(locale_w.as_ptr());
 
@@ -258,25 +256,18 @@ unsafe fn draw_card(
         radiusY: (radius - 0.5).max(0.0),
     };
 
-    // Base tint: a thin glass layer over the blurred backdrop rendered below.
-    // Real glass lowers the tint further so the live backdrop stays visible.
+    // Base tint: a thin liquid-glass layer over the live backdrop below.
     let base = if light {
-        if real {
-            rgba(235, 245, 255, 0.03)
-        } else {
-            rgba(222, 239, 255, 0.07)
-        }
-    } else if real {
-        rgba(8, 12, 18, 0.12)
+        rgba(235, 245, 255, 0.03)
     } else {
-        rgba(8, 13, 20, 0.26)
+        rgba(8, 12, 18, 0.12)
     };
     ctx.FillRoundedRectangle(&card, &solid(ctx, base)?);
 
     if light {
-        let lower_alpha = if real { 0.20 } else { 0.42 };
-        let center_alpha = if real { 0.15 } else { 0.30 };
-        let topleft_alpha = if real { 0.30 } else { 0.46 };
+        let lower_alpha = 0.20;
+        let center_alpha = 0.15;
+        let topleft_alpha = 0.30;
         // Lower soft glow (prototype radial 54% x 18% at 50% 75%).
         let lower = radial_brush(
             ctx,
@@ -334,7 +325,7 @@ unsafe fn draw_card(
             w * 0.9,
             h * 0.8,
             &[
-                (0.0, rgba(40, 150, 245, if real { 0.06 } else { 0.10 })),
+                (0.0, rgba(40, 150, 245, 0.06)),
                 (0.58, rgba(40, 150, 245, 0.0)),
                 (1.0, rgba(40, 150, 245, 0.0)),
             ],
@@ -350,7 +341,7 @@ unsafe fn draw_card(
             w * 1.2,
             h * 0.9,
             &[
-                (0.0, rgba(255, 255, 255, if real { 0.10 } else { 0.13 })),
+                (0.0, rgba(255, 255, 255, 0.10)),
                 (0.44, rgba(255, 255, 255, 0.0)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
@@ -363,15 +354,7 @@ unsafe fn draw_card(
             w * 0.9,
             h * 0.8,
             &[
-                (
-                    0.0,
-                    color(
-                        ACCENT.0,
-                        ACCENT.1,
-                        ACCENT.2,
-                        if real { 0.09 } else { 0.115 },
-                    ),
-                ),
+                (0.0, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.09)),
                 (0.58, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.0)),
                 (1.0, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.0)),
             ],
@@ -393,10 +376,10 @@ unsafe fn draw_card(
         ctx.FillRoundedRectangle(&card, &sheen);
     }
 
-    if real {
-        // Real glass (liquid glass) optical layer: neutral, colourless light
-        // bending. A cool-white lens glow at the top-left, a faint bounce at
-        // the bottom-right, a soft diagonal flow band, a crisp specular glint
+    {
+        // Liquid glass optical layer: neutral, colourless light bending.
+        // A cool-white lens glow at the top-left, a faint bounce at the
+        // bottom-right, a soft diagonal flow band, a crisp specular glint
         // and a bottom inner shadow that gives the pane physical thickness.
         let lens_top = radial_brush(
             ctx,
@@ -539,10 +522,9 @@ unsafe fn draw_card(
     )?;
     ctx.FillRoundedRectangle(&card, &glow);
 
-    // Border: crisp outer edge plus a softer inner rim. Real glass uses a
-    // neutral white rim gradient (brighter at top-left and bottom-right) so
-    // the edge reads as clear refractive glass without any coloured tint.
-    if real {
+    // Border: neutral white rim gradient (brighter at top-left and
+    // bottom-right) plus a softer inner rim, reading as clear glass edge.
+    {
         let (top_a, mid_a, bot_a) = if light {
             (0.95, 0.42, 0.78)
         } else {
@@ -582,31 +564,6 @@ unsafe fn draw_card(
             ],
         )?;
         ctx.DrawRoundedRectangle(&inner, &inner_rim, (0.7 * s).max(0.5), None);
-    } else {
-        let border_color = if light {
-            rgba(255, 255, 255, 0.95)
-        } else {
-            rgba(255, 255, 255, 0.38)
-        };
-        let border_brush = solid(ctx, border_color)?;
-        ctx.DrawRoundedRectangle(&card, &border_brush, (1.15 * s).max(1.0), None);
-
-        let inner = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: 2.0 * s,
-                top: 2.0 * s,
-                right: w - 2.0 * s,
-                bottom: h - 2.0 * s,
-            },
-            radiusX: radius - 2.0 * s,
-            radiusY: radius - 2.0 * s,
-        };
-        let inner_color = if light {
-            rgba(255, 255, 255, 0.35)
-        } else {
-            rgba(255, 255, 255, 0.08)
-        };
-        ctx.DrawRoundedRectangle(&inner, &solid(ctx, inner_color)?, (0.8 * s).max(0.6), None);
     }
 
     // Status indicator dot (top-right).
