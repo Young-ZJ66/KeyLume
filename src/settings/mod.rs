@@ -58,12 +58,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HCURSOR,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
     HTTOPRIGHT, IDC_ARROW, IDC_HAND, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_MAXIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-    WS_THICKFRAME,
+    SW_MAXIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::app::App;
@@ -76,8 +75,7 @@ use crate::platform::{
 };
 use view::{
     active_position_preset, position_coords, preset_coords_for, title_buttons, Action, Hotspot,
-    Page, PositionAxis, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT, WINDOW_H,
-    WINDOW_W,
+    Page, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT, WINDOW_H, WINDOW_W,
 };
 
 const CLASS_NAME: PCWSTR = w!("KeyLume.Settings");
@@ -85,7 +83,6 @@ const TOAST_TIMER_ID: usize = 1;
 const TOGGLE_TIMER_ID: usize = 2;
 const UPDATE_TIMER_ID: usize = 3;
 const VK_ESCAPE: usize = 0x1B;
-const VK_RETURN: usize = 0x0D;
 
 fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     let levels = [
@@ -381,9 +378,6 @@ struct SettingsState {
     language_open: bool,
     monitor_open: bool,
     position_open: bool,
-    editing_field: Option<PositionAxis>,
-    edit_buffer: String,
-    edit_select_all: bool,
     toggles: [ToggleAnim; TOGGLE_COUNT],
     toggle_timer_active: bool,
     checking_update: bool,
@@ -429,8 +423,6 @@ impl SettingsState {
         let language_open = self.language_open;
         let monitor_open = self.monitor_open;
         let position_open = self.position_open;
-        let editing_field = self.editing_field;
-        let edit_buffer = self.edit_buffer.clone();
         let toggles = self.toggles;
         let state = ViewState {
             config: &cfg,
@@ -446,8 +438,6 @@ impl SettingsState {
             language_open,
             monitor_open,
             position_open,
-            editing_field,
-            edit_buffer: &edit_buffer,
             toggles,
             checking_update: self.checking_update,
             update_phase: self.update_phase,
@@ -529,80 +519,6 @@ impl SettingsState {
         }
     }
 
-    fn begin_position_edit(&mut self, axis: PositionAxis) {
-        if self.editing_field != Some(axis) {
-            if self.editing_field.is_some() {
-                self.finish_position_edit(true);
-            }
-            let cfg = self.store.snapshot();
-            let (x, y) = position_coords(&cfg, &self.monitors);
-            self.editing_field = Some(axis);
-            self.edit_buffer = match axis {
-                PositionAxis::X => x,
-                PositionAxis::Y => y,
-            }
-            .to_string();
-        }
-        self.edit_select_all = true;
-        self.active_slider = None;
-        self.language_open = false;
-        self.monitor_open = false;
-        self.position_open = false;
-        self.paint();
-    }
-
-    fn finish_position_edit(&mut self, commit: bool) {
-        let Some(axis) = self.editing_field.take() else {
-            return;
-        };
-        self.edit_select_all = false;
-        let text = std::mem::take(&mut self.edit_buffer);
-        if commit && !text.is_empty() {
-            if let Ok(value) = text.trim().parse::<i32>() {
-                let cfg = self.store.snapshot();
-                let (ww, wh) = view::monitor_work_dp(&cfg, &self.monitors);
-                let max_x = ((ww - 180.0 * cfg.osd.scale).max(0.0)).round() as i32;
-                let max_y = ((wh - 140.0 * cfg.osd.scale).max(0.0)).round() as i32;
-                let (mut x, mut y) = position_coords(&cfg, &self.monitors);
-                match axis {
-                    PositionAxis::X => x = value.clamp(0, max_x),
-                    PositionAxis::Y => y = value.clamp(0, max_y),
-                }
-                let _ = self.apply_config(|c| {
-                    c.osd.pos_x_dp = Some(x);
-                    c.osd.pos_y_dp = Some(y);
-                });
-            }
-        }
-        self.paint();
-    }
-
-    fn on_char(&mut self, ch: u32) {
-        if self.editing_field.is_none() {
-            return;
-        }
-        if ch == 8 {
-            if self.edit_select_all {
-                self.edit_select_all = false;
-                self.edit_buffer.clear();
-            } else {
-                self.edit_buffer.pop();
-            }
-            self.paint();
-        } else if (b'0' as u32..=b'9' as u32).contains(&ch) {
-            if self.edit_select_all {
-                self.edit_buffer.clear();
-                self.edit_select_all = false;
-            }
-            if self.edit_buffer.len() < 5 {
-                if let Some(c) = char::from_u32(ch) {
-                    self.edit_buffer.push(c);
-                }
-            }
-            self.paint();
-        }
-    }
-
     fn cancel_update_check(&mut self) {
         if self.checking_update {
             self.checking_update = false;
@@ -616,7 +532,6 @@ impl SettingsState {
     fn hide(&mut self) {
         self.tracking_mouse = false;
         self.hover = None;
-        self.finish_position_edit(true);
         self.language_open = false;
         self.monitor_open = false;
         self.position_open = false;
@@ -644,9 +559,6 @@ impl SettingsState {
             let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(self.hwnd);
             let _ = BringWindowToTop(self.hwnd);
-        }
-        if self.editing_field.is_some() {
-            self.finish_position_edit(false);
         }
         self.monitors = list_monitors();
         self.snap_toggle_targets();
@@ -729,9 +641,6 @@ impl SettingsState {
     }
 
     fn perform_action(&mut self, action: Action) {
-        if self.editing_field.is_some() && !matches!(action, Action::FocusPosition(_)) {
-            self.finish_position_edit(true);
-        }
         if !matches!(
             action,
             Action::ToggleLanguageMenu
@@ -832,9 +741,6 @@ impl SettingsState {
                 }
                 self.position_open = false;
                 self.paint();
-            }
-            Action::FocusPosition(axis) => {
-                self.begin_position_edit(axis);
             }
             Action::Theme(mode) => {
                 let _ = self.apply_config(|cfg| cfg.osd.theme = mode);
@@ -940,6 +846,24 @@ impl SettingsState {
                 let ms = 400 + idx * 100;
                 self.apply_live(|cfg| cfg.osd.duration_ms = ms);
             }
+            SliderKind::PosX | SliderKind::PosY => {
+                let cfg = self.store.snapshot();
+                let (ww, wh) = view::monitor_work_dp(&cfg, &self.monitors);
+                let (cur_x, cur_y) = position_coords(&cfg, &self.monitors);
+                let (x, y) = if kind == SliderKind::PosX {
+                    let max_x = (ww - 180.0 * cfg.osd.scale).max(0.0).round() as i32;
+                    let x = (f * max_x as f32).round().clamp(0.0, max_x as f32) as i32;
+                    (x, cur_y)
+                } else {
+                    let max_y = (wh - 140.0 * cfg.osd.scale).max(0.0).round() as i32;
+                    let y = (f * max_y as f32).round().clamp(0.0, max_y as f32) as i32;
+                    (cur_x, y)
+                };
+                self.apply_live(|cfg| {
+                    cfg.osd.pos_x_dp = Some(x);
+                    cfg.osd.pos_y_dp = Some(y);
+                });
+            }
         }
         self.paint();
     }
@@ -952,7 +876,6 @@ impl SettingsState {
         let action = self.hit_test(dx, dy).map(|h| h.action);
         self.hover = action;
         let Some(action) = action else {
-            self.finish_position_edit(true);
             self.active_slider = None;
             self.language_open = false;
             self.monitor_open = false;
@@ -962,7 +885,6 @@ impl SettingsState {
         };
         match action {
             Action::Slider(kind) => {
-                self.finish_position_edit(true);
                 self.language_open = false;
                 self.monitor_open = false;
                 self.position_open = false;
@@ -1217,22 +1139,11 @@ impl SettingsState {
             }
             WM_KEYDOWN => {
                 if wparam.0 == VK_ESCAPE {
-                    if self.editing_field.is_some() {
-                        self.finish_position_edit(false);
-                    } else {
-                        self.hide();
-                    }
-                    LRESULT(0)
-                } else if wparam.0 == VK_RETURN && self.editing_field.is_some() {
-                    self.finish_position_edit(true);
+                    self.hide();
                     LRESULT(0)
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
-            }
-            WM_CHAR => {
-                self.on_char(wparam.0 as u32);
-                LRESULT(0)
             }
             WM_TIMER => {
                 if wparam.0 == TOAST_TIMER_ID {
@@ -1366,9 +1277,6 @@ impl SettingsWindow {
             language_open: false,
             monitor_open: false,
             position_open: false,
-            editing_field: None,
-            edit_buffer: String::new(),
-            edit_select_all: false,
             toggles: [
                 ToggleAnim::at(false),
                 ToggleAnim::at(true),

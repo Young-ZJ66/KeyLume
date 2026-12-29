@@ -64,12 +64,8 @@ pub enum SliderKind {
     Opacity,
     Blur,
     Duration,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PositionAxis {
-    X,
-    Y,
+    PosX,
+    PosY,
 }
 
 pub const TOGGLE_COUNT: usize = 5;
@@ -120,7 +116,6 @@ pub enum Action {
     SelectMonitor(usize),
     TogglePositionMenu,
     SelectPositionPreset(usize),
-    FocusPosition(PositionAxis),
     PreviewKey(LockKey),
     DesktopPreview,
     OpenGithub,
@@ -158,8 +153,6 @@ pub struct ViewState<'a> {
     pub language_open: bool,
     pub monitor_open: bool,
     pub position_open: bool,
-    pub editing_field: Option<PositionAxis>,
-    pub edit_buffer: &'a str,
     pub toggles: [ToggleAnim; TOGGLE_COUNT],
     pub checking_update: bool,
     pub update_phase: u32,
@@ -172,7 +165,7 @@ pub struct ViewState<'a> {
 pub fn page_content_bottom(page: Page) -> f32 {
     match page {
         Page::General => 188.0,
-        Page::Osd => 1052.0,
+        Page::Osd => 1072.0,
         Page::About => 500.0,
     }
 }
@@ -1176,6 +1169,7 @@ fn preview_fraction(kind: SliderKind, cfg: &OsdView) -> f32 {
         SliderKind::Duration => {
             ((cfg.duration_ms.saturating_sub(400) as f32) / 2600.0).clamp(0.0, 1.0)
         }
+        SliderKind::PosX | SliderKind::PosY => 0.0,
     }
 }
 
@@ -3451,7 +3445,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
 
     // Card 3: behavior.
     let y = 792.0;
-    let h = 240.0;
+    let h = 280.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.behavior"));
     let duration_text = format!("{} ms", view.duration_ms);
@@ -3586,126 +3580,25 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         track: None,
     });
 
-    // X / Y coordinates.
-    let field_y = y + 194.0;
-    let field_h = 34.0;
-    let field_gap = 12.0;
-    let field_w = ((cw - 32.0 - field_gap) / 2.0).max(80.0);
+    // X / Y sliders.
+    let (work_w, work_h) = monitor_work_dp(cfg, state.monitors);
+    let max_x = (work_w - 180.0 * view.scale).max(0.0);
+    let max_y = (work_h - 140.0 * view.scale).max(0.0);
     let (pos_x, pos_y) = position_coords(cfg, state.monitors);
-    draw_position_field(
-        p,
-        state,
-        PositionAxis::X,
-        "X",
-        cx + 16.0,
-        field_y,
-        field_w,
-        field_h,
-        pos_x,
-    );
-    draw_position_field(
-        p,
-        state,
-        PositionAxis::Y,
-        "Y",
-        cx + 16.0 + field_w + field_gap,
-        field_y,
-        field_w,
-        field_h,
-        pos_y,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_position_field(
-    p: &mut Painter<'_>,
-    state: &ViewState<'_>,
-    axis: PositionAxis,
-    label: &str,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    value: i32,
-) {
-    let action = Action::FocusPosition(axis);
-    let focused = state.editing_field == Some(axis);
-    let hovered = p.hovered(action);
-    let bg = if focused {
-        scale_alpha(p.p.accent, 0.10)
-    } else if hovered {
-        p.p.hover_bg
+    let x_text = format!("{} dp", pos_x);
+    let x_frac = if max_x > 0.0 {
+        (pos_x as f32 / max_x).clamp(0.0, 1.0)
     } else {
-        p.p.chip_bg
+        0.0
     };
-    let border = if focused {
-        scale_alpha(p.p.accent, 0.60)
-    } else if hovered {
-        scale_alpha(p.p.accent, 0.35)
+    p.slider_row(cx, cw, y + 194.0, "X", SliderKind::PosX, &x_text, x_frac);
+    let y_text = format!("{} dp", pos_y);
+    let y_frac = if max_y > 0.0 {
+        (pos_y as f32 / max_y).clamp(0.0, 1.0)
     } else {
-        p.p.chip_border
+        0.0
     };
-    p.fill_round(x, y, w, h, 8.0, bg);
-    p.stroke_round(x, y, w, h, 8.0, border, 1.0);
-    p.text(
-        label,
-        x + 12.0,
-        y,
-        18.0,
-        h,
-        10.5,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        if focused { p.p.accent_text } else { p.p.text2 },
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    let text = if focused {
-        state.edit_buffer.to_string()
-    } else {
-        value.to_string()
-    };
-    let tx = x + 34.0;
-    let max_w = (w - 34.0 - 32.0).max(24.0);
-    p.text(
-        &text,
-        tx,
-        y,
-        max_w,
-        h,
-        11.5,
-        DWRITE_FONT_WEIGHT_MEDIUM,
-        if focused { p.p.accent_text } else { p.p.text },
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    if focused {
-        let tw = p.text_width(&text, 11.5, DWRITE_FONT_WEIGHT_MEDIUM);
-        let caret_x = tx + tw.min(max_w - 1.0) + 1.5;
-        p.fill_rect(caret_x, y + 9.0, 1.4, h - 18.0, p.p.accent_text);
-    }
-    p.text(
-        "dp",
-        x + w - 34.0,
-        y,
-        24.0,
-        h,
-        9.0,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        p.p.text2,
-        DWRITE_TEXT_ALIGNMENT_TRAILING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    p.hotspots.push(Hotspot {
-        x,
-        y,
-        w,
-        h,
-        action,
-        track: None,
-    });
+    p.slider_row(cx, cw, y + 242.0, "Y", SliderKind::PosY, &y_text, y_frac);
 }
 
 fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
