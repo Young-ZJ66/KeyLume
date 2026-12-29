@@ -9,12 +9,11 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext, ID2D1Geometry, ID2D1GradientStopCollection, ID2D1Image,
-    ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
     D2D1_BITMAP_PROPERTIES1, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
-    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectComposition::IDCompositionSurface;
 use windows::Win32::Graphics::DirectWrite::{
@@ -62,15 +61,6 @@ fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
     color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a)
 }
 
-fn scale_alpha(c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F {
-        r: c.r,
-        g: c.g,
-        b: c.b,
-        a: c.a * a,
-    }
-}
-
 unsafe fn solid(ctx: &ID2D1DeviceContext, c: D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush, String> {
     ctx.CreateSolidColorBrush(&c, None)
         .map_err(|e| e.to_string())
@@ -90,24 +80,6 @@ unsafe fn gradient_stops(
     let render_target: &ID2D1RenderTarget = ctx;
     render_target
         .CreateGradientStopCollection(&gs, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-        .map_err(|e| e.to_string())
-}
-
-unsafe fn radial_brush(
-    ctx: &ID2D1DeviceContext,
-    center: Vector2,
-    radius_x: f32,
-    radius_y: f32,
-    stops: &[(f32, D2D1_COLOR_F)],
-) -> Result<ID2D1RadialGradientBrush, String> {
-    let collection = gradient_stops(ctx, stops)?;
-    let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-        center,
-        gradientOriginOffset: Vector2 { x: 0.0, y: 0.0 },
-        radiusX: radius_x,
-        radiusY: radius_y,
-    };
-    ctx.CreateRadialGradientBrush(&props, None, &collection)
         .map_err(|e| e.to_string())
 }
 
@@ -403,40 +375,6 @@ unsafe fn draw_card(
         ],
     )?;
     ctx.DrawRoundedRectangle(&card, &rim, (1.25 * s).max(1.0), None);
-
-    // Soft neutral scrim behind glyph and meta text so the sharp backdrop
-    // does not hurt readability; intentionally subtle to keep the glass clear.
-    let scrim = rgba(255, 255, 255, 0.30);
-    let scrim_glyph = radial_brush(
-        ctx,
-        Vector2 {
-            x: w * 0.50,
-            y: h * 0.42,
-        },
-        w * 0.36,
-        h * 0.30,
-        &[
-            (0.0, scrim),
-            (0.60, scale_alpha(scrim, 0.25)),
-            (1.0, scale_alpha(scrim, 0.0)),
-        ],
-    )?;
-    ctx.FillRoundedRectangle(&card, &scrim_glyph);
-    let scrim_meta = radial_brush(
-        ctx,
-        Vector2 {
-            x: w * 0.50,
-            y: h * 0.72,
-        },
-        w * 0.40,
-        h * 0.16,
-        &[
-            (0.0, scale_alpha(scrim, 0.85)),
-            (0.65, scale_alpha(scrim, 0.30)),
-            (1.0, scale_alpha(scrim, 0.0)),
-        ],
-    )?;
-    ctx.FillRoundedRectangle(&card, &scrim_meta);
 
     // Status indicator dot (top-right).
     let dot_center = Vector2 {
