@@ -2,11 +2,14 @@ use std::mem::size_of;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, HICON};
+use windows::Win32::UI::WindowsAndMessaging::{
+    LoadIconW, LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXSMICON, SM_CYSMICON,
+};
 
 use crate::i18n::{tf, Lang};
 use crate::platform::module_instance;
@@ -17,6 +20,19 @@ fn copy_wide(dest: &mut [u16], text: &str) {
     dest.fill(0);
     for (slot, unit) in dest.iter_mut().zip(text.encode_utf16()) {
         *slot = unit;
+    }
+}
+
+fn load_small_icon(hinstance: HINSTANCE, name: PCWSTR) -> Option<HICON> {
+    unsafe {
+        let dpi = GetDpiForSystem();
+        let cx = GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(1);
+        let cy = GetSystemMetricsForDpi(SM_CYSMICON, dpi).max(1);
+        LoadImageW(Some(hinstance), name, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
+            .ok()
+            .map(|handle| HICON(handle.0))
+            .filter(|icon| !icon.0.is_null())
+            .or_else(|| LoadIconW(Some(hinstance), name).ok())
     }
 }
 
@@ -34,18 +50,14 @@ pub struct TrayIcon {
 impl TrayIcon {
     pub fn new(hwnd: HWND, callback_message: u32, lang: Lang) -> Self {
         let hinstance: HINSTANCE = module_instance();
-        let icon_normal = unsafe {
-            LoadIconW(Some(hinstance), w!("IDI_ICON"))
-                .or_else(|_| {
-                    LoadIconW(
-                        None,
-                        windows::Win32::UI::WindowsAndMessaging::IDI_APPLICATION,
-                    )
-                })
-                .unwrap_or_default()
-        };
-        let icon_paused =
-            unsafe { LoadIconW(Some(hinstance), w!("IDI_ICON_PAUSED")).unwrap_or(icon_normal) };
+        let icon_normal = load_small_icon(hinstance, w!("IDI_ICON")).unwrap_or_else(|| unsafe {
+            LoadIconW(
+                None,
+                windows::Win32::UI::WindowsAndMessaging::IDI_APPLICATION,
+            )
+            .unwrap_or_default()
+        });
+        let icon_paused = load_small_icon(hinstance, w!("IDI_ICON_PAUSED")).unwrap_or(icon_normal);
         let tip = normal_tip(lang);
         Self {
             hwnd,

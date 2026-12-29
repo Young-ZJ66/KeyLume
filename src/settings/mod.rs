@@ -47,23 +47,24 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, IsIconic,
-    IsZoomed, KillTimer, LoadCursorW, LoadIconW, RegisterClassExW, SetCursor, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
-    HCURSOR, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, MINMAXINFO, SC_MAXIMIZE, SC_RESTORE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_THICKFRAME,
+    IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW, RegisterClassExW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS,
+    CS_HREDRAW, CS_VREDRAW, HCURSOR, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IMAGE_ICON,
+    LR_DEFAULTCOLOR, MINMAXINFO, SC_MAXIMIZE, SC_RESTORE, SM_CXICON, SM_CXSMICON, SM_CYICON,
+    SM_CYSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_THICKFRAME,
 };
 
 use crate::app::App;
@@ -184,15 +185,19 @@ impl SettingsGfx {
     }
 
     fn ensure_surface(&mut self, w: u32, h: u32) -> Result<(), String> {
-        if self.surface.is_some() && self.surface_w == w && self.surface_h == h {
+        if self.surface.is_some() && self.surface_w >= w && self.surface_h >= h {
             return Ok(());
         }
+        // Allocate with headroom and only grow: size changes during border
+        // dragging can then repaint immediately without churning DComp surfaces.
+        let alloc_w = w.max(self.surface_w.saturating_mul(2)).max(1024);
+        let alloc_h = h.max(self.surface_h.saturating_mul(2)).max(768);
         unsafe {
             let surface = self
                 .dcomp
                 .CreateSurface(
-                    w,
-                    h,
+                    alloc_w,
+                    alloc_h,
                     DXGI_FORMAT_B8G8R8A8_UNORM,
                     DXGI_ALPHA_MODE_PREMULTIPLIED,
                 )
@@ -201,47 +206,10 @@ impl SettingsGfx {
                 .SetContent(&surface)
                 .map_err(|e| format!("设置窗口 SetContent 失败: {e}"))?;
             self.surface = Some(surface);
-            self.surface_w = w;
-            self.surface_h = h;
+            self.surface_w = alloc_w;
+            self.surface_h = alloc_h;
         }
         Ok(())
-    }
-
-    fn stretch_to(&self, w: u32, h: u32) {
-        let sx = if self.surface_w > 0 {
-            w as f32 / self.surface_w as f32
-        } else {
-            1.0
-        };
-        let sy = if self.surface_h > 0 {
-            h as f32 / self.surface_h as f32
-        } else {
-            1.0
-        };
-        let matrix = Matrix3x2 {
-            m11: sx,
-            m12: 0.0,
-            m21: 0.0,
-            m22: sy,
-            m31: 0.0,
-            m32: 0.0,
-        };
-        unsafe {
-            if let Ok(transform) = self.dcomp.CreateMatrixTransform() {
-                let _ = transform.SetMatrix(&matrix);
-                let _ = self.root.SetTransform(&transform);
-                let _ = self.dcomp.Commit();
-            }
-        }
-    }
-
-    fn reset_stretch(&self) {
-        unsafe {
-            if let Ok(transform) = self.dcomp.CreateMatrixTransform() {
-                let _ = transform.SetMatrix(&Matrix3x2::identity());
-                let _ = self.root.SetTransform(&transform);
-            }
-        }
     }
 
     fn paint(
@@ -387,7 +355,6 @@ struct SettingsState {
     view_w: f32,
     view_h: f32,
     maximized: bool,
-    resizing: bool,
     scroll_y: f32,
 }
 
@@ -953,31 +920,6 @@ impl SettingsState {
 
     fn on_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
-            WM_NCCALCSIZE => {
-                if wparam.0 != 0 {
-                    let params = unsafe {
-                        &mut *(lparam.0
-                            as *mut windows::Win32::UI::WindowsAndMessaging::NCCALCSIZE_PARAMS)
-                    };
-                    unsafe {
-                        if IsZoomed(hwnd).as_bool() {
-                            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                            let mut mi = MONITORINFO {
-                                cbSize: size_of::<MONITORINFO>() as u32,
-                                rcMonitor: Default::default(),
-                                rcWork: Default::default(),
-                                dwFlags: 0,
-                            };
-                            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-                                params.rgrc[0] = mi.rcWork;
-                            }
-                        }
-                    }
-                    LRESULT(0)
-                } else {
-                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-                }
-            }
             WM_NCHITTEST => {
                 let sx = lparam.0 as i16 as i32;
                 let sy = (lparam.0 >> 16) as i16 as i32;
@@ -1053,18 +995,6 @@ impl SettingsState {
                 self.paint();
                 LRESULT(0)
             }
-            WM_ENTERSIZEMOVE => {
-                self.resizing = true;
-                LRESULT(0)
-            }
-            WM_EXITSIZEMOVE => {
-                self.resizing = false;
-                if let Some(gfx) = self.gfx.as_ref() {
-                    gfx.reset_stretch();
-                }
-                self.paint();
-                LRESULT(0)
-            }
             WM_SIZE => {
                 let wpx = (lparam.0 & 0xFFFF) as i32;
                 let hpx = ((lparam.0 >> 16) & 0xFFFF) as i32;
@@ -1073,15 +1003,9 @@ impl SettingsState {
                     self.view_w = wpx as f32 / s;
                     self.view_h = hpx as f32 / s;
                     self.maximized = unsafe { IsZoomed(hwnd).as_bool() };
-                    if self.resizing {
-                        // Stretch the current frame while the user drags a border,
-                        // then rebuild the surface once sizing finishes.
-                        if let Some(gfx) = self.gfx.as_ref() {
-                            gfx.stretch_to(wpx as u32, hpx as u32);
-                        }
-                    } else {
-                        self.paint();
-                    }
+                    // Repaint at the new layout size synchronously so border
+                    // dragging stays crisp instead of scaling/stretching content.
+                    self.paint();
                 }
                 LRESULT(0)
             }
@@ -1324,7 +1248,6 @@ impl SettingsWindow {
             view_w: WINDOW_W,
             view_h: WINDOW_H,
             maximized: false,
-            resizing: false,
             scroll_y: 0.0,
         });
         unsafe {
@@ -1359,7 +1282,26 @@ fn register_class() -> Result<(), String> {
     let hinstance = module_instance();
     unsafe {
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
-        let icon = LoadIconW(Some(hinstance), w!("IDI_ICON")).unwrap_or_default();
+        let dpi = GetDpiForSystem();
+        let load_icon = |metric_x, metric_y| {
+            let cx = GetSystemMetricsForDpi(metric_x, dpi).max(1);
+            let cy = GetSystemMetricsForDpi(metric_y, dpi).max(1);
+            LoadImageW(
+                Some(hinstance),
+                w!("IDI_ICON"),
+                IMAGE_ICON,
+                cx,
+                cy,
+                LR_DEFAULTCOLOR,
+            )
+            .ok()
+            .map(|handle| HICON(handle.0))
+            .filter(|icon| !icon.0.is_null())
+            .or_else(|| LoadIconW(Some(hinstance), w!("IDI_ICON")).ok())
+            .unwrap_or_default()
+        };
+        let icon = load_icon(SM_CXICON, SM_CYICON);
+        let icon_sm = load_icon(SM_CXSMICON, SM_CYSMICON);
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
@@ -1372,7 +1314,7 @@ fn register_class() -> Result<(), String> {
             hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(std::ptr::null_mut()),
             lpszMenuName: PCWSTR::null(),
             lpszClassName: CLASS_NAME,
-            hIconSm: icon,
+            hIconSm: icon_sm,
         };
         let atom = RegisterClassExW(&wc);
         if atom == 0 {
@@ -1391,10 +1333,42 @@ unsafe extern "system" fn settings_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // WM_NCCALCSIZE is sent during CreateWindowExW, before GWLP_USERDATA is
+    // available, so handle it here to keep the custom full-window client area
+    // (and avoid a native caption bar) from the very first calculation.
+    if msg == WM_NCCALCSIZE {
+        return calc_client_size(hwnd, wparam, lparam);
+    }
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     let state = &mut *ptr;
     state.on_message(hwnd, msg, wparam, lparam)
+}
+
+unsafe fn calc_client_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if wparam.0 != 0 {
+        if IsZoomed(hwnd).as_bool() {
+            let params = unsafe {
+                &mut *(lparam.0 as *mut windows::Win32::UI::WindowsAndMessaging::NCCALCSIZE_PARAMS)
+            };
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                rcMonitor: Default::default(),
+                rcWork: Default::default(),
+                dwFlags: 0,
+            };
+            if unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
+                params.rgrc[0] = mi.rcWork;
+            }
+        }
+        LRESULT(0)
+    } else {
+        // Window creation sends WM_NCCALCSIZE with wParam == FALSE. Keep the
+        // whole window as client area there as well; otherwise Windows leaves
+        // a native caption bar above our custom title bar.
+        LRESULT(0)
+    }
 }

@@ -7,17 +7,16 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH as GdiHBRUSH;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadCursorW, MessageBoxW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
+    FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadCursorW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
     SetWindowLongPtrW, TrackPopupMenuEx, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
-    HICON, HMENU, IDC_ARROW, MB_ICONINFORMATION, MB_OK, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_ENDSESSION, WM_INPUT, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_OVERLAPPEDWINDOW,
+    HICON, HMENU, IDC_ARROW, MF_CHECKED, MF_STRING, MSG, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_INPUT,
+    WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::config::{config_path, Config, ConfigStore};
-use crate::i18n::{t, tf, Lang};
+use crate::i18n::{t, Lang};
 use crate::input::{InputMonitor, LockEvent, LockKey};
 use crate::osd::{spawn_render_thread, RenderHandle};
 use crate::platform::{
@@ -37,10 +36,7 @@ const SHOW_SETTINGS_MESSAGE: PCWSTR = w!("KeyLume.ShowSettings");
 const TASKBAR_CREATED_MESSAGE: PCWSTR = w!("TaskbarCreated");
 
 const ID_ENABLE: u32 = 1001;
-const ID_PAUSE: u32 = 1002;
 const ID_SETTINGS: u32 = 1003;
-const ID_AUTOSTART: u32 = 1004;
-const ID_ABOUT: u32 = 1005;
 const ID_EXIT: u32 = 1006;
 
 pub struct App {
@@ -182,18 +178,6 @@ impl App {
         }
     }
 
-    fn lang(&self) -> Lang {
-        Lang::from_code(&self.store.snapshot().general.language)
-    }
-
-    pub fn about_text(&self) -> String {
-        tf(
-            self.lang(),
-            "about.body",
-            &[("version", env!("CARGO_PKG_VERSION"))],
-        )
-    }
-
     fn refresh_pause_state(&mut self) {
         if let Some(until) = self.paused_until {
             if Instant::now() >= until {
@@ -243,7 +227,6 @@ impl App {
         self.refresh_pause_state();
         let cfg = self.store.snapshot();
         let lang = Lang::from_code(&cfg.general.language);
-        let paused = self.paused_until.is_some();
         unsafe {
             let menu = CreatePopupMenu().ok()?;
             let add = |flags: windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS,
@@ -261,28 +244,7 @@ impl App {
                 ID_ENABLE,
                 t(lang, "tray.enable_osd"),
             );
-            add(
-                MF_STRING,
-                ID_PAUSE,
-                if paused {
-                    t(lang, "tray.resume")
-                } else {
-                    t(lang, "tray.pause")
-                },
-            );
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add(MF_STRING, ID_SETTINGS, t(lang, "tray.settings"));
-            add(
-                if cfg.general.auto_start {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-                ID_AUTOSTART,
-                t(lang, "tray.autostart"),
-            );
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add(MF_STRING, ID_ABOUT, t(lang, "tray.about"));
+            add(MF_STRING, ID_SETTINGS, t(lang, "tray.open"));
             add(MF_STRING, ID_EXIT, t(lang, "tray.exit"));
             Some(menu)
         }
@@ -295,32 +257,7 @@ impl App {
                     cfg.osd.enabled = !cfg.osd.enabled;
                 });
             }
-            ID_PAUSE => {
-                self.refresh_pause_state();
-                if self.paused_until.is_some() {
-                    self.paused_until = None;
-                    self.tray.set_paused(false, None);
-                } else {
-                    self.paused_until = Some(Instant::now() + Duration::from_secs(3600));
-                    self.tray.set_paused(true, Some(60));
-                }
-            }
             ID_SETTINGS => self.open_settings(),
-            ID_AUTOSTART => {
-                let next = !self.store.snapshot().general.auto_start;
-                match set_auto_start(next) {
-                    Ok(()) => {
-                        let _ = self.apply_config(|cfg| {
-                            cfg.general.auto_start = next;
-                        });
-                    }
-                    Err(e) => {
-                        log_line(&format!("开机自启设置失败: {e}"));
-                        let lang = self.lang();
-                        self.tray.notify(t(lang, "notify.autostart_failed"), &e);
-                    }
-                }
-            }
             ID_EXIT => unsafe {
                 let _ = PostMessageW(Some(self.hidden_hwnd), WM_APP_QUIT, WPARAM(0), LPARAM(0));
             },
@@ -476,20 +413,7 @@ unsafe extern "system" fn app_wnd_proc(
                 let _ = DestroyMenu(menu);
                 let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
                 let cmd = cmd.0 as u32;
-                if cmd == ID_ABOUT {
-                    let (text, title) = {
-                        let app = &mut *ptr;
-                        (app.about_text(), t(app.lang(), "tray.about").to_string())
-                    };
-                    let title = menu_label(&title);
-                    let body = menu_label(&text);
-                    MessageBoxW(
-                        Some(hwnd),
-                        PCWSTR::from_raw(body.as_ptr()),
-                        PCWSTR::from_raw(title.as_ptr()),
-                        MB_OK | MB_ICONINFORMATION,
-                    );
-                } else if cmd != 0 {
+                if cmd != 0 {
                     let app = &mut *ptr;
                     app.handle_menu_command(cmd);
                 }

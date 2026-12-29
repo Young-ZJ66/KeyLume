@@ -26,7 +26,7 @@ function Draw-Icon {
     $g.Clear([System.Drawing.Color]::Transparent)
 
     $s = [float]$Size
-    $pad = [float]($s * 0.055)
+    $pad = [float]($s * 0.02)
     $w = [float]($s - $pad * 2)
     $r = [float]($w * 0.24)
     $path = New-RoundedRectPath -x $pad -y $pad -w $w -h $w -r $r
