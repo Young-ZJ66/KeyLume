@@ -1282,22 +1282,6 @@ fn draw_titlebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     );
-    let name_w = p.text_width("KeyLume", 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    let sub_x = 50.0 + name_w + 10.0;
-    p.fill_rect(sub_x, 15.0, 1.0, 14.0, p.p.divider);
-    p.text(
-        t(p.lang, "app.settings"),
-        sub_x + 10.0,
-        10.0,
-        90.0,
-        24.0,
-        11.5,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        p.p.text2,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
 
     let (min_b, max_b, close_b) = title_buttons(state.view_w);
 
