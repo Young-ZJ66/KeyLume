@@ -2137,8 +2137,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
                 );
             }
         };
-        pass(40.0 * cs, 16.0 * cs, -12.0 * cs, 0.45, 16);
-        pass(6.0 * cs, 2.0 * cs, 0.0, 0.18, 10);
+        pass(8.0 * cs, 3.0 * cs, -cs, 0.10, 12);
+        pass(4.0 * cs, 1.0 * cs, 0.0, 0.14, 10);
     }
 
     // Card background layers.

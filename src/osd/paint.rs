@@ -38,9 +38,9 @@ pub struct PaintParams {
     pub lang: Lang,
 }
 
-pub const SHADOW_PAD_X_DP: f32 = 20.0;
-pub const SHADOW_PAD_TOP_DP: f32 = 10.0;
-pub const SHADOW_PAD_BOTTOM_DP: f32 = 36.0;
+pub const SHADOW_PAD_X_DP: f32 = 8.0;
+pub const SHADOW_PAD_TOP_DP: f32 = 6.0;
+pub const SHADOW_PAD_BOTTOM_DP: f32 = 10.0;
 
 pub fn surface_dims(scale: f32) -> (u32, u32) {
     let w = (180.0 + 2.0 * SHADOW_PAD_X_DP) * scale;
@@ -361,10 +361,9 @@ unsafe fn draw_card(
             layerOptions: D2D1_LAYER_OPTIONS1_NONE,
         };
         ctx.PushLayer(&params, &layer);
-        // 0 16px 40px -12px rgba(0,0,0,0.45)
-        draw_soft_shadow(ctx, w, h, radius, 16.0 * s, -12.0 * s, 40.0 * s, 0.45)?;
-        // 0 2px 6px rgba(0,0,0,0.18)
-        draw_soft_shadow(ctx, w, h, radius, 2.0 * s, 0.0, 6.0 * s, 0.18)?;
+        // Subtle edge shadow so the glass reads as sitting above the backdrop.
+        draw_soft_shadow(ctx, w, h, radius, 3.0 * s, -s, 8.0 * s, 0.10)?;
+        draw_soft_shadow(ctx, w, h, radius, 1.0 * s, 0.0, 4.0 * s, 0.14)?;
         ctx.PopLayer();
     }
 
