@@ -3367,25 +3367,6 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     );
-    let live = "LIVE";
-    let live_w = p.text_width(live, 8.2, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 18.0;
-    let lx = cx + cw - 16.0 - live_w;
-    let ly = y + 296.0;
-    p.fill_round(lx, ly, live_w, 14.0, 7.0, scale_alpha(p.p.accent, 0.14));
-    p.fill_ellipse(lx + 8.0, ly + 7.0, 2.0, 2.0, p.p.accent);
-    p.text(
-        live,
-        lx + 12.0,
-        ly,
-        live_w - 12.0,
-        14.0,
-        8.0,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        p.p.accent_text,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
 
     // Preview stage with colorful diagonal backdrop.
     draw_preview_stage(p, cx + 14.0, y + 324.0, cw - 28.0, 132.0, state);

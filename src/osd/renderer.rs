@@ -1237,6 +1237,20 @@ impl RenderThread {
             return;
         }
         let target = compute_target(&cfg, foreground);
+        let now = Instant::now();
+        let duration = Duration::from_millis(cfg.osd.duration_ms as u64);
+        // Live position feedback / repeated triggers for the same state only
+        // refresh the hold deadline; avoid rebuilding capture and surfaces.
+        if matches!(self.phase, Phase::FadeIn | Phase::Hold)
+            && self.current_target == Some(target)
+            && self.current == Some((key, on))
+            && self.incoming.is_none()
+            && self.cross_start.is_none()
+        {
+            self.last_foreground = foreground;
+            self.hold_deadline = now + duration;
+            return;
+        }
         let light = resolve_theme(&cfg);
         let lang = Lang::from_code(&cfg.general.language);
         if let Err(e) = self.ensure_surfaces(&target, light, lang) {
@@ -1275,8 +1289,6 @@ impl RenderThread {
         } else {
             self.stop_refraction();
         }
-        let now = Instant::now();
-        let duration = Duration::from_millis(cfg.osd.duration_ms as u64);
         let idx = state_index(key, on);
 
         match self.phase {

@@ -640,6 +640,12 @@ impl SettingsState {
         }
     }
 
+    fn preview_position_osd(&mut self) {
+        if let Some(app) = unsafe { App::settings(self.app_ptr) } {
+            app.preview_osd(self.preview_key, self.preview_on);
+        }
+    }
+
     fn perform_action(&mut self, action: Action) {
         if !matches!(
             action,
@@ -726,6 +732,7 @@ impl SettingsState {
                         cfg.osd.pos_x_percent = Some(x);
                         cfg.osd.pos_y_percent = Some(y);
                     });
+                    self.preview_position_osd();
                 }
                 self.position_open = false;
                 self.paint();
@@ -837,6 +844,7 @@ impl SettingsState {
                     cfg.osd.pos_x_percent = Some(x);
                     cfg.osd.pos_y_percent = Some(y);
                 });
+                self.preview_position_osd();
             }
         }
         self.paint();
