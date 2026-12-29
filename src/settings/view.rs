@@ -360,7 +360,6 @@ struct Palette {
     text2: D2D1_COLOR_F,
     card_bg: D2D1_COLOR_F,
     card_border: D2D1_COLOR_F,
-    sidebar_bg: D2D1_COLOR_F,
     divider: D2D1_COLOR_F,
     hover_bg: D2D1_COLOR_F,
     nav_active_bg: D2D1_COLOR_F,
@@ -385,7 +384,6 @@ fn palette(light: bool) -> Palette {
             text2: rgba(8, 18, 28, 0.62),
             card_bg: rgba(255, 255, 255, 0.56),
             card_border: rgba(255, 255, 255, 0.78),
-            sidebar_bg: rgba(255, 255, 255, 0.24),
             divider: rgba(8, 18, 28, 0.08),
             hover_bg: rgba(8, 18, 28, 0.06),
             nav_active_bg: rgba(0, 120, 212, 0.12),
@@ -408,7 +406,6 @@ fn palette(light: bool) -> Palette {
             text2: rgba(230, 240, 250, 0.62),
             card_bg: rgba(255, 255, 255, 0.055),
             card_border: rgba(255, 255, 255, 0.10),
-            sidebar_bg: rgba(0, 0, 0, 0.16),
             divider: rgba(255, 255, 255, 0.08),
             hover_bg: rgba(255, 255, 255, 0.07),
             nav_active_bg: rgba(76, 194, 255, 0.13),
@@ -1409,14 +1406,6 @@ fn draw_nav_icon(p: &Painter<'_>, icon: Page, x: f32, cy: f32, color: D2D1_COLOR
 fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let prog = state.sidebar_progress.clamp(0.0, 1.0);
     let side = sidebar_width(prog);
-    p.fill_rect(0.0, TITLE_H, side, state.view_h - TITLE_H, p.p.sidebar_bg);
-    p.fill_rect(
-        side - 0.5,
-        TITLE_H,
-        1.0,
-        state.view_h - TITLE_H,
-        p.p.divider,
-    );
 
     let items = [
         (Page::General, t(p.lang, "nav.general")),
