@@ -53,12 +53,8 @@ function Draw-Icon {
 
     $g.FillPath($bg, $path)
 
+    # Top-left highlight (drawn before the border so the ring stays crisp).
     $penWidth = [Math]::Max(1.0, $s * 0.032)
-    $pen = New-Object System.Drawing.Pen($border, $penWidth)
-    $pen.Alignment = [System.Drawing.Drawing2D.PenAlignment]::Inset
-    $g.DrawPath($pen, $path)
-
-    # Top-left highlight
     $highlightRect = New-Object System.Drawing.RectangleF(($pad + $penWidth * 2), ($pad + $penWidth * 2), ($w - $penWidth * 4), ($w * 0.42))
     $highlightBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
         $highlightRect,
@@ -66,6 +62,14 @@ function Draw-Icon {
         [System.Drawing.Color]::FromArgb(0, 255, 255, 255),
         90)
     $g.FillPath($highlightBrush, $path)
+
+    # Inset the ring by a fraction of a pixel so anti-aliasing never clips it
+    # against the bitmap edges at small tray sizes.
+    $inset = [Math]::Max(0.75, $s * 0.018)
+    $borderPath = New-RoundedRectPath -x $inset -y $inset -w ($w - $inset * 2) -h ($w - $inset * 2) -r ([Math]::Max(0.0, $r - $inset))
+    $pen = New-Object System.Drawing.Pen($border, $penWidth)
+    $pen.Alignment = [System.Drawing.Drawing2D.PenAlignment]::Inset
+    $g.DrawPath($pen, $borderPath)
 
     # Glyph "A"
     $family = New-Object System.Drawing.FontFamily("Segoe UI Variable Display")
