@@ -2,8 +2,9 @@
 //! Magnification API.
 //!
 //! A fully transparent (`alpha = 0`) topmost `Magnifier` control window is
-//! positioned over the OSD card. It mirrors the live composited desktop area
-//! behind the card, with our own OSD windows excluded via
+//! kept outside its own source rectangle (otherwise the mirror feeds back into
+//! itself and leaves echo rings). It mirrors the live composited desktop area
+//! behind the OSD card, with our own OSD windows excluded via
 //! `MagSetWindowFilterList`. Windows Graphics Capture then captures this
 //! invisible window and feeds the refraction shader, so the SVG lens effect
 //! works everywhere (desktop, small windows, multiple windows) without hiding
@@ -18,10 +19,10 @@ use windows::Win32::UI::Magnification::{
     MW_FILTERMODE_EXCLUDE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_TOPMOST,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
-    WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, GetSystemMetrics, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+    HWND_TOPMOST, LAYERED_WINDOW_ATTRIBUTES_FLAGS, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 static MAG_INIT: OnceLock<bool> = OnceLock::new();
@@ -64,7 +65,7 @@ impl MagnifierHost {
             return Err("创建放大镜窗口失败: 空句柄".to_string());
         }
         unsafe {
-            // Completely invisible and click-through; only WGC reads its
+            // Fully transparent and click-through; only WGC reads its
             // mirrored desktop content.
             let _ = SetLayeredWindowAttributes(
                 hwnd,
@@ -87,13 +88,34 @@ impl MagnifierHost {
         self.hwnd
     }
 
-    /// Positions the mirror behind the OSD card, excludes all our OSD windows
-    /// from the magnified source and points it at the live screen region.
+    /// Places the invisible mirror output outside the source region, excludes
+    /// all our OSD windows from the magnified source and points it at the live
+    /// screen region behind the OSD card.
     #[allow(clippy::too_many_arguments)]
     pub fn show(&self, x: i32, y: i32, width: i32, height: i32, card: HWND, glass: HWND) {
         if width <= 0 || height <= 0 {
             return;
         }
+        // The mirror must sit outside its own source rectangle; otherwise the
+        // Magnifier output feeds back into the source and leaves coloured
+        // echo rings. WGC captures the whole output window regardless of its
+        // screen position, and layered alpha 0 keeps it invisible.
+        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        let candidates = [
+            (0, 0),
+            (screen_w - width, 0),
+            (0, screen_h - height),
+            (screen_w - width, screen_h - height),
+        ];
+        let overlaps = |ox: i32, oy: i32| {
+            ox < x + width && ox + width > x && oy < y + height && oy + height > y
+        };
+        let (out_x, out_y) = candidates
+            .iter()
+            .copied()
+            .find(|&(ox, oy)| !overlaps(ox, oy))
+            .unwrap_or((0, 0));
         unsafe {
             // Keep the invisible mirror at the top of the z-order so DWM keeps
             // rendering it; layered alpha 0 keeps it hidden from the user and
@@ -101,30 +123,15 @@ impl MagnifierHost {
             let _ = SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
-                x,
-                y,
+                out_x,
+                out_y,
                 width,
                 height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
 
-            let mut filters = Vec::with_capacity(3);
-            filters.push(card);
-            if !glass.0.is_null() {
-                filters.push(glass);
-            }
-            filters.push(self.hwnd);
-            if !MagSetWindowFilterList(
-                self.hwnd,
-                MW_FILTERMODE_EXCLUDE,
-                filters.len() as i32,
-                filters.as_mut_ptr(),
-            )
-            .as_bool()
-            {
-                crate::platform::log_line("MagSetWindowFilterList 失败");
-            }
+            self.apply_filters(card, glass);
             let mut transform = MAGTRANSFORM {
                 v: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
             };
@@ -138,6 +145,49 @@ impl MagnifierHost {
             if !MagSetWindowSource(self.hwnd, source).as_bool() {
                 crate::platform::log_line("MagSetWindowSource 失败");
             }
+        }
+    }
+
+    fn apply_filters(&self, card: HWND, glass: HWND) {
+        let mut filters = Vec::with_capacity(3);
+        filters.push(card);
+        if !glass.0.is_null() {
+            filters.push(glass);
+        }
+        filters.push(self.hwnd);
+        if unsafe {
+            !MagSetWindowFilterList(
+                self.hwnd,
+                MW_FILTERMODE_EXCLUDE,
+                filters.len() as i32,
+                filters.as_mut_ptr(),
+            )
+            .as_bool()
+        } {
+            crate::platform::log_line("MagSetWindowFilterList 失败");
+        }
+    }
+
+    /// Re-applies the exclusion list once the OSD windows are actually shown;
+    /// hidden windows are ignored by the Magnifier at the time of the call.
+    pub fn refresh_filters(&self, card: HWND, glass: HWND) {
+        self.apply_filters(card, glass);
+    }
+
+    /// Re-arms the Magnifier source rectangle so DWM presents a fresh frame
+    /// even when the desktop changes without our window repainting.
+    pub fn refresh_source(&self, x: i32, y: i32, width: i32, height: i32) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let source = RECT {
+            left: x,
+            top: y,
+            right: x + width,
+            bottom: y + height,
+        };
+        unsafe {
+            let _ = MagSetWindowSource(self.hwnd, source);
         }
     }
 

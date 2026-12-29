@@ -52,9 +52,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, PeekMessageW,
     RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
     GW_HWNDNEXT, HWND_TOPMOST, IDC_ARROW, MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_ERASEBKGND, WM_MOUSEACTIVATE,
-    WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_ERASEBKGND,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MsgWaitForMultipleObjectsEx, HTTRANSPARENT, MA_NOACTIVATE, MWMO_INPUTAVAILABLE,
@@ -906,11 +907,23 @@ impl RenderThread {
         self.refract = None;
         self.graphics.disable_refraction();
         self.refract_attempt = Some(key);
+        // The Magnification mirror lives outside the OSD source region, so
+        // capture its whole window instead of a sub-rectangle at the OSD.
+        let is_mirror = self
+            .magnifier
+            .as_ref()
+            .is_some_and(|mag| mag.hwnd() == window);
+        let (cap_x, cap_y) = if is_mirror {
+            let rect = visible_window_rect(window);
+            (rect.left, rect.top)
+        } else {
+            (target.x, target.y)
+        };
         match RefractionCapture::start(
             &self.graphics.d3d_device,
             window,
-            target.x,
-            target.y,
+            cap_x,
+            cap_y,
             target.width as u32,
             target.height as u32,
         ) {
@@ -982,6 +995,20 @@ impl RenderThread {
                     target.height,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
+            }
+            // Keep the invisible mirror above our own windows; an occluded
+            // layered window stops presenting fresh frames to WGC.
+            if let Some(mag) = &self.magnifier {
+                let _ = SetWindowPos(
+                    mag.hwnd(),
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                mag.refresh_filters(self.hwnd, self.glass_hwnd);
             }
         }
     }
@@ -1330,7 +1357,11 @@ impl RenderThread {
         }
         if self.refract.is_some() || self.refract_attempt.is_some() {
             if let Some(target) = self.current_target {
-                if !self.magnifier_active {
+                if self.magnifier_active {
+                    if let Some(mag) = &self.magnifier {
+                        mag.refresh_source(target.x, target.y, target.width, target.height);
+                    }
+                } else {
                     // Fallback: re-evaluate the window behind the OSD every tick
                     // when the Magnification API mirror is unavailable.
                     let fg = foreground_window();
