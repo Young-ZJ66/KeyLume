@@ -50,6 +50,15 @@ fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
     color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a)
 }
 
+fn scale_alpha(c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a * a,
+    }
+}
+
 unsafe fn solid(ctx: &ID2D1DeviceContext, c: D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush, String> {
     ctx.CreateSolidColorBrush(&c, None)
         .map_err(|e| e.to_string())
@@ -256,315 +265,97 @@ unsafe fn draw_card(
         radiusY: (radius - 0.5).max(0.0),
     };
 
-    // Base tint: a thin liquid-glass layer over the live backdrop below.
-    let base = if light {
-        rgba(235, 245, 255, 0.03)
-    } else {
-        rgba(8, 12, 18, 0.12)
-    };
-    ctx.FillRoundedRectangle(&card, &solid(ctx, base)?);
+    // Liquid glass surface derived from the React demo's CSS:
+    // background rgba(255,255,255,0.03) over the live backdrop, a crisp top
+    // inner highlight, a 1px inset ring and a soft bottom inner highlight.
+    ctx.FillRoundedRectangle(&card, &solid(ctx, rgba(255, 255, 255, 0.03))?);
 
-    if light {
-        let lower_alpha = 0.20;
-        let center_alpha = 0.15;
-        let topleft_alpha = 0.30;
-        // Lower soft glow (prototype radial 54% x 18% at 50% 75%).
-        let lower = radial_brush(
-            ctx,
-            Vector2 {
-                x: w * 0.50,
-                y: h * 0.75,
-            },
-            w * 0.54,
-            h * 0.18,
-            &[
-                (0.0, rgba(255, 255, 255, lower_alpha)),
-                (0.55, rgba(255, 255, 255, lower_alpha * 0.36)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &lower);
+    let bottom_glow = linear_brush(
+        ctx,
+        Vector2 {
+            x: 0.0,
+            y: h - 6.0 * s,
+        },
+        Vector2 { x: 0.0, y: h },
+        &[
+            (0.0, rgba(255, 255, 255, 0.0)),
+            (0.55, rgba(255, 255, 255, 0.05)),
+            (1.0, rgba(255, 255, 255, 0.23)),
+        ],
+    )?;
+    ctx.FillRoundedRectangle(&card, &bottom_glow);
 
-        let center = radial_brush(
-            ctx,
-            Vector2 {
-                x: w * 0.50,
-                y: h * 0.54,
-            },
-            w * 0.52,
-            h * 0.44,
-            &[
-                (0.0, rgba(255, 255, 255, center_alpha)),
-                (0.55, rgba(255, 255, 255, center_alpha * 0.27)),
-                (0.82, rgba(255, 255, 255, 0.0)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &center);
-
-        let topleft = radial_brush(
-            ctx,
-            Vector2 {
-                x: w * 0.16,
-                y: h * 0.05,
-            },
-            w * 0.38,
-            h * 0.32,
-            &[
-                (0.0, rgba(255, 255, 255, topleft_alpha)),
-                (0.45, rgba(255, 255, 255, topleft_alpha * 0.26)),
-                (0.72, rgba(255, 255, 255, 0.0)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &topleft);
-
-        let bottom_right = radial_brush(
-            ctx,
-            Vector2 { x: w, y: h },
-            w * 0.9,
-            h * 0.8,
-            &[
-                (0.0, rgba(40, 150, 245, 0.06)),
-                (0.58, rgba(40, 150, 245, 0.0)),
-                (1.0, rgba(40, 150, 245, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &bottom_right);
-    } else {
-        let topleft = radial_brush(
-            ctx,
-            Vector2 {
-                x: w * 0.10,
-                y: 0.0,
-            },
-            w * 1.2,
-            h * 0.9,
-            &[
-                (0.0, rgba(255, 255, 255, 0.10)),
-                (0.44, rgba(255, 255, 255, 0.0)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &topleft);
-
-        let bottom_right = radial_brush(
-            ctx,
-            Vector2 { x: w, y: h },
-            w * 0.9,
-            h * 0.8,
-            &[
-                (0.0, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.09)),
-                (0.58, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.0)),
-                (1.0, color(ACCENT.0, ACCENT.1, ACCENT.2, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &bottom_right);
-
-        // 145deg ambient sheen.
-        let sheen = linear_brush(
-            ctx,
-            Vector2 { x: 0.0, y: 0.0 },
-            Vector2 { x: w, y: h },
-            &[
-                (0.0, rgba(255, 255, 255, 0.02)),
-                (0.38, rgba(255, 255, 255, 0.01)),
-                (0.64, rgba(255, 255, 255, 0.005)),
-                (1.0, rgba(255, 255, 255, 0.032)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &sheen);
-    }
-
-    {
-        // Liquid glass optical layer: neutral, colourless light bending.
-        // A cool-white lens glow at the top-left, a faint bounce at the
-        // bottom-right, a soft diagonal flow band, a crisp specular glint
-        // and a bottom inner shadow that gives the pane physical thickness.
-        let lens_top = radial_brush(
-            ctx,
-            Vector2 {
-                x: w * 0.16,
-                y: h * 0.04,
-            },
-            w * 0.52,
-            h * 0.44,
-            &[
-                (0.0, rgba(255, 255, 255, 0.26)),
-                (0.48, rgba(255, 255, 255, 0.07)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &lens_top);
-
-        let lens_bottom = radial_brush(
-            ctx,
-            Vector2 {
-                x: w * 0.90,
-                y: h * 0.94,
-            },
-            w * 0.48,
-            h * 0.40,
-            &[
-                (0.0, rgba(255, 255, 255, 0.14)),
-                (0.55, rgba(255, 255, 255, 0.04)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &lens_bottom);
-
-        let flow = linear_brush(
-            ctx,
-            Vector2 {
-                x: 0.0,
-                y: h * 0.10,
-            },
-            Vector2 {
-                x: w * 0.78,
-                y: h * 0.92,
-            },
-            &[
-                (0.0, rgba(255, 255, 255, 0.14)),
-                (0.32, rgba(255, 255, 255, 0.035)),
-                (0.58, rgba(255, 255, 255, 0.0)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &flow);
-
-        let thickness = linear_brush(
-            ctx,
-            Vector2 {
-                x: 0.0,
-                y: h * 0.40,
-            },
-            Vector2 { x: 0.0, y: h },
-            &[
-                (0.0, rgba(0, 0, 0, 0.0)),
-                (
-                    1.0,
-                    if light {
-                        rgba(8, 20, 32, 0.09)
-                    } else {
-                        rgba(0, 0, 0, 0.24)
-                    },
-                ),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &thickness);
-
-        let glint = radial_brush(
-            ctx,
-            Vector2 {
-                x: w * 0.20,
-                y: h * 0.10,
-            },
-            w * 0.28,
-            h * 0.20,
-            &[
-                (0.0, rgba(255, 255, 255, 0.58)),
-                (0.40, rgba(255, 255, 255, 0.12)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &glint);
-
-        // Thin top edge light line (light refracting through the upper rim).
-        let top_edge = linear_brush(
-            ctx,
-            Vector2 { x: 0.0, y: 0.0 },
-            Vector2 {
-                x: 0.0,
-                y: h * 0.16,
-            },
-            &[
-                (0.0, rgba(255, 255, 255, 0.24)),
-                (0.35, rgba(255, 255, 255, 0.05)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        )?;
-        ctx.FillRoundedRectangle(&card, &top_edge);
-    }
-
-    // Soft neutral top-left sheen only; no colored diagonal stripes inside
-    // the real OSD glass (the colorful diagonal lives in the preview stage).
-    let sheen = linear_brush(
+    // box-shadow: inset 0 1px 0 rgba(255,255,255,.81),
+    //             inset 0 0 0 1px rgba(255,255,255,.27),
+    //             inset 0 -1px 1px rgba(255,255,255,.23)
+    let rim = linear_brush(
         ctx,
         Vector2 { x: 0.0, y: 0.0 },
-        Vector2 {
-            x: w * 0.7,
-            y: h * 0.7,
-        },
+        Vector2 { x: 0.0, y: h },
         &[
-            (0.0, rgba(255, 255, 255, if light { 0.16 } else { 0.08 })),
-            (0.45, rgba(255, 255, 255, 0.0)),
-            (1.0, rgba(255, 255, 255, 0.0)),
+            (0.0, rgba(255, 255, 255, 0.81)),
+            (0.014, rgba(255, 255, 255, 0.32)),
+            (0.50, rgba(255, 255, 255, 0.24)),
+            (0.986, rgba(255, 255, 255, 0.23)),
+            (1.0, rgba(255, 255, 255, 0.30)),
         ],
     )?;
-    ctx.FillRoundedRectangle(&card, &sheen);
+    ctx.DrawRoundedRectangle(&card, &rim, (1.25 * s).max(1.0), None);
 
-    // Soft glow behind the glyph.
-    let glow_alpha = if light { 0.24 } else { 0.07 };
-    let glow_color = rgba(255, 255, 255, glow_alpha);
-    let glow = radial_brush(
+    let inner = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: 1.4 * s,
+            top: 1.4 * s,
+            right: w - 1.4 * s,
+            bottom: h - 1.4 * s,
+        },
+        radiusX: (radius - 1.4 * s).max(0.0),
+        radiusY: (radius - 1.4 * s).max(0.0),
+    };
+    ctx.DrawRoundedRectangle(
+        &inner,
+        &solid(ctx, rgba(255, 255, 255, 0.12))?,
+        (0.6 * s).max(0.5),
+        None,
+    );
+
+    // Soft neutral scrim behind glyph and meta text so the sharp backdrop
+    // does not hurt readability; intentionally subtle to keep the glass clear.
+    let scrim = if light {
+        rgba(255, 255, 255, 0.34)
+    } else {
+        rgba(8, 12, 18, 0.32)
+    };
+    let scrim_glyph = radial_brush(
         ctx,
         Vector2 {
-            x: w * 0.5,
-            y: 58.0 * s,
+            x: w * 0.50,
+            y: h * 0.42,
         },
-        62.0 * s,
-        42.0 * s,
+        w * 0.36,
+        h * 0.30,
         &[
-            (0.0, glow_color),
-            (0.55, color(1.0, 1.0, 1.0, glow_alpha * 0.35)),
-            (1.0, color(1.0, 1.0, 1.0, 0.0)),
+            (0.0, scrim),
+            (0.60, scale_alpha(scrim, 0.25)),
+            (1.0, scale_alpha(scrim, 0.0)),
         ],
     )?;
-    ctx.FillRoundedRectangle(&card, &glow);
-
-    // Border: neutral white rim gradient (brighter at top-left and
-    // bottom-right) plus a softer inner rim, reading as clear glass edge.
-    {
-        let (top_a, mid_a, bot_a) = if light {
-            (0.95, 0.42, 0.78)
-        } else {
-            (0.60, 0.22, 0.48)
-        };
-        let rim = linear_brush(
-            ctx,
-            Vector2 { x: 0.0, y: 0.0 },
-            Vector2 { x: w, y: h },
-            &[
-                (0.0, rgba(255, 255, 255, top_a)),
-                (0.38, rgba(255, 255, 255, mid_a)),
-                (0.68, rgba(255, 255, 255, mid_a * 0.85)),
-                (1.0, rgba(255, 255, 255, bot_a)),
-            ],
-        )?;
-        ctx.DrawRoundedRectangle(&card, &rim, (1.35 * s).max(1.1), None);
-
-        let inner = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: 2.6 * s,
-                top: 2.6 * s,
-                right: w - 2.6 * s,
-                bottom: h - 2.6 * s,
-            },
-            radiusX: radius - 2.6 * s,
-            radiusY: radius - 2.6 * s,
-        };
-        let inner_rim = linear_brush(
-            ctx,
-            Vector2 { x: w, y: 0.0 },
-            Vector2 { x: 0.0, y: h },
-            &[
-                (0.0, rgba(255, 255, 255, if light { 0.26 } else { 0.12 })),
-                (0.50, rgba(255, 255, 255, 0.04)),
-                (1.0, rgba(255, 255, 255, if light { 0.22 } else { 0.10 })),
-            ],
-        )?;
-        ctx.DrawRoundedRectangle(&inner, &inner_rim, (0.7 * s).max(0.5), None);
-    }
+    ctx.FillRoundedRectangle(&card, &scrim_glyph);
+    let scrim_meta = radial_brush(
+        ctx,
+        Vector2 {
+            x: w * 0.50,
+            y: h * 0.72,
+        },
+        w * 0.40,
+        h * 0.16,
+        &[
+            (0.0, scale_alpha(scrim, 0.85)),
+            (0.65, scale_alpha(scrim, 0.30)),
+            (1.0, scale_alpha(scrim, 0.0)),
+        ],
+    )?;
+    ctx.FillRoundedRectangle(&card, &scrim_meta);
 
     // Status indicator dot (top-right).
     let dot_center = Vector2 {

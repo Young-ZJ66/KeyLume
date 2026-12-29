@@ -2116,7 +2116,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     if mini_light {
         if let Ok(b) = unsafe {
             p.ctx
-                .CreateSolidColorBrush(&rgba(222, 239, 255, 0.008 + 0.045 * blur_p), None)
+                .CreateSolidColorBrush(&rgba(255, 255, 255, 0.03), None)
         } {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
@@ -2318,7 +2318,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     } else {
         if let Ok(b) = unsafe {
             p.ctx
-                .CreateSolidColorBrush(&rgba(8, 13, 20, 0.015 + 0.13 * blur_p), None)
+                .CreateSolidColorBrush(&rgba(255, 255, 255, 0.03), None)
         } {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
@@ -2481,127 +2481,48 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     }
 
-    // Liquid glass optical layer (default, matches the OSD card):
-    // colourless lens glow, soft diagonal flow, specular glint and neutral rim.
-    {
-        if let Some(b) = p.radial_brush(
-            mx + mw * 0.16,
-            my + mh * 0.04,
-            mw * 0.52,
-            mh * 0.44,
-            &[
-                (0.0, rgba(255, 255, 255, 0.24)),
-                (0.48, rgba(255, 255, 255, 0.06)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        ) {
-            unsafe {
-                p.ctx.FillRoundedRectangle(&base_card, &b);
-            }
-        }
-        if let Some(b) = p.radial_brush(
-            mx + mw * 0.90,
-            my + mh * 0.94,
-            mw * 0.48,
-            mh * 0.40,
-            &[
-                (0.0, rgba(255, 255, 255, 0.12)),
-                (0.55, rgba(255, 255, 255, 0.03)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        ) {
-            unsafe {
-                p.ctx.FillRoundedRectangle(&base_card, &b);
-            }
-        }
-        if let Some(b) = p.linear_brush(
-            mx,
-            my + mh * 0.10,
-            mx + mw * 0.78,
-            my + mh * 0.92,
-            &[
-                (0.0, rgba(255, 255, 255, 0.12)),
-                (0.32, rgba(255, 255, 255, 0.03)),
-                (0.58, rgba(255, 255, 255, 0.0)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        ) {
-            unsafe {
-                p.ctx.FillRoundedRectangle(&base_card, &b);
-            }
-        }
-        if let Some(b) = p.radial_brush(
-            mx + mw * 0.20,
-            my + mh * 0.10,
-            mw * 0.28,
-            mh * 0.20,
-            &[
-                (0.0, rgba(255, 255, 255, 0.52)),
-                (0.40, rgba(255, 255, 255, 0.10)),
-                (1.0, rgba(255, 255, 255, 0.0)),
-            ],
-        ) {
-            unsafe {
-                p.ctx.FillRoundedRectangle(&base_card, &b);
-            }
-        }
-    }
-
-    // Glow behind the glyph.
-    let glow_alpha = if mini_light { 0.36 } else { 0.07 } * (0.2 + 0.8 * blur_p);
-    if let Some(b) = p.radial_brush(
-        mx + mw * 0.5,
-        my + mh * 0.42,
-        mw * 0.34,
-        mh * 0.30,
+    // CSS glass rim: inset top highlight + 1px ring + bottom inner glow.
+    if let Some(b) = p.linear_brush(
+        mx,
+        my + mh - 6.0 * card_scale,
+        mx,
+        my + mh,
         &[
-            (0.0, rgba(255, 255, 255, glow_alpha)),
-            (0.55, rgba(255, 255, 255, glow_alpha * 0.35)),
-            (1.0, rgba(255, 255, 255, 0.0)),
+            (0.0, rgba(255, 255, 255, 0.0)),
+            (0.55, rgba(255, 255, 255, 0.05)),
+            (1.0, rgba(255, 255, 255, 0.23)),
         ],
     ) {
         unsafe {
             p.ctx.FillRoundedRectangle(&base_card, &b);
         }
     }
-
-    // Border: neutral white rim gradient (liquid glass default).
-    {
-        let (top_a, mid_a, bot_a) = if mini_light {
-            (0.92, 0.40, 0.74)
-        } else {
-            (0.56, 0.20, 0.44)
-        };
-        if let Some(b) = p.linear_brush(
-            mx,
-            my,
-            mx + mw,
-            my + mh,
-            &[
-                (0.0, rgba(255, 255, 255, top_a)),
-                (0.38, rgba(255, 255, 255, mid_a)),
-                (0.68, rgba(255, 255, 255, mid_a * 0.85)),
-                (1.0, rgba(255, 255, 255, bot_a)),
-            ],
-        ) {
-            unsafe {
-                p.ctx
-                    .DrawRoundedRectangle(&base_card, &b, (1.25 * card_scale).max(1.0), None);
-            }
+    if let Some(b) = p.linear_brush(
+        mx,
+        my,
+        mx,
+        my + mh,
+        &[
+            (0.0, rgba(255, 255, 255, 0.81)),
+            (0.014, rgba(255, 255, 255, 0.32)),
+            (0.50, rgba(255, 255, 255, 0.24)),
+            (0.986, rgba(255, 255, 255, 0.23)),
+            (1.0, rgba(255, 255, 255, 0.30)),
+        ],
+    ) {
+        unsafe {
+            p.ctx
+                .DrawRoundedRectangle(&base_card, &b, (1.25 * card_scale).max(1.0), None);
         }
     }
     p.stroke_round(
-        mx + 1.5,
-        my + 1.5,
-        mw - 3.0,
-        mh - 3.0,
-        (mr - 1.5).max(0.0),
-        if mini_light {
-            rgba(255, 255, 255, 0.30)
-        } else {
-            rgba(255, 255, 255, 0.06)
-        },
-        0.8,
+        mx + 1.4 * card_scale,
+        my + 1.4 * card_scale,
+        mw - 2.8 * card_scale,
+        mh - 2.8 * card_scale,
+        (mr - 1.4 * card_scale).max(0.0),
+        rgba(255, 255, 255, 0.12),
+        (0.6 * card_scale).max(0.5),
     );
 
     // Status dot.

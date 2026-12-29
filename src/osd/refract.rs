@@ -75,19 +75,6 @@ float sdRoundBox(float2 p, float2 b, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
-float2 roundBoxNormal(float2 p, float2 b, float r) {
-    float2 q = abs(p) - b + r;
-    float2 n;
-    if (q.x > 0.0 && q.y > 0.0) {
-        n = normalize(q);
-    } else if (q.x > q.y) {
-        n = float2(1.0, 0.0);
-    } else {
-        n = float2(0.0, 1.0);
-    }
-    return n * sign(p);
-}
-
 float4 main(VSOut i) : SV_Target {
     float2 p = i.uv * size;
     float2 center = size * 0.5;
@@ -100,20 +87,24 @@ float4 main(VSOut i) : SV_Target {
         return float4(0.0, 0.0, 0.0, 0.0);
     }
 
-    float inset = max(-d, 0.0);
-    float2 n = roundBoxNormal(local, halfBox, rr);
-    float t = saturate(1.0 - inset / max(edge_px, 1.0));
-    float bend = t * t;
+    // Port of the SVG liquid-glass displacement map (220x200 design):
+    // R = horizontal gradient, B = vertical gradient, with a blurred inner
+    // rounded rect (25,25,170,150,rx27, sigma 12.5) painted neutral grey so
+    // the centre is undistorted and the rim bends the backdrop.
+    float2 uv0 = p / size;
+    float2 innerHalf = size * float2(85.0 / 220.0, 75.0 / 200.0);
+    float innerR = size.x * (27.0 / 220.0);
+    float innerD = sdRoundBox(local, innerHalf, innerR);
+    float sigma = size.x * (12.5 / 220.0);
+    float innerMask = saturate(0.5 - 0.5 * tanh(innerD / max(sigma * 0.9, 0.001)));
+    float mapR = lerp(uv0.x, 0.5, innerMask);
+    float mapB = lerp(uv0.y, 0.5, innerMask);
+    float2 shift = float2(mapR - 0.5, mapB - 0.5);
 
-    // Gentle overall lens magnification plus edge refraction.
-    float2 sp = center + (p - center) / 1.035;
-    sp -= n * bend * refract_px;
-    float2 uv = sp / size;
-
-    // Chromatic dispersion near the rim.
-    float ca = bend * ca_px;
-    float2 uvR = (sp + n * ca) / size;
-    float2 uvB = (sp - n * ca) / size;
+    // Three displacement passes: R scale 34, G scale 30, B scale 26.
+    float2 uvR = uv0 + float2(34.0 / 220.0 * shift.x, 34.0 / 200.0 * shift.y);
+    float2 uvG = uv0 + float2(30.0 / 220.0 * shift.x, 30.0 / 200.0 * shift.y);
+    float2 uvB = uv0 + float2(26.0 / 220.0 * shift.x, 26.0 / 200.0 * shift.y);
 
     float3 rgb;
     if (blur_px > 0.05) {
@@ -125,21 +116,21 @@ float4 main(VSOut i) : SV_Target {
             float a = kf * GA;
             float2 off = float2(cos(a), sin(a)) * r / size;
             acc.r += tex.Sample(samp, saturate(uvR + off)).r;
-            acc.g += tex.Sample(samp, saturate(uv + off)).g;
+            acc.g += tex.Sample(samp, saturate(uvG + off)).g;
             acc.b += tex.Sample(samp, saturate(uvB + off)).b;
         }
         rgb = acc / 12.0;
     } else {
         rgb = float3(
             tex.Sample(samp, saturate(uvR)).r,
-            tex.Sample(samp, saturate(uv)).g,
+            tex.Sample(samp, saturate(uvG)).g,
             tex.Sample(samp, saturate(uvB)).b
         );
     }
 
-    // Soft internal rim light from the bent edge.
-    float rim = pow(saturate(1.0 - inset / max(edge_px * 0.55, 1.0)), 3.0) * 0.08;
-    rgb += rim;
+    // SVG feColorMatrix type="saturate" values="1.1".
+    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    rgb = saturate(lerp(float3(luma, luma, luma), rgb, 1.1));
     rgb *= mask;
     return float4(rgb, mask);
 }
