@@ -67,7 +67,7 @@ pub enum SliderKind {
     PosY,
 }
 
-pub const TOGGLE_COUNT: usize = 5;
+pub const TOGGLE_COUNT: usize = 6;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ToggleAnim {
@@ -94,6 +94,7 @@ pub fn toggle_slot(action: Action) -> Option<usize> {
         Action::ToggleKey(LockKey::Num) => Some(2),
         Action::ToggleKey(LockKey::Scroll) => Some(3),
         Action::ToggleRealGlass => Some(4),
+        Action::ToggleHideTray => Some(5),
         _ => None,
     }
 }
@@ -105,9 +106,12 @@ pub enum Action {
     Maximize,
     Close,
     ToggleAutoStart,
+    ToggleHideTray,
     ToggleLanguageMenu,
     SelectLanguage(usize),
     Theme(ThemeMode),
+    GeneralTheme(ThemeMode),
+    ToggleSidebar,
     ToggleKey(LockKey),
     ToggleRealGlass,
     Slider(SliderKind),
@@ -146,6 +150,8 @@ pub struct ViewState<'a> {
     pub preview_key: LockKey,
     pub preview_on: bool,
     pub system_light: bool,
+    pub ui_light: bool,
+    pub sidebar_collapsed: bool,
     pub toast: Option<&'a str>,
     pub lang: Lang,
     pub monitors: &'a [MonitorDescriptor],
@@ -163,15 +169,24 @@ pub struct ViewState<'a> {
 
 pub fn page_content_bottom(page: Page) -> f32 {
     match page {
-        Page::General => 188.0,
+        Page::General => 308.0,
         Page::Osd => 1072.0,
         Page::About => 500.0,
     }
 }
 
+pub fn sidebar_width(collapsed: bool) -> f32 {
+    if collapsed {
+        64.0
+    } else {
+        SIDEBAR_W
+    }
+}
+
 fn content_rect(state: &ViewState<'_>) -> (f32, f32) {
-    let avail = (state.view_w - SIDEBAR_W - 32.0).max(526.0);
-    let cx = SIDEBAR_W + (state.view_w - SIDEBAR_W - avail) / 2.0;
+    let side = sidebar_width(state.sidebar_collapsed);
+    let avail = (state.view_w - side - 32.0).max(526.0);
+    let cx = side + (state.view_w - side - avail) / 2.0;
     (cx, avail)
 }
 
@@ -1394,15 +1409,11 @@ fn draw_nav_icon(p: &Painter<'_>, icon: Page, x: f32, cy: f32, color: D2D1_COLOR
 }
 
 fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
+    let side = sidebar_width(state.sidebar_collapsed);
+    let collapsed = state.sidebar_collapsed;
+    p.fill_rect(0.0, TITLE_H, side, state.view_h - TITLE_H, p.p.sidebar_bg);
     p.fill_rect(
-        0.0,
-        TITLE_H,
-        SIDEBAR_W,
-        state.view_h - TITLE_H,
-        p.p.sidebar_bg,
-    );
-    p.fill_rect(
-        SIDEBAR_W - 0.5,
+        side - 0.5,
         TITLE_H,
         1.0,
         state.view_h - TITLE_H,
@@ -1416,8 +1427,8 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     ];
     let mut y = TITLE_H + 18.0;
     for (page, label) in items {
-        let x = 12.0;
-        let w = 166.0;
+        let x = if collapsed { 8.0 } else { 12.0 };
+        let w = if collapsed { 48.0 } else { 166.0 };
         let h = 36.0;
         let active = state.page == page;
         let action = Action::Nav(page);
@@ -1428,24 +1439,31 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
             p.fill_round(x, y, w, h, 10.0, p.p.hover_bg);
         }
         let fg = if active { p.p.accent_text } else { p.p.text2 };
-        draw_nav_icon(p, page, x + 12.0, y + h / 2.0, fg);
-        p.text(
-            label,
-            x + 34.0,
-            y,
-            w - 44.0,
-            h,
-            12.0,
-            if active {
-                DWRITE_FONT_WEIGHT_SEMI_BOLD
-            } else {
-                DWRITE_FONT_WEIGHT_REGULAR
-            },
-            if active { p.p.accent_text } else { p.p.text },
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
-        );
+        let icon_x = if collapsed {
+            x + (w - 14.0) / 2.0
+        } else {
+            x + 12.0
+        };
+        draw_nav_icon(p, page, icon_x, y + h / 2.0, fg);
+        if !collapsed {
+            p.text(
+                label,
+                x + 34.0,
+                y,
+                w - 44.0,
+                h,
+                12.0,
+                if active {
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD
+                } else {
+                    DWRITE_FONT_WEIGHT_REGULAR
+                },
+                if active { p.p.accent_text } else { p.p.text },
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            );
+        }
         p.hotspots.push(Hotspot {
             x,
             y,
@@ -1456,6 +1474,48 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         });
         y += h + 4.0;
     }
+
+    // Sidebar collapse/expand control.
+    let bx = if collapsed {
+        (side - 32.0) / 2.0
+    } else {
+        side - 12.0 - 32.0
+    };
+    let by = state.view_h - 44.0;
+    let action = Action::ToggleSidebar;
+    let hovered = p.hovered(action);
+    p.fill_round(bx, by, 32.0, 28.0, 8.0, p.p.chip_bg);
+    p.stroke_round(
+        bx,
+        by,
+        32.0,
+        28.0,
+        8.0,
+        if hovered {
+            scale_alpha(p.p.accent, 0.50)
+        } else {
+            p.p.chip_border
+        },
+        1.0,
+    );
+    let cc = if hovered { p.p.accent_text } else { p.p.text2 };
+    let cx = bx + 16.0;
+    let cy = by + 14.0;
+    if collapsed {
+        p.line(cx - 2.5, cy - 4.0, cx + 1.5, cy, cc, 1.4);
+        p.line(cx + 1.5, cy, cx - 2.5, cy + 4.0, cc, 1.4);
+    } else {
+        p.line(cx + 2.5, cy - 4.0, cx - 1.5, cy, cc, 1.4);
+        p.line(cx - 1.5, cy, cx + 2.5, cy + 4.0, cc, 1.4);
+    }
+    p.hotspots.push(Hotspot {
+        x: bx,
+        y: by,
+        w: 32.0,
+        h: 28.0,
+        action,
+        track: None,
+    });
 }
 
 #[allow(dead_code)]
@@ -1499,11 +1559,11 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let cfg = state.config;
     let lang = p.lang;
     let y = 52.0;
-    let h = 144.0;
+    let h = 240.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "nav.general"));
 
-    // Row 1: start with Windows (standard row pitch 48dp).
+    // Row 1: start with Windows.
     let cy1 = y + 64.0;
     p.row_label(cx + 16.0, cy1, t(lang, "general.autostart"));
     p.toggle(
@@ -1573,6 +1633,45 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         action: Action::ToggleLanguageMenu,
         track: None,
     });
+    p.fill_rect(cx + 16.0, y + 136.0, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 3: application theme.
+    let cy3 = y + 160.0;
+    p.row_label(cx + 16.0, cy3, t(lang, "general.theme"));
+    p.segmented(
+        cx + cw - 16.0 - 216.0,
+        cy3 - 14.0,
+        216.0,
+        28.0,
+        &[
+            (
+                t(lang, "osd.theme.system"),
+                Action::GeneralTheme(ThemeMode::System),
+                cfg.general.theme == ThemeMode::System,
+            ),
+            (
+                t(lang, "osd.theme.dark"),
+                Action::GeneralTheme(ThemeMode::Dark),
+                cfg.general.theme == ThemeMode::Dark,
+            ),
+            (
+                t(lang, "osd.theme.light"),
+                Action::GeneralTheme(ThemeMode::Light),
+                cfg.general.theme == ThemeMode::Light,
+            ),
+        ],
+    );
+    p.fill_rect(cx + 16.0, y + 184.0, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 4: hide tray icon.
+    let cy4 = y + 208.0;
+    p.row_label(cx + 16.0, cy4, t(lang, "general.hide_tray"));
+    p.toggle(
+        cx + cw - 16.0 - 42.0,
+        cy4 - 12.0,
+        cfg.general.hide_tray_icon,
+        Action::ToggleHideTray,
+    );
 }
 
 fn key_glyph(key: LockKey, on: bool) -> &'static str {
@@ -3765,6 +3864,42 @@ fn draw_position_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     }
 }
 
+fn draw_liquid_glass_status_card(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32) {
+    // Liquid-glass treatment tuned to a 20% blur-equivalent frost level.
+    let blur_p = 0.20f32;
+    let light = p.p.text.r < 0.5;
+    let base = if light {
+        rgba(255, 255, 255, 0.04 + 0.30 * blur_p)
+    } else {
+        rgba(8, 12, 18, 0.10 + 0.70 * blur_p)
+    };
+    p.fill_round(x, y, w, h, 12.0, base);
+    let frost = if light {
+        rgba(255, 255, 255, 0.14 + 0.25 * blur_p)
+    } else {
+        rgba(255, 255, 255, 0.04 + 0.10 * blur_p)
+    };
+    p.fill_round(x + 1.0, y + 1.0, w - 2.0, h * 0.46, 10.0, frost);
+    let cool = if light {
+        rgba(170, 215, 255, 0.12)
+    } else {
+        rgba(90, 160, 230, 0.06)
+    };
+    p.fill_round(x + 1.0, y + h * 0.55, w - 2.0, h * 0.43, 10.0, cool);
+    let border = if light {
+        rgba(255, 255, 255, 0.86)
+    } else {
+        rgba(255, 255, 255, 0.22)
+    };
+    p.stroke_round(x, y, w, h, 12.0, border, 1.0);
+    let edge = if light {
+        rgba(255, 255, 255, 0.80)
+    } else {
+        rgba(255, 255, 255, 0.18)
+    };
+    p.line(x + 14.0, y + h - 1.5, x + w - 14.0, y + h - 1.5, edge, 1.0);
+}
+
 fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let (cx, cw) = content_rect(state);
     let lang = p.lang;
@@ -3845,7 +3980,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let card_x = cx + (cw - card_w) / 2.0;
     let card_y = 282.0;
     let card_h = 62.0;
-    p.card(card_x, card_y, card_w, card_h);
+    draw_liquid_glass_status_card(p, card_x, card_y, card_w, card_h);
     let cy = card_y + card_h / 2.0;
     let check_x = card_x + 26.0;
     if state.checking_update {
@@ -4139,7 +4274,7 @@ fn draw_toast(p: &Painter<'_>, state: &ViewState<'_>) {
     let (cx, cw) = content_rect(state);
     let x = cx + (cw - w) / 2.0;
     let y = state.view_h - 54.0;
-    let (bg, fg) = if state.system_light {
+    let (bg, fg) = if state.ui_light {
         (rgba(18, 26, 36, 0.90), rgba(255, 255, 255, 1.0))
     } else {
         (rgba(244, 249, 255, 0.94), rgba(6, 16, 26, 1.0))
@@ -4168,7 +4303,7 @@ pub fn paint_settings(
     let mut p = Painter {
         ctx,
         dwrite,
-        p: palette(state.system_light),
+        p: palette(state.ui_light),
         hover: state.hover,
         active: state.active,
         hotspots: Vec::new(),
@@ -4188,7 +4323,7 @@ pub fn paint_settings(
         };
         p.ctx.SetTransform(&scrolled);
         let clip = D2D_RECT_F {
-            left: SIDEBAR_W,
+            left: sidebar_width(state.sidebar_collapsed),
             top: TITLE_H + scroll,
             right: state.view_w,
             bottom: state.view_h + scroll,

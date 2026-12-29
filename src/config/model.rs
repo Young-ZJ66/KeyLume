@@ -111,6 +111,8 @@ impl Default for Config {
 pub struct GeneralConfig {
     pub auto_start: bool,
     pub language: String,
+    pub theme: ThemeMode,
+    pub hide_tray_icon: bool,
 }
 
 impl Default for GeneralConfig {
@@ -118,6 +120,8 @@ impl Default for GeneralConfig {
         Self {
             auto_start: false,
             language: "zh-CN".to_string(),
+            theme: ThemeMode::System,
+            hide_tray_icon: false,
         }
     }
 }

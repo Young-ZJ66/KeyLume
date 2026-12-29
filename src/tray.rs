@@ -42,6 +42,7 @@ pub struct TrayIcon {
     icon_normal: HICON,
     icon_paused: HICON,
     added: bool,
+    wanted: bool,
     paused: bool,
     tip: String,
     lang: Lang,
@@ -65,6 +66,7 @@ impl TrayIcon {
             icon_normal,
             icon_paused,
             added: false,
+            wanted: true,
             paused: false,
             tip,
             lang,
@@ -115,8 +117,19 @@ impl TrayIcon {
     }
 
     pub fn restore(&mut self) {
-        self.added = false;
-        self.add();
+        if self.wanted {
+            self.added = false;
+            self.add();
+        }
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        self.wanted = visible;
+        if visible {
+            self.add();
+        } else {
+            self.remove();
+        }
     }
 
     fn refresh(&mut self) {

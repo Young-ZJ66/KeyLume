@@ -188,3 +188,25 @@ fn position_presets_and_legacy_fallback() {
     assert_eq!(full.osd.pos_x_percent, Some(100));
     assert_eq!(full.osd.pos_y_percent, Some(100));
 }
+#[test]
+fn general_theme_and_hide_tray_roundtrip() {
+    use keylume::config::ThemeMode;
+    let dir = temp_dir("general-ui");
+    let path = dir.join("config.json");
+    let store = ConfigStore::load(&path);
+    let defaults = store.snapshot();
+    assert_eq!(defaults.general.theme, ThemeMode::System);
+    assert!(!defaults.general.hide_tray_icon);
+
+    store
+        .update(|cfg| {
+            cfg.general.theme = ThemeMode::Light;
+            cfg.general.hide_tray_icon = true;
+        })
+        .unwrap();
+    let reloaded = ConfigStore::load(&path);
+    assert!(reloaded.load_warning().is_none());
+    assert_eq!(reloaded.snapshot().general.theme, ThemeMode::Light);
+    assert!(reloaded.snapshot().general.hide_tray_icon);
+    let _ = fs::remove_dir_all(dir);
+}

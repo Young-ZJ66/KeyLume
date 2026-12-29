@@ -122,6 +122,8 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 | 字段 | 说明 |
 | :--- | :--- |
 | `general.language` | 界面语言，默认 `zh-CN`，支持 12 种语言 |
+| `general.theme` | 软件界面主题：`system`（跟随系统）/ `dark` / `light`，默认 `system` |
+| `general.hideTrayIcon` | 是否隐藏托盘图标，默认 `false` |
 | `osd.scale` | OSD 尺寸，`0.8 ~ 1.5`，默认 `1.0` |
 | `osd.opacity` | 整体不透明度，`0.3 ~ 1.0`，默认 `1.0` |
 | `osd.blurPercent` | 背景模糊度 `0 ~ 100`，默认 `20`；`0` 为不模糊 |

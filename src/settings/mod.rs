@@ -68,7 +68,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::app::App;
-use crate::config::{osd_effective_percent, Config, ConfigStore, PositionPreset};
+use crate::config::{osd_effective_percent, Config, ConfigStore, PositionPreset, ThemeMode};
 use crate::i18n::{t, Lang};
 use crate::input::LockKey;
 use crate::platform::{
@@ -293,6 +293,14 @@ impl SettingsGfx {
     }
 }
 
+fn ui_theme_light(cfg: &Config, system_light: bool) -> bool {
+    match cfg.general.theme {
+        ThemeMode::System => system_light,
+        ThemeMode::Dark => false,
+        ThemeMode::Light => true,
+    }
+}
+
 fn configure_dwm(hwnd: HWND, light: bool) {
     unsafe {
         let dark = BOOL::from(!light);
@@ -355,6 +363,7 @@ struct SettingsState {
     view_w: f32,
     view_h: f32,
     maximized: bool,
+    sidebar_collapsed: bool,
     scroll_y: f32,
 }
 
@@ -372,7 +381,8 @@ impl SettingsState {
             return;
         };
         let cfg = self.store.snapshot();
-        let light = system_theme_is_light();
+        let system_light = system_theme_is_light();
+        let light = ui_theme_light(&cfg, system_light);
         if light != self.light {
             configure_dwm(self.hwnd, light);
             self.light = light;
@@ -399,7 +409,9 @@ impl SettingsState {
             active,
             preview_key,
             preview_on,
-            system_light: light,
+            system_light,
+            ui_light: light,
+            sidebar_collapsed: self.sidebar_collapsed,
             toast: toast.as_deref(),
             lang,
             monitors,
@@ -564,6 +576,7 @@ impl SettingsState {
             cfg.osd.keys.num_lock,
             cfg.osd.keys.scroll_lock,
             cfg.osd.real_glass,
+            cfg.general.hide_tray_icon,
         ]
     }
 
@@ -733,6 +746,23 @@ impl SettingsState {
             }
             Action::Theme(mode) => {
                 let _ = self.apply_config(|cfg| cfg.osd.theme = mode);
+                self.paint();
+            }
+            Action::GeneralTheme(mode) => {
+                let _ = self.apply_config(|cfg| cfg.general.theme = mode);
+                self.paint();
+            }
+            Action::ToggleHideTray => {
+                let next = !self.store.snapshot().general.hide_tray_icon;
+                let _ = self.apply_config(|cfg| cfg.general.hide_tray_icon = next);
+                self.sync_toggle_targets();
+                self.paint();
+            }
+            Action::ToggleSidebar => {
+                self.sidebar_collapsed = !self.sidebar_collapsed;
+                self.language_open = false;
+                self.monitor_open = false;
+                self.position_open = false;
                 self.paint();
             }
             Action::ToggleKey(key) => {
@@ -1182,7 +1212,9 @@ impl SettingsWindow {
             )
         }
         .map_err(|e| format!("创建设置窗口失败: {e}"))?;
-        configure_dwm(hwnd, system_theme_is_light());
+        let initial_cfg = store.snapshot();
+        let initial_light = ui_theme_light(&initial_cfg, system_theme_is_light());
+        configure_dwm(hwnd, initial_light);
 
         let cursor_hand = unsafe { LoadCursorW(None, IDC_HAND).unwrap_or_default() };
         let cursor_arrow = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
@@ -1229,7 +1261,7 @@ impl SettingsWindow {
             tracking_mouse: false,
             cursor_hand,
             cursor_arrow,
-            light: system_theme_is_light(),
+            light: initial_light,
             monitors: list_monitors(),
             language_open: false,
             monitor_open: false,
@@ -1240,6 +1272,7 @@ impl SettingsWindow {
                 ToggleAnim::at(true),
                 ToggleAnim::at(true),
                 ToggleAnim::at(false),
+                ToggleAnim::at(false),
             ],
             toggle_timer_active: false,
             checking_update: false,
@@ -1248,6 +1281,7 @@ impl SettingsWindow {
             view_w: WINDOW_W,
             view_h: WINDOW_H,
             maximized: false,
+            sidebar_collapsed: false,
             scroll_y: 0.0,
         });
         unsafe {

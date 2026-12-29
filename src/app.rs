@@ -109,7 +109,7 @@ impl App {
         let lang = Lang::from_code(&cfg.general.language);
 
         let mut tray = TrayIcon::new(hidden_hwnd, WM_APP_TRAY, lang);
-        tray.add();
+        tray.set_visible(!cfg.general.hide_tray_icon);
 
         let show_settings_message = unsafe { RegisterWindowMessageW(SHOW_SETTINGS_MESSAGE) };
         let taskbar_created_message = unsafe { RegisterWindowMessageW(TASKBAR_CREATED_MESSAGE) };
@@ -278,6 +278,9 @@ impl App {
         if previous.general.language != updated.general.language {
             let lang = Lang::from_code(&updated.general.language);
             self.tray.set_language(lang);
+        }
+        if previous.general.hide_tray_icon != updated.general.hide_tray_icon {
+            self.tray.set_visible(!updated.general.hide_tray_icon);
         }
         if let Some(render) = &self.render {
             render.notify_config();
