@@ -1916,10 +1916,6 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
                 (1.00, rgba(185, 105, 255, 0.0)),
             ],
         );
-
-        // Bottom status strip.
-        p.fill_rect(x, y + h - 22.0, w, 22.0, rgba(226, 242, 255, 0.52));
-        p.fill_rect(x, y + h - 22.0, w, 1.0, rgba(255, 255, 255, 0.82));
     } else {
         // Prototype dark stage.
         preview_linear(
@@ -2027,9 +2023,6 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
                 (1.00, rgba(185, 105, 255, 0.0)),
             ],
         );
-        // Bottom status strip.
-        p.fill_rect(x, y + h - 22.0, w, 22.0, rgba(8, 12, 16, 0.60));
-        p.fill_rect(x, y + h - 22.0, w, 1.0, rgba(255, 255, 255, 0.06));
     }
 
     // Real glass chip (only when the experimental toggle is on).
