@@ -3,6 +3,10 @@
 **/*.rs.bk
 /dist/
 
+# Local design docs and prototype (not published)
+/docs/
+/原型/
+
 # Debug symbols
 *.pdb
 

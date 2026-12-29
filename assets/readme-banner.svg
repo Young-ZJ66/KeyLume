@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#050a12"/>
+      <stop offset="0.55" stop-color="#0b1829"/>
+      <stop offset="1" stop-color="#07111d"/>
+    </linearGradient>
+    <linearGradient id="lume" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#9beaff"/>
+      <stop offset="1" stop-color="#4ea8ff"/>
+    </linearGradient>
+    <linearGradient id="iconBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#183b66"/>
+      <stop offset="1" stop-color="#08182c"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.14"/>
+    </linearGradient>
+    <linearGradient id="aurora" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1f6fff" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#14d3c0" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ff9f5a" stop-opacity="0.45"/>
+    </linearGradient>
+    <filter id="blur48" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="48"/>
+    </filter>
+    <filter id="blur22" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="420" rx="28" fill="url(#bg)"/>
+
+  <!-- ambient glow -->
+  <circle cx="920" cy="170" r="190" fill="#1b6dff" opacity="0.30" filter="url(#blur48)"/>
+  <circle cx="1080" cy="280" r="150" fill="#16d1c2" opacity="0.24" filter="url(#blur48)"/>
+  <circle cx="760" cy="330" r="140" fill="#ff9c55" opacity="0.22" filter="url(#blur48)"/>
+  <circle cx="120" cy="360" r="160" fill="#2c7bff" opacity="0.16" filter="url(#blur48)"/>
+
+  <!-- subtle diagonal lines -->
+  <g stroke="#8ad7ff" stroke-opacity="0.07" stroke-width="1.5">
+    <path d="M-80 340 L360 40"/><path d="M-20 380 L460 40"/><path d="M40 420 L560 40"/>
+    <path d="M520 420 L1040 40"/><path d="M600 420 L1120 40"/><path d="M680 420 L1200 40"/>
+  </g>
+
+  <!-- app icon -->
+  <g transform="translate(72,70)">
+    <rect width="86" height="86" rx="22" fill="url(#iconBg)" stroke="#4cc9ff" stroke-width="2.5"/>
+    <rect x="6" y="6" width="74" height="74" rx="17" fill="none" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="43" y="62" text-anchor="middle" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="52" font-weight="700" fill="#ffffff">A</text>
+    <circle cx="68" cy="18" r="5" fill="#38bdf8"/>
+  </g>
+
+  <!-- title -->
+  <text x="180" y="128" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="58" font-weight="700" fill="#ffffff">Key<tspan fill="url(#lume)">Lume</tspan></text>
+  <text x="183" y="164" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" fill="#7fa7cc" letter-spacing="3.2">REAL-TIME GLASS OSD · WINDOWS 11</text>
+
+  <text x="72" y="222" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="27" font-weight="600" fill="#edf6ff">键光 · 让每一次按键状态清晰可见</text>
+  <text x="72" y="256" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" fill="#9db7d3">实时毛玻璃 OSD · Raw Input 全局监听 · 原生 Rust 轻量常驻 · 12 种语言</text>
+
+  <!-- feature pills -->
+  <g font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="#d6ecff">
+    <rect x="72" y="292" width="122" height="34" rx="17" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="133" y="314" text-anchor="middle">实时毛玻璃</text>
+    <rect x="206" y="292" width="112" height="34" rx="17" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="262" y="314" text-anchor="middle">Raw Input</text>
+    <rect x="330" y="292" width="96" height="34" rx="17" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="378" y="314" text-anchor="middle">12 语言</text>
+    <rect x="438" y="292" width="112" height="34" rx="17" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="494" y="314" text-anchor="middle">原生轻量</text>
+  </g>
+
+  <!-- glass OSD card mockup -->
+  <g transform="translate(836,82)">
+    <!-- blurred backdrop -->
+    <rect x="0" y="0" width="270" height="250" rx="40" fill="url(#aurora)" opacity="0.55" filter="url(#blur22)"/>
+    <circle cx="60" cy="40" r="52" fill="#ffb46b" opacity="0.55" filter="url(#blur22)"/>
+    <circle cx="230" cy="200" r="58" fill="#22d3ee" opacity="0.45" filter="url(#blur22)"/>
+
+    <!-- card -->
+    <g transform="translate(10,22)">
+      <rect x="0" y="0" width="250" height="196" rx="32" fill="url(#glass)" stroke="#ffffff" stroke-opacity="0.42" stroke-width="1.6"/>
+      <rect x="7" y="7" width="236" height="182" rx="26" fill="none" stroke="#ffffff" stroke-opacity="0.12"/>
+      <path d="M28 8 H222" stroke="#ffffff" stroke-opacity="0.55" stroke-width="1.4" stroke-linecap="round"/>
+      <circle cx="214" cy="34" r="5.5" fill="#38bdf8"/>
+      <circle cx="214" cy="34" r="11" fill="#38bdf8" opacity="0.22"/>
+      <text x="125" y="118" text-anchor="middle" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="88" font-weight="700" fill="#ffffff">A</text>
+      <text x="125" y="158" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" font-weight="600" fill="#ffffff">大写锁定</text>
+      <text x="184" y="158" text-anchor="middle" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="15" font-weight="700" fill="#7dd3fc">已开启</text>
+    </g>
+  </g>
+
+  <!-- footer version -->
+  <text x="72" y="378" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#6d8aa8">v0.1.0 · Windows 11 22H2+ x64 · Rust + Win32 + Direct2D</text>
+</svg>

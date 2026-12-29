@@ -1,80 +1,156 @@
-# KeyLume
+<div align="center">
+  <img src="assets/readme-banner.svg" alt="KeyLume — Real-time glass OSD for Windows 11" width="100%" />
+</div>
 
-KeyLume 是一款面向 Windows 11 的轻量级键盘状态提示工具：按下 Caps Lock / Num Lock / Scroll Lock 时，在屏幕底部居中显示通透的毛玻璃 OSD，并提供系统托盘与原生自绘设置窗口。
+<div align="center">
 
-## 当前状态（V1）
+[![Windows 11](https://img.shields.io/badge/Windows-11%2022H2%2B-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Young-ZJ66/KeyLume)
+[![Rust](https://img.shields.io/badge/Rust-1.101%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Version](https://img.shields.io/badge/version-0.1.0-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
+[![Size](https://img.shields.io/badge/binary-~0.8%20MB-7c5cff?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
+[![Languages](https://img.shields.io/badge/languages-12-0ea5e9?style=flat-square)](#-多语言)
 
-- **锁键 OSD**：Caps Lock（A/a）、Num Lock（1）、Scroll Lock（⇅）状态提示；基于 Windows.UI.Composition **HostBackdropBrush 的实时背景模糊**（无抓屏、无旧背景残留，背景变化即时透出）+ Direct2D / DirectWrite 自绘半透明卡片；初始化失败时回退局部抓屏盒式模糊；深浅主题跟随系统或手动指定；支持尺寸、透明度、模糊度（0~100%）、停留时长、实际显示器选择与垂直偏移。
-- **输入监听**：Raw Input（`RIDEV_INPUTSINK`）全局监听，不安装键盘钩子、不读取输入字符、不缓存按键。
-- **托盘与单实例**：托盘菜单（启用/暂停/设置/自启/关于/退出）、双击打开设置、第二实例唤起设置窗口；可选开机自启。
-- **设置窗口**：760×600dp 原生自绘窗口（125% 缩放下为 950×750 物理像素），支持自由缩放、最大化与内容垂直滚动（高度不足时自动出现滚动条）；常规 / OSD / 关于三页无大标题；卡片统一间距标准（标题区 40dp、行距 48dp、底部留白 8dp、卡片间距 16dp），最大化时卡片随内容区拉伸；常规页单卡片（开机自动启动、界面语言）；OSD 页单列三卡（监听按键、外观含居中实时预览与桌面预览、行为与显示器下拉）；关于页居中布局（应用图标、双色名称、软件版本、系统版本、固定宽度更新状态卡与带旋转动画的检查更新、GitHub 官方图标 / 意见反馈链接、底部简介）；按钮与开关均为圆角矩形，开关带弹簧阻尼滑动动画。
-- **多语言**：内置 12 种常用语言（简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español、Português、Italiano、Русский、Tiếng Việt），设置窗口、OSD 与托盘文案即时切换。
-- **性能**：启动时预渲染 6 张状态表面；本机 release 实测首次 OSD 显示约 4ms、后续 <1ms，空闲 CPU 0.00ms/5s，空闲 Working Set 约 1~3MB；单文件约 0.6MB，静态链接 CRT，无 VC++ 运行库依赖。
-- **打包**：提供 Inno Setup 安装脚本与便携版打包脚本。
+**键光 · 让每一次按键状态，都清晰可见。**
 
-> 「真实玻璃（实验）」开关已持久化并在预览中显示标识，更强的折射/色散效果属于 V1.1；默认 OSD 已使用系统实时背景模糊；输入法自动切换规则属于 V2。
+KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：按下 Caps Lock / Num Lock / Scroll Lock 时，在屏幕底部浮现一块**真正实时透出背景的毛玻璃卡片**。没有全局钩子，没有后台轮询，只有毫秒级响应和几乎为零的资源占用。
 
-## 构建
+[下载安装](#-下载安装) · [功能特性](#-为什么选择-keylume) · [界面预览](#-界面预览) · [从源码构建](#-从源码构建) · [路线图](#-路线图)
 
-环境要求：Windows 11 22H2+ x64、Rust stable（MSVC 工具链）、Visual Studio Build Tools 2022（含 Windows SDK 10.0.26100）。
+</div>
+
+---
+
+## ✨ 为什么选择 KeyLume
+
+| | |
+| :--- | :--- |
+| 🪟 **真正的实时毛玻璃** | 基于 Windows.UI.Composition **HostBackdropBrush** 实时采样并模糊窗口后方。切换背景时玻璃即时变化，不是截图贴图，没有旧背景残留。 |
+| ⚡ **毫秒级响应** | 通过 Raw Input（`RIDEV_INPUTSINK`）监听锁键，不安装键盘钩子；6 张状态表面启动时预渲染。本机实测首次显示约 **4 ms**，后续 **< 1 ms**。 |
+| 🪶 **原生轻量** | Rust + Win32 + Direct2D / DirectWrite / DirectComposition 全原生实现，静态链接 CRT，单文件约 **0.8 MB**，无 VC++ 运行库依赖。 |
+| 🎨 **为细节而生** | 自绘玻璃卡片、预乘 alpha 圆角、淡入淡出与交叉过渡、弹簧阻尼开关；支持主题（跟随系统 / 深色 / 浅色）、尺寸、透明度、模糊度（0~100%）、停留时长、显示器与底部偏移。 |
+| 🌍 **12 种语言** | 简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español、Português、Italiano、Русский、Tiếng Việt，界面 / OSD / 托盘即时切换。 |
+| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，支持自由缩放、最大化与垂直滚动；带实时预览舞台、真实桌面预览、显示器下拉选择与检查更新动画。 |
+| 🧩 **安静地待命** | 系统托盘常驻、单实例运行、可选开机自启；空闲 CPU 约 **0.00 ms / 5 s**，空闲 Working Set 约 **1~3 MB**。 |
+
+## 🎛 界面预览
+
+<div align="center">
+  <img src="assets/readme-osd.svg" alt="KeyLume OSD 状态预览" width="100%" />
+</div>
+
+<div align="center">
+  <img src="assets/readme-settings.svg" alt="KeyLume 设置窗口预览" width="100%" />
+</div>
+
+## 📊 性能实测
+
+> 测试环境：Windows 11 26H2 x64 · 1920×1080 @125% · release 构建（`opt-level = 3`、thin LTO、`panic = abort`、静态 CRT）
+
+| 指标 | 实测结果 |
+| :--- | :--- |
+| 首次 OSD 显示延迟 | **~4 ms** |
+| 后续 OSD 显示延迟 | **< 1 ms** |
+| 空闲 CPU 占用 | **0.00 ms / 5 s** |
+| 空闲 Working Set | **1~3 MB** |
+| 可执行文件大小 | **~0.8 MB** |
+
+## 📦 下载安装
+
+前往 [Releases](https://github.com/Young-ZJ66/KeyLume/releases) 下载最新版本：
+
+| 版本 | 说明 |
+| :--- | :--- |
+| **安装版** `KeyLume-<version>-setup.exe` | Inno Setup 安装包，自动创建开始菜单与桌面快捷方式，按用户安装，无需管理员权限。 |
+| **便携版** `KeyLume-<version>-portable.zip` | 解压即用，目录内含 `portable.flag`，配置保存在同目录 `config.json`，不写入系统。 |
+
+**系统要求**：Windows 11 22H2 及以上（x64）。
+
+## 🚀 从源码构建
+
+**环境要求**
+
+- Windows 11 22H2+ x64
+- [Rust](https://www.rust-lang.org/tools/install) stable（MSVC 工具链）
+- Visual Studio Build Tools 2022（含 Windows SDK 10.0.26100）
 
 ```powershell
-cargo build --release
-```
+git clone https://github.com/Young-ZJ66/KeyLume.git
+cd KeyLume
 
-产物：`target\release\keylume.exe`（静态 CRT，由 `.cargo/config.toml` 启用 `+crt-static`）。
-
-```powershell
+# 运行测试与检查
 cargo test
-cargo clippy --all-targets
-cargo run --release
-```
+cargo clippy --all-targets -- -D warnings
 
-## 运行与配置
+# 构建 release（target\release\keylume.exe）
+cargo build --release
 
-- 启动后常驻系统托盘；双击托盘图标或再次运行 `keylume.exe` 打开设置窗口。
-- 配置文件：`%APPDATA%\KeyLume\config.json`；损坏的配置会备份为 `config.bad-<时间戳>.json` 并回退默认值；越界参数自动钳制并回写；旧版显示器策略字段自动迁移到主屏。
-- 主要配置：`general.reducedMotion`（默认 `false`）、`general.language`（默认 `zh-CN`）、`osd.blurPercent`（0~100，默认 50，控制 HostBackdropBrush 模糊叠入强度，0 为不模糊）、`osd.monitor`（实际显示器设备名，空字符串表示主屏）。
-- 便携模式：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
-- 日志：`%APPDATA%\KeyLume\keylume.log`。
-
-## 打包
-
-```powershell
+# 生成安装包与便携版（需要 Inno Setup 6）
 powershell -ExecutionPolicy Bypass -File tools\package.ps1
 ```
 
-输出到 `dist\`：
+打包产物输出到 `dist\`：
 
-- `KeyLume-<version>-setup.exe`：Inno Setup 安装包（需要 Inno Setup 6）。
-- `KeyLume-<version>-portable.zip`：便携版（含 `portable.flag`）。
+- `KeyLume-<version>-setup.exe`
+- `KeyLume-<version>-portable.zip`
 
-## 项目结构
+## ⚙️ 配置说明
 
-```text
-src/
-  app.rs         核心消息循环、托盘、单实例、配置联动
-  i18n.rs        12 种语言文案与本地化
-  input/         锁键状态机与 Raw Input 监听
-  osd/           OSD 窗口、HostBackdropBrush 实时玻璃（host_glass.rs）、抓屏模糊回退（glass.rs）、预渲染表面与动画
-  settings/      原生自绘设置窗口（D2D/DWrite/DComp + Mica）
-  config/        配置模型、钳制、原子存储与损坏恢复
-  platform/      Win32 封装（DPI、显示器枚举、注册表、主题、自启、工作集裁剪）
-  tray.rs        托盘图标与通知
-assets/          manifest、图标、资源脚本
-tools/           图标生成、Inno Setup 安装脚本与打包脚本
-tests/           配置与锁键状态机单元测试
-docs/            需求规格说明书、技术方案设计
-原型/            HTML 视觉稿
+配置文件默认位于 `%APPDATA%\KeyLume\config.json`；日志位于 `%APPDATA%\KeyLume\keylume.log`。配置损坏时会自动备份为 `config.bad-<时间戳>.json` 并回退默认值，越界参数会自动钳制并回写。
+
+```json
+{
+  "version": 1,
+  "general": {
+    "autoStart": false,
+    "reducedMotion": false,
+    "language": "zh-CN"
+  },
+  "osd": {
+    "enabled": true,
+    "durationMs": 1000,
+    "scale": 1.0,
+    "opacity": 0.8,
+    "blurPercent": 50,
+    "realGlass": false,
+    "theme": "system",
+    "monitor": "",
+    "offsetBottomDp": 72,
+    "keys": { "capsLock": true, "numLock": true, "scrollLock": true }
+  }
+}
 ```
 
-## 文档
+| 字段 | 说明 |
+| :--- | :--- |
+| `general.language` | 界面语言，默认 `zh-CN`，支持 12 种语言 |
+| `osd.scale` | OSD 尺寸，`0.8 ~ 1.5`，默认 `1.0` |
+| `osd.opacity` | 整体不透明度，`0.3 ~ 1.0`，默认 `0.8` |
+| `osd.blurPercent` | 背景模糊度 `0 ~ 100`，默认 `50`；`0` 为不模糊 |
+| `osd.durationMs` | 停留时长，`400 ~ 3000` ms，默认 `1000` |
+| `osd.theme` | `system` / `dark` / `light` |
+| `osd.monitor` | 实际显示器设备名，空字符串表示主屏 |
+| `osd.offsetBottomDp` | 距屏幕底部偏移，`0 ~ 400` dp，默认 `72` |
+| `osd.realGlass` | 「真实玻璃（实验）」开关，V1.1 将强化折射 / 色散效果 |
 
-- [需求规格说明书](docs/01-需求规格说明书.md)
-- [技术方案设计](docs/02-技术方案设计.md)
-- [视觉稿](原型/KeyLume-视觉稿.html)
+> **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
 
-## 文档中的后续规划
+## 🗺️ 路线图
 
-- **V1.1**：真实玻璃（B 方案，实验开关）、液态玻璃路线 A 视觉增强、音量 OSD 评估。
-- **V2**：按前台窗口匹配规则自动切换输入法状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）。
+- [x] **V1.0** — 锁键 OSD（Caps Lock / Num Lock / Scroll Lock）、HostBackdropBrush 实时玻璃、Raw Input 监听、托盘与单实例、原生设置窗口、12 种语言、安装包与便携版
+- [ ] **V1.1** — 真实玻璃（实验）强化、液态玻璃视觉增强、音量 OSD 评估
+- [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）
+
+## 🤝 反馈与贡献
+
+- 发现问题或有功能建议？欢迎提交 [Issue](https://github.com/Young-ZJ66/KeyLume/issues)。
+- 如果 KeyLume 对你有帮助，欢迎点一个 ⭐ **Star** 支持项目。
+
+---
+
+<div align="center">
+
+**KeyLume · 键光**
+
+*Lightweight, native, real-time glass OSD for Windows 11.*
+
+</div>
