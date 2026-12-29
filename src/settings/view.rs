@@ -1405,7 +1405,6 @@ fn draw_nav_icon(p: &Painter<'_>, icon: Page, x: f32, cy: f32, color: D2D1_COLOR
 
 fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let prog = state.sidebar_progress.clamp(0.0, 1.0);
-    let side = sidebar_width(prog);
 
     let items = [
         (Page::General, t(p.lang, "nav.general")),
