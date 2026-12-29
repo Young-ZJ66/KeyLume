@@ -262,12 +262,12 @@ unsafe fn draw_card(
     // Real glass lowers the tint further so the live backdrop stays visible.
     let base = if light {
         if real {
-            rgba(210, 236, 255, 0.035)
+            rgba(235, 245, 255, 0.03)
         } else {
             rgba(222, 239, 255, 0.07)
         }
     } else if real {
-        rgba(5, 10, 16, 0.14)
+        rgba(8, 12, 18, 0.12)
     } else {
         rgba(8, 13, 20, 0.26)
     };
@@ -394,46 +394,66 @@ unsafe fn draw_card(
     }
 
     if real {
-        // Real glass optical layer: cool caustic at the top-left, warm
-        // refraction at the bottom-right, a crisp specular glint and a
-        // subtle inner shadow that gives the pane physical thickness.
-        let caustic = radial_brush(
+        // Real glass (liquid glass) optical layer: neutral, colourless light
+        // bending. A cool-white lens glow at the top-left, a faint bounce at
+        // the bottom-right, a soft diagonal flow band, a crisp specular glint
+        // and a bottom inner shadow that gives the pane physical thickness.
+        let lens_top = radial_brush(
             ctx,
             Vector2 {
-                x: w * 0.12,
-                y: h * 0.06,
+                x: w * 0.16,
+                y: h * 0.04,
             },
-            w * 0.50,
+            w * 0.52,
             h * 0.44,
             &[
-                (0.0, rgba(125, 225, 255, 0.22)),
-                (0.52, rgba(125, 225, 255, 0.05)),
-                (1.0, rgba(125, 225, 255, 0.0)),
+                (0.0, rgba(255, 255, 255, 0.26)),
+                (0.48, rgba(255, 255, 255, 0.07)),
+                (1.0, rgba(255, 255, 255, 0.0)),
             ],
         )?;
-        ctx.FillRoundedRectangle(&card, &caustic);
+        ctx.FillRoundedRectangle(&card, &lens_top);
 
-        let warm = radial_brush(
+        let lens_bottom = radial_brush(
             ctx,
             Vector2 {
-                x: w * 0.94,
-                y: h * 0.96,
+                x: w * 0.90,
+                y: h * 0.94,
             },
-            w * 0.54,
-            h * 0.48,
+            w * 0.48,
+            h * 0.40,
             &[
-                (0.0, rgba(255, 172, 112, 0.16)),
-                (0.46, rgba(176, 140, 255, 0.07)),
-                (1.0, rgba(176, 140, 255, 0.0)),
+                (0.0, rgba(255, 255, 255, 0.14)),
+                (0.55, rgba(255, 255, 255, 0.04)),
+                (1.0, rgba(255, 255, 255, 0.0)),
             ],
         )?;
-        ctx.FillRoundedRectangle(&card, &warm);
+        ctx.FillRoundedRectangle(&card, &lens_bottom);
+
+        let flow = linear_brush(
+            ctx,
+            Vector2 {
+                x: 0.0,
+                y: h * 0.10,
+            },
+            Vector2 {
+                x: w * 0.78,
+                y: h * 0.92,
+            },
+            &[
+                (0.0, rgba(255, 255, 255, 0.14)),
+                (0.32, rgba(255, 255, 255, 0.035)),
+                (0.58, rgba(255, 255, 255, 0.0)),
+                (1.0, rgba(255, 255, 255, 0.0)),
+            ],
+        )?;
+        ctx.FillRoundedRectangle(&card, &flow);
 
         let thickness = linear_brush(
             ctx,
             Vector2 {
                 x: 0.0,
-                y: h * 0.42,
+                y: h * 0.40,
             },
             Vector2 { x: 0.0, y: h },
             &[
@@ -441,7 +461,7 @@ unsafe fn draw_card(
                 (
                     1.0,
                     if light {
-                        rgba(8, 26, 44, 0.09)
+                        rgba(8, 20, 32, 0.09)
                     } else {
                         rgba(0, 0, 0, 0.24)
                     },
@@ -456,15 +476,31 @@ unsafe fn draw_card(
                 x: w * 0.20,
                 y: h * 0.10,
             },
-            w * 0.30,
-            h * 0.22,
+            w * 0.28,
+            h * 0.20,
             &[
-                (0.0, rgba(255, 255, 255, 0.52)),
-                (0.42, rgba(255, 255, 255, 0.10)),
+                (0.0, rgba(255, 255, 255, 0.58)),
+                (0.40, rgba(255, 255, 255, 0.12)),
                 (1.0, rgba(255, 255, 255, 0.0)),
             ],
         )?;
         ctx.FillRoundedRectangle(&card, &glint);
+
+        // Thin top edge light line (light refracting through the upper rim).
+        let top_edge = linear_brush(
+            ctx,
+            Vector2 { x: 0.0, y: 0.0 },
+            Vector2 {
+                x: 0.0,
+                y: h * 0.16,
+            },
+            &[
+                (0.0, rgba(255, 255, 255, 0.24)),
+                (0.35, rgba(255, 255, 255, 0.05)),
+                (1.0, rgba(255, 255, 255, 0.0)),
+            ],
+        )?;
+        ctx.FillRoundedRectangle(&card, &top_edge);
     }
 
     // Soft neutral top-left sheen only; no colored diagonal stripes inside
@@ -504,18 +540,23 @@ unsafe fn draw_card(
     ctx.FillRoundedRectangle(&card, &glow);
 
     // Border: crisp outer edge plus a softer inner rim. Real glass uses a
-    // prismatic rim (cool -> white -> violet -> warm) to sell refraction.
+    // neutral white rim gradient (brighter at top-left and bottom-right) so
+    // the edge reads as clear refractive glass without any coloured tint.
     if real {
+        let (top_a, mid_a, bot_a) = if light {
+            (0.95, 0.42, 0.78)
+        } else {
+            (0.60, 0.22, 0.48)
+        };
         let rim = linear_brush(
             ctx,
             Vector2 { x: 0.0, y: 0.0 },
             Vector2 { x: w, y: h },
             &[
-                (0.0, rgba(130, 230, 255, 0.90)),
-                (0.28, rgba(255, 255, 255, 0.62)),
-                (0.52, rgba(190, 160, 255, 0.60)),
-                (0.78, rgba(255, 190, 130, 0.68)),
-                (1.0, rgba(130, 230, 255, 0.45)),
+                (0.0, rgba(255, 255, 255, top_a)),
+                (0.38, rgba(255, 255, 255, mid_a)),
+                (0.68, rgba(255, 255, 255, mid_a * 0.85)),
+                (1.0, rgba(255, 255, 255, bot_a)),
             ],
         )?;
         ctx.DrawRoundedRectangle(&card, &rim, (1.35 * s).max(1.1), None);
@@ -535,9 +576,9 @@ unsafe fn draw_card(
             Vector2 { x: w, y: 0.0 },
             Vector2 { x: 0.0, y: h },
             &[
-                (0.0, rgba(255, 255, 255, 0.24)),
-                (0.50, rgba(255, 255, 255, 0.05)),
-                (1.0, rgba(255, 255, 255, 0.20)),
+                (0.0, rgba(255, 255, 255, if light { 0.26 } else { 0.12 })),
+                (0.50, rgba(255, 255, 255, 0.04)),
+                (1.0, rgba(255, 255, 255, if light { 0.22 } else { 0.10 })),
             ],
         )?;
         ctx.DrawRoundedRectangle(&inner, &inner_rim, (0.7 * s).max(0.5), None);

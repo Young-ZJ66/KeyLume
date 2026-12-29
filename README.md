@@ -129,7 +129,7 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 | `osd.theme` | `system` / `dark` / `light` |
 | `osd.monitor` | 实际显示器设备名，空字符串表示主屏 |
 | `osd.offsetBottomDp` | 距屏幕底部偏移，`0 ~ 400` dp，默认 `72` |
-| `osd.realGlass` | 「真实玻璃」开关（默认关闭）：降低底色、增加棱镜彩色描边、冷暖 caustic、镜面高光与厚度内阴影 |
+| `osd.realGlass` | 「真实玻璃」开关（默认关闭）：降低底色、增强无色液态玻璃质感（棱镜感高光、柔光折射、顶部光边、镜面高光与厚度内阴影） |
 
 > **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
 
