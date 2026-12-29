@@ -836,6 +836,7 @@ impl RenderThread {
 
     fn ensure_refraction_capture(&mut self, target: &TargetInfo, window: HWND) {
         if window.0.is_null() || window == self.hwnd || window == self.glass_hwnd {
+            self.stop_refraction();
             return;
         }
         let needs_new = match &self.refract {
@@ -1273,9 +1274,16 @@ impl RenderThread {
         }
         if self.refract.is_some() || self.refract_attempt.is_some() {
             if let Some(target) = self.current_target {
+                // Re-evaluate the window behind the OSD every tick so changes
+                // to the desktop/window stack update even while a small window
+                // stays focused and the foreground handle never changes.
                 let fg = foreground_window();
-                if !fg.0.is_null() && fg != self.hwnd && fg != self.glass_hwnd {
-                    let desired = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
+                let desired = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
+                if desired.0.is_null() {
+                    if self.refract.is_some() {
+                        self.stop_refraction();
+                    }
+                } else {
                     let changed = match &self.refract {
                         Some(cap) => cap.window() != desired,
                         None => self.refract_attempt.map(|a| a.0) != Some(desired),
