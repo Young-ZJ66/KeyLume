@@ -24,7 +24,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 
 | | |
 | :--- | :--- |
-| 🪟 **真正的实时毛玻璃** | 默认基于 Windows.UI.Composition **HostBackdropBrush** 实时采样并模糊窗口后方，叠加普通玻璃外观（白色 2% 底色、顶部内高光、1px 内描边与底部内高光）。开启「真实玻璃」后，进一步用 Windows Graphics Capture 捕获前台窗口内容 + D3D11 着色器复刻 SVG 位移图折射与三通道色散（中心清晰、边缘弯曲与轻微彩边），背景变化即时更新，不是截图贴图，没有旧背景残留；OSD 不在前台窗口范围内或采集不可用时自动回退默认玻璃。 |
+| 🪟 **真正的实时毛玻璃** | 默认基于 Windows.UI.Composition **HostBackdropBrush** 实时采样并模糊窗口后方，叠加普通玻璃外观（白色 3% 底色、顶部 0.9 内高光、1px 内描边 0.3、底部 0.25 内高光、双层外阴影）。开启「真实玻璃」后，进一步用 Windows Graphics Capture 捕获前台窗口内容 + D3D11 着色器复刻 SVG 位移图折射与三通道色散（中心清晰、边缘弯曲与轻微彩边），背景变化即时更新，不是截图贴图，没有旧背景残留；OSD 不在前台窗口范围内或采集不可用时自动回退默认玻璃。 |
 | ⚡ **毫秒级响应** | 通过 Raw Input（`RIDEV_INPUTSINK`）监听锁键，不安装键盘钩子；6 张状态表面启动时预渲染。本机实测首次显示约 **4 ms**，后续 **< 1 ms**。 |
 | 🪶 **原生轻量** | Rust + Win32 + Direct2D / DirectWrite / DirectComposition 全原生实现，静态链接 CRT，单文件约 **0.8 MB**，无 VC++ 运行库依赖。 |
 | 🎨 **为细节而生** | 自绘玻璃卡片、预乘 alpha 圆角、淡入淡出与交叉过渡、弹簧阻尼开关；支持主题（跟随系统 / 深色 / 浅色）、尺寸、透明度、模糊度（0~100%）、停留时长、显示器与底部偏移。 |
@@ -111,6 +111,7 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
     "opacity": 1.0,
     "blurPercent": 20,
     "realGlass": false,
+    "win2dGlass": false,
     "theme": "system",
     "monitor": "",
     "offsetBottomDp": 72,
@@ -130,6 +131,7 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 | `osd.monitor` | 实际显示器设备名，空字符串表示主屏 |
 | `osd.offsetBottomDp` | 距屏幕底部偏移，`0 ~ 400` dp，默认 `72` |
 | `osd.realGlass` | 「真实玻璃」开关（默认关闭）：开启实时折射层（Windows Graphics Capture 捕获前台窗口 + D3D11 着色器：SVG 位移图折射、边缘三通道色散、可调模糊）；仅在 OSD 显示期间采集、不写盘；OSD 不在前台窗口内时自动回退默认玻璃；不影响系统截图/录屏 |
+| `osd.win2dGlass` | 「Win2D 玻璃」实验开关（默认关闭）：在 HostBackdropBrush 上叠加 Win2D GaussianBlur（0~100% 映射为额外 1~24px 模糊）+ Saturation(1.1) 合成效果；不捕获屏幕、不受前台窗口范围限制；与 `realGlass` 互斥（同时开启时 `realGlass` 优先）；需随包携带 Win2D.uwp 原生 DLL 与 UWP CRT（约 +2.4MB 安装体积） |
 
 > **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
 

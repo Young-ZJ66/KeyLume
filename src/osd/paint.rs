@@ -4,13 +4,15 @@ use windows::core::{w, Interface, PCWSTR};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FILL_MODE_ALTERNATE, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1GradientStopCollection, ID2D1Image, ID2D1LinearGradientBrush,
-    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    ID2D1DeviceContext, ID2D1Geometry, ID2D1GradientStopCollection, ID2D1Image,
+    ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
@@ -34,6 +36,16 @@ pub struct PaintParams {
     pub key: LockKey,
     pub on: bool,
     pub lang: Lang,
+}
+
+pub const SHADOW_PAD_X_DP: f32 = 20.0;
+pub const SHADOW_PAD_TOP_DP: f32 = 10.0;
+pub const SHADOW_PAD_BOTTOM_DP: f32 = 36.0;
+
+pub fn surface_dims(scale: f32) -> (u32, u32) {
+    let w = (180.0 + 2.0 * SHADOW_PAD_X_DP) * scale;
+    let h = (140.0 + SHADOW_PAD_TOP_DP + SHADOW_PAD_BOTTOM_DP) * scale;
+    (w.round().max(1.0) as u32, h.round().max(1.0) as u32)
 }
 
 const ACCENT: (f32, f32, f32) = (
@@ -214,13 +226,13 @@ pub unsafe fn paint_surface(
     let translation = Matrix3x2::translation(offset.x as f32, offset.y as f32);
     ctx.SetTransform(&translation);
 
-    let w = 180.0 * params.scale;
-    let h = 140.0 * params.scale;
+    let s = params.scale;
+    let (win_w, win_h) = surface_dims(s);
     let full = D2D_RECT_F {
         left: 0.0,
         top: 0.0,
-        right: w,
-        bottom: h,
+        right: win_w as f32,
+        bottom: win_h as f32,
     };
     // Erase only our own atlas region (copies transparent pixels), never the
     // whole shared atlas.
@@ -228,6 +240,13 @@ pub unsafe fn paint_surface(
     ctx.FillRectangle(&full, &solid(ctx, color(0.0, 0.0, 0.0, 0.0))?);
     ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 
+    // Shadow margin: draw the card at its inset origin so the outer shadows
+    // can paint in the surrounding transparent padding.
+    let card_translation = Matrix3x2::translation(
+        offset.x as f32 + SHADOW_PAD_X_DP * s,
+        offset.y as f32 + SHADOW_PAD_TOP_DP * s,
+    );
+    ctx.SetTransform(&card_translation);
     let result = draw_card(ctx, dwrite, params);
 
     let end_result = ctx.EndDraw(None, None);
@@ -238,6 +257,43 @@ pub unsafe fn paint_surface(
     result?;
     end_result.map_err(|e| format!("EndDraw 失败: {e}"))?;
     surface_end.map_err(|e| format!("Surface EndDraw 失败: {e}"))?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_soft_shadow(
+    ctx: &ID2D1DeviceContext,
+    card_w: f32,
+    card_h: f32,
+    card_radius: f32,
+    offset_y: f32,
+    spread: f32,
+    blur: f32,
+    alpha: f32,
+) -> Result<(), String> {
+    const LAYERS: usize = 18;
+    let layer_alpha = 1.0 - (1.0 - alpha).powf(1.0 / LAYERS as f32);
+    let sw = (card_w + 2.0 * spread).max(1.0);
+    let sh = (card_h + 2.0 * spread).max(1.0);
+    let sr = (card_radius + spread).max(0.0);
+    let base_left = (card_w - sw) / 2.0;
+    let base_top = (card_h - sh) / 2.0 + offset_y;
+    let brush = solid(ctx, color(0.0, 0.0, 0.0, layer_alpha))?;
+    for k in 0..LAYERS {
+        let t = (k as f32 + 0.5) / LAYERS as f32;
+        let e = blur * (1.0 - t).powf(1.35);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: base_left - e,
+                top: base_top - e,
+                right: base_left + sw + e,
+                bottom: base_top + sh + e,
+            },
+            radiusX: sr + e,
+            radiusY: sr + e,
+        };
+        ctx.FillRoundedRectangle(&rr, &brush);
+    }
     Ok(())
 }
 
@@ -265,10 +321,57 @@ unsafe fn draw_card(
         radiusY: (radius - 0.5).max(0.0),
     };
 
-    // Liquid glass surface derived from the React demo's CSS:
+    // Outer box-shadows painted only outside the rounded card silhouette.
+    {
+        let pad_x = SHADOW_PAD_X_DP * s;
+        let pad_top = SHADOW_PAD_TOP_DP * s;
+        let pad_bottom = SHADOW_PAD_BOTTOM_DP * s;
+        let window_rect = D2D_RECT_F {
+            left: -pad_x,
+            top: -pad_top,
+            right: w + pad_x,
+            bottom: h + pad_bottom,
+        };
+        let factory = ctx
+            .GetFactory()
+            .map_err(|e| format!("获取 D2D 工厂失败: {e}"))?;
+        let win_geom = factory
+            .CreateRectangleGeometry(&window_rect)
+            .map_err(|e| format!("创建窗口几何失败: {e}"))?;
+        let card_geom = factory
+            .CreateRoundedRectangleGeometry(&card)
+            .map_err(|e| format!("创建卡片几何失败: {e}"))?;
+        let win_geom: ID2D1Geometry = win_geom.cast().map_err(|e| e.to_string())?;
+        let card_geom: ID2D1Geometry = card_geom.cast().map_err(|e| e.to_string())?;
+        let group: ID2D1Geometry = factory
+            .CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(win_geom), Some(card_geom)])
+            .map_err(|e| format!("创建阴影裁剪几何失败: {e}"))?
+            .cast()
+            .map_err(|e| e.to_string())?;
+        let layer = ctx
+            .CreateLayer(None)
+            .map_err(|e| format!("创建阴影图层失败: {e}"))?;
+        let params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: window_rect,
+            geometricMask: ManuallyDrop::new(Some(group)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        ctx.PushLayer(&params, &layer);
+        // 0 16px 40px -12px rgba(0,0,0,0.45)
+        draw_soft_shadow(ctx, w, h, radius, 16.0 * s, -12.0 * s, 40.0 * s, 0.45)?;
+        // 0 2px 6px rgba(0,0,0,0.18)
+        draw_soft_shadow(ctx, w, h, radius, 2.0 * s, 0.0, 6.0 * s, 0.18)?;
+        ctx.PopLayer();
+    }
+
+    // Liquid glass surface derived from the Tailwind demo's CSS:
     // background rgba(255,255,255,0.03) over the live backdrop, a crisp top
     // inner highlight, a 1px inset ring and a soft bottom inner highlight.
-    ctx.FillRoundedRectangle(&card, &solid(ctx, rgba(255, 255, 255, 0.02))?);
+    ctx.FillRoundedRectangle(&card, &solid(ctx, rgba(255, 255, 255, 0.03))?);
 
     let bottom_glow = linear_brush(
         ctx,
@@ -279,8 +382,8 @@ unsafe fn draw_card(
         Vector2 { x: 0.0, y: h },
         &[
             (0.0, rgba(255, 255, 255, 0.0)),
-            (0.55, rgba(255, 255, 255, 0.04)),
-            (1.0, rgba(255, 255, 255, 0.17)),
+            (0.55, rgba(255, 255, 255, 0.06)),
+            (1.0, rgba(255, 255, 255, 0.25)),
         ],
     )?;
     ctx.FillRoundedRectangle(&card, &bottom_glow);
@@ -293,22 +396,18 @@ unsafe fn draw_card(
         Vector2 { x: 0.0, y: 0.0 },
         Vector2 { x: 0.0, y: h },
         &[
-            (0.0, rgba(255, 255, 255, 0.63)),
-            (0.014, rgba(255, 255, 255, 0.24)),
-            (0.50, rgba(255, 255, 255, 0.20)),
-            (0.986, rgba(255, 255, 255, 0.20)),
-            (1.0, rgba(255, 255, 255, 0.26)),
+            (0.0, rgba(255, 255, 255, 0.90)),
+            (0.014, rgba(255, 255, 255, 0.34)),
+            (0.50, rgba(255, 255, 255, 0.30)),
+            (0.986, rgba(255, 255, 255, 0.28)),
+            (1.0, rgba(255, 255, 255, 0.34)),
         ],
     )?;
     ctx.DrawRoundedRectangle(&card, &rim, (1.25 * s).max(1.0), None);
 
     // Soft neutral scrim behind glyph and meta text so the sharp backdrop
     // does not hurt readability; intentionally subtle to keep the glass clear.
-    let scrim = if light {
-        rgba(255, 255, 255, 0.34)
-    } else {
-        rgba(8, 12, 18, 0.32)
-    };
+    let scrim = rgba(255, 255, 255, 0.30);
     let scrim_glyph = radial_brush(
         ctx,
         Vector2 {
@@ -376,11 +475,7 @@ unsafe fn draw_card(
             radiusX: 3.0 * s,
             radiusY: 3.0 * s,
         };
-        let c = if light {
-            rgba(12, 22, 32, 0.24)
-        } else {
-            rgba(255, 255, 255, 0.22)
-        };
+        let c = rgba(180, 190, 200, 0.55);
         ctx.FillEllipse(&dot, &solid(ctx, c)?);
     }
 

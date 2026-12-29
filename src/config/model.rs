@@ -100,6 +100,7 @@ pub struct OsdConfig {
     pub opacity: f32,
     pub blur_percent: u32,
     pub real_glass: bool,
+    pub win2d_glass: bool,
     pub theme: ThemeMode,
     /// Monitor device name such as `\\.\DISPLAY1`; empty means the primary display.
     pub monitor: String,
@@ -116,6 +117,7 @@ impl Default for OsdConfig {
             opacity: 1.0,
             blur_percent: 20,
             real_glass: false,
+            win2d_glass: false,
             theme: ThemeMode::System,
             monitor: String::new(),
             offset_bottom_dp: 72,
@@ -194,6 +196,11 @@ impl Config {
                 "osd.offsetBottomDp {} -> {}",
                 old, self.osd.offset_bottom_dp
             ));
+        }
+
+        if self.osd.real_glass && self.osd.win2d_glass {
+            self.osd.win2d_glass = false;
+            fixed.push("osd.win2dGlass false (realGlass takes priority)".to_string());
         }
 
         let canonical_lang = crate::i18n::Lang::from_code(&self.general.language).code();

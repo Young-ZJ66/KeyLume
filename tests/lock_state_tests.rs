@@ -90,6 +90,7 @@ fn config_defaults_match_spec() {
     assert_eq!(config.osd.opacity, 1.0);
     assert_eq!(config.osd.blur_percent, 20);
     assert!(!config.osd.real_glass);
+    assert!(!config.osd.win2d_glass);
     assert_eq!(config.osd.theme, ThemeMode::System);
     assert_eq!(config.osd.offset_bottom_dp, 72);
 }

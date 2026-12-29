@@ -63,7 +63,7 @@ pub enum SliderKind {
     Offset,
 }
 
-pub const TOGGLE_COUNT: usize = 5;
+pub const TOGGLE_COUNT: usize = 6;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ToggleAnim {
@@ -90,6 +90,7 @@ pub fn toggle_slot(action: Action) -> Option<usize> {
         Action::ToggleKey(LockKey::Num) => Some(2),
         Action::ToggleKey(LockKey::Scroll) => Some(3),
         Action::ToggleRealGlass => Some(4),
+        Action::ToggleWin2dGlass => Some(5),
         _ => None,
     }
 }
@@ -106,6 +107,7 @@ pub enum Action {
     Theme(ThemeMode),
     ToggleKey(LockKey),
     ToggleRealGlass,
+    ToggleWin2dGlass,
     Slider(SliderKind),
     ToggleMonitorMenu,
     SelectMonitor(usize),
@@ -157,7 +159,7 @@ pub struct ViewState<'a> {
 pub fn page_content_bottom(page: Page) -> f32 {
     match page {
         Page::General => 188.0,
-        Page::Osd => 976.0,
+        Page::Osd => 1040.0,
         Page::About => 500.0,
     }
 }
@@ -2112,11 +2114,38 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     };
 
+    // Outer box-shadows approximating the CSS reference behind the mini card.
+    {
+        let cs = card_scale;
+        let pass = |blur: f32, offset_y: f32, spread: f32, alpha: f32, layers: usize| {
+            let sw = (mw + 2.0 * spread).max(1.0);
+            let sh = (mh + 2.0 * spread).max(1.0);
+            let sr = (mr + spread).max(0.0);
+            let base_left = mx + (mw - sw) / 2.0;
+            let base_top = my + (mh - sh) / 2.0 + offset_y;
+            let layer_alpha = 1.0 - (1.0 - alpha).powf(1.0 / layers as f32);
+            for k in 0..layers {
+                let t = (k as f32 + 0.5) / layers as f32;
+                let e = blur * (1.0 - t).powf(1.35);
+                p.fill_round(
+                    base_left - e,
+                    base_top - e,
+                    sw + 2.0 * e,
+                    sh + 2.0 * e,
+                    sr + e,
+                    rgba(0, 0, 0, layer_alpha),
+                );
+            }
+        };
+        pass(40.0 * cs, 16.0 * cs, -12.0 * cs, 0.45, 16);
+        pass(6.0 * cs, 2.0 * cs, 0.0, 0.18, 10);
+    }
+
     // Card background layers.
     if mini_light {
         if let Ok(b) = unsafe {
             p.ctx
-                .CreateSolidColorBrush(&rgba(255, 255, 255, 0.02), None)
+                .CreateSolidColorBrush(&rgba(255, 255, 255, 0.03), None)
         } {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
@@ -2318,7 +2347,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     } else {
         if let Ok(b) = unsafe {
             p.ctx
-                .CreateSolidColorBrush(&rgba(255, 255, 255, 0.02), None)
+                .CreateSolidColorBrush(&rgba(255, 255, 255, 0.03), None)
         } {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
@@ -2489,8 +2518,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         my + mh,
         &[
             (0.0, rgba(255, 255, 255, 0.0)),
-            (0.55, rgba(255, 255, 255, 0.04)),
-            (1.0, rgba(255, 255, 255, 0.17)),
+            (0.55, rgba(255, 255, 255, 0.06)),
+            (1.0, rgba(255, 255, 255, 0.25)),
         ],
     ) {
         unsafe {
@@ -2503,11 +2532,11 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         mx,
         my + mh,
         &[
-            (0.0, rgba(255, 255, 255, 0.63)),
-            (0.014, rgba(255, 255, 255, 0.24)),
-            (0.50, rgba(255, 255, 255, 0.20)),
-            (0.986, rgba(255, 255, 255, 0.20)),
-            (1.0, rgba(255, 255, 255, 0.26)),
+            (0.0, rgba(255, 255, 255, 0.90)),
+            (0.014, rgba(255, 255, 255, 0.34)),
+            (0.50, rgba(255, 255, 255, 0.30)),
+            (0.986, rgba(255, 255, 255, 0.28)),
+            (1.0, rgba(255, 255, 255, 0.34)),
         ],
     ) {
         unsafe {
@@ -2539,11 +2568,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         );
         p.fill_ellipse(dot_x, dot_y, 3.0 * card_scale, 3.0 * card_scale, accent);
     } else {
-        let c = if mini_light {
-            rgba(12, 22, 32, 0.24)
-        } else {
-            rgba(255, 255, 255, 0.22)
-        };
+        let c = rgba(180, 190, 200, 0.55);
         p.fill_ellipse(dot_x, dot_y, 3.0 * card_scale, 3.0 * card_scale, c);
     }
 
@@ -3198,7 +3223,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
 
     // Card 2: appearance with embedded live preview.
     let y = 260.0;
-    let h = 516.0;
+    let h = 564.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.appearance"));
 
@@ -3291,13 +3316,57 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         Action::ToggleRealGlass,
     );
 
-    p.fill_rect(cx + 16.0, y + 286.0, cw - 32.0, 1.0, p.p.divider);
+    // Win2D glass row (experimental, no screen capture; blur + saturation).
+    let win2d_cy = y + 304.0;
+    p.row_label(cx + 16.0, win2d_cy, t(lang, "osd.win2d_glass"));
+    let w_label_w = p.text_width(t(lang, "osd.win2d_glass"), 11.5, DWRITE_FONT_WEIGHT_REGULAR);
+    let w_badge_w = (p.text_width(badge, 8.5, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 14.0).max(34.0);
+    let w_bx = cx + 16.0 + w_label_w + 8.0;
+    let w_by = win2d_cy - 8.0;
+    p.fill_round(
+        w_bx,
+        w_by,
+        w_badge_w,
+        16.0,
+        8.0,
+        scale_alpha(p.p.accent, 0.12),
+    );
+    p.stroke_round(
+        w_bx,
+        w_by,
+        w_badge_w,
+        16.0,
+        8.0,
+        scale_alpha(p.p.accent, 0.30),
+        1.0,
+    );
+    p.text(
+        badge,
+        w_bx,
+        w_by,
+        w_badge_w,
+        16.0,
+        8.3,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        p.p.accent_text,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    p.toggle(
+        cx + cw - 16.0 - 42.0,
+        win2d_cy - 12.0,
+        cfg.osd.win2d_glass,
+        Action::ToggleWin2dGlass,
+    );
+
+    p.fill_rect(cx + 16.0, y + 334.0, cw - 32.0, 1.0, p.p.divider);
 
     // Preview header.
     p.text(
         t(lang, "osd.preview"),
         cx + 16.0,
-        y + 292.0,
+        y + 340.0,
         180.0,
         24.0,
         11.5,
@@ -3310,7 +3379,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let live = "LIVE";
     let live_w = p.text_width(live, 8.2, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 18.0;
     let lx = cx + cw - 16.0 - live_w;
-    let ly = y + 296.0;
+    let ly = y + 344.0;
     p.fill_round(lx, ly, live_w, 14.0, 7.0, scale_alpha(p.p.accent, 0.14));
     p.fill_ellipse(lx + 8.0, ly + 7.0, 2.0, 2.0, p.p.accent);
     p.text(
@@ -3328,10 +3397,10 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Preview stage with colorful diagonal backdrop.
-    draw_preview_stage(p, cx + 14.0, y + 324.0, cw - 28.0, 132.0, state);
+    draw_preview_stage(p, cx + 14.0, y + 372.0, cw - 28.0, 132.0, state);
 
     // Preview keys + desktop preview button.
-    let row_y = y + 468.0;
+    let row_y = y + 516.0;
     let preview_keys = [
         (LockKey::Caps, "Caps", Action::PreviewKey(LockKey::Caps)),
         (LockKey::Num, "Num", Action::PreviewKey(LockKey::Num)),
@@ -3360,7 +3429,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Card 3: behavior.
-    let y = 792.0;
+    let y = 840.0;
     let h = 192.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.behavior"));

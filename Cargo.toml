@@ -16,6 +16,7 @@ windows = { version = "0.101", features = [
   "UI_Composition_Desktop",
   "Foundation",
   "Foundation_Numerics",
+  "Graphics_Effects",
   "Graphics_Capture",
   "Graphics_DirectX",
   "Graphics_DirectX_Direct3D11",

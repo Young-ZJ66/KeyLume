@@ -62,7 +62,9 @@ use crate::i18n::Lang;
 use crate::input::LockKey;
 use crate::osd::glass::render_backdrop;
 use crate::osd::host_glass::{create_glass_window, HostBackdrop};
-use crate::osd::paint::{paint_surface, PaintParams};
+use crate::osd::paint::{
+    paint_surface, surface_dims, PaintParams, SHADOW_PAD_TOP_DP, SHADOW_PAD_X_DP,
+};
 use crate::osd::refract::{RefractionCapture, RefractionPipeline};
 use crate::platform::{
     foreground_window, module_instance, monitor_for_selection, monitor_for_window, monitor_metrics,
@@ -447,6 +449,12 @@ impl Graphics {
                 self.refract_visual
                     .SetContent(&surface)
                     .map_err(|e| format!("设置折射内容失败: {e}"))?;
+                self.refract_visual
+                    .SetOffsetX2(SHADOW_PAD_X_DP * px_scale)
+                    .map_err(|e| format!("设置折射偏移失败: {e}"))?;
+                self.refract_visual
+                    .SetOffsetY2(SHADOW_PAD_TOP_DP * px_scale)
+                    .map_err(|e| format!("设置折射偏移失败: {e}"))?;
                 self.refract_surface = Some(surface);
                 self.refract_dims = (width, height);
             }
@@ -742,7 +750,7 @@ impl RenderThread {
         Ok(render)
     }
 
-    fn prepare_host_glass(&mut self, target: &TargetInfo, blur: u32) {
+    fn prepare_host_glass(&mut self, target: &TargetInfo, blur: u32, win2d: bool) {
         self.glass_blur = blur;
         if let Some(glass) = &mut self.host_glass {
             if let Err(e) = glass.resize(
@@ -751,6 +759,9 @@ impl RenderThread {
                 40.0 * target.px_scale,
             ) {
                 log_error(&format!("实时玻璃尺寸更新失败: {e}"));
+            }
+            if let Err(e) = glass.set_win2d(win2d, blur) {
+                log_error(&format!("Win2D 玻璃效果不可用，回退默认玻璃: {e}"));
             }
         }
     }
@@ -837,15 +848,19 @@ impl RenderThread {
     }
 
     fn show_windows(&self, target: &TargetInfo) {
+        let s = target.px_scale;
+        let pad_x = (SHADOW_PAD_X_DP * s).round() as i32;
+        let pad_top = (SHADOW_PAD_TOP_DP * s).round() as i32;
+        let (win_w, win_h) = surface_dims(s);
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
-                target.x,
-                target.y,
-                target.width,
-                target.height,
+                target.x - pad_x,
+                target.y - pad_top,
+                win_w as i32,
+                win_h as i32,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             if self.host_glass.is_some() {
@@ -892,6 +907,12 @@ impl RenderThread {
             target.px_scale,
             blur,
         )?;
+        unsafe {
+            let pad_x = SHADOW_PAD_X_DP * target.px_scale;
+            let pad_top = SHADOW_PAD_TOP_DP * target.px_scale;
+            let _ = self.graphics.backdrop_visual.SetOffsetX2(pad_x);
+            let _ = self.graphics.backdrop_visual.SetOffsetY2(pad_top);
+        }
         self.graphics
             .update_backdrop(target.width as u32, target.height as u32, &pixels)?;
         self.backdrop_rect = Some((
@@ -934,10 +955,11 @@ impl RenderThread {
         light: bool,
         lang: Lang,
     ) -> Result<(), String> {
+        let (surf_w, surf_h) = surface_dims(target.px_scale);
         let needs_rebuild = match &self.surfaces {
             Some(set) => {
-                set.width != target.width as u32
-                    || set.height != target.height as u32
+                set.width != surf_w
+                    || set.height != surf_h
                     || (set.px_scale - target.px_scale).abs() > 0.001
                     || set.light != light
                     || set.lang != lang
@@ -945,13 +967,9 @@ impl RenderThread {
             None => true,
         };
         if needs_rebuild {
-            let set = self.graphics.build_surfaces(
-                target.width as u32,
-                target.height as u32,
-                target.px_scale,
-                light,
-                lang,
-            )?;
+            let set = self
+                .graphics
+                .build_surfaces(surf_w, surf_h, target.px_scale, light, lang)?;
             self.surfaces = Some(set);
             if let Some(set) = &self.surfaces {
                 if let Some((key, on)) = self.current {
@@ -982,8 +1000,8 @@ impl RenderThread {
     fn apply_root(&mut self, alpha: f32, scale: f32, cfg_opacity: f32) {
         let opacity = (alpha * cfg_opacity).clamp(0.0, 1.0);
         let s = scale;
-        let cx = self.current_width as f32 / 2.0;
-        let cy = self.current_height as f32 / 2.0;
+        let cx = (SHADOW_PAD_X_DP + 90.0) * self.current_px_scale;
+        let cy = (SHADOW_PAD_TOP_DP + 70.0) * self.current_px_scale;
         let matrix = Matrix3x2 {
             m11: s,
             m12: 0.0,
@@ -1056,7 +1074,7 @@ impl RenderThread {
         let was_visible = self.phase != Phase::Idle;
         let blur = cfg.osd.blur_percent;
         if self.host_glass.is_some() {
-            self.prepare_host_glass(&target, blur);
+            self.prepare_host_glass(&target, blur, cfg.osd.win2d_glass && !cfg.osd.real_glass);
         } else if !was_visible || !self.backdrop_matches(&target, blur) {
             if was_visible {
                 unsafe {
@@ -1160,7 +1178,7 @@ impl RenderThread {
         }
         let blur = cfg.osd.blur_percent;
         if self.host_glass.is_some() {
-            self.prepare_host_glass(&target, blur);
+            self.prepare_host_glass(&target, blur, cfg.osd.win2d_glass && !cfg.osd.real_glass);
         } else if !self.backdrop_matches(&target, blur) {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
