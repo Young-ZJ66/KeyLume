@@ -1475,44 +1475,29 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         y += h + 4.0;
     }
 
-    // Sidebar collapse/expand control.
-    let bx = if collapsed {
-        (side - 32.0) / 2.0
-    } else {
-        side - 12.0 - 32.0
-    };
-    let by = state.view_h - 44.0;
+    // Sidebar collapse/expand control: large, bottom-centered, borderless
+    // double-chevron icon with only a subtle hover wash.
+    let bw = 48.0;
+    let bh = 40.0;
+    let bx = (side - bw) / 2.0;
+    let by = state.view_h - bh - 12.0;
     let action = Action::ToggleSidebar;
     let hovered = p.hovered(action);
-    p.fill_round(bx, by, 32.0, 28.0, 8.0, p.p.chip_bg);
-    p.stroke_round(
-        bx,
-        by,
-        32.0,
-        28.0,
-        8.0,
-        if hovered {
-            scale_alpha(p.p.accent, 0.50)
-        } else {
-            p.p.chip_border
-        },
-        1.0,
-    );
     let cc = if hovered { p.p.accent_text } else { p.p.text2 };
-    let cx = bx + 16.0;
-    let cy = by + 14.0;
-    if collapsed {
-        p.line(cx - 2.5, cy - 4.0, cx + 1.5, cy, cc, 1.4);
-        p.line(cx + 1.5, cy, cx - 2.5, cy + 4.0, cc, 1.4);
-    } else {
-        p.line(cx + 2.5, cy - 4.0, cx - 1.5, cy, cc, 1.4);
-        p.line(cx - 1.5, cy, cx + 2.5, cy + 4.0, cc, 1.4);
+    let cx = bx + bw / 2.0;
+    let cy = by + bh / 2.0;
+    let dir = if collapsed { 1.0 } else { -1.0 };
+    for ox in [-4.0f32, 3.0] {
+        let base_x = cx + ox - dir * 2.8;
+        let tip_x = cx + ox + dir * 3.4;
+        p.line(base_x, cy - 6.5, tip_x, cy, cc, 2.0);
+        p.line(tip_x, cy, base_x, cy + 6.5, cc, 2.0);
     }
     p.hotspots.push(Hotspot {
         x: bx,
         y: by,
-        w: 32.0,
-        h: 28.0,
+        w: bw,
+        h: bh,
         action,
         track: None,
     });
