@@ -1413,7 +1413,7 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     ];
     let item_x = 12.0 - 4.0 * prog;
     let item_w = 166.0 - 118.0 * prog;
-    let mut y = TITLE_H + 18.0;
+    let mut y = 52.0;
     for (page, label) in items {
         let h = 36.0;
         let active = state.page == page;
