@@ -47,12 +47,11 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, LoadCursorW, PeekMessageW, RegisterClassExW,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    HWND_TOPMOST, IDC_ARROW, MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP,
-    WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW,
+    MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_APP, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT,
+    WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MsgWaitForMultipleObjectsEx, HTTRANSPARENT, MA_NOACTIVATE, MWMO_INPUTAVAILABLE,
@@ -645,6 +644,7 @@ struct RenderThread {
     backdrop_rect: Option<(i32, i32, i32, i32, f32)>,
     backdrop_blur: u32,
     refract: Option<RefractionCapture>,
+    refract_attempt: Option<(HWND, i32, i32, i32, i32)>,
     current_target: Option<TargetInfo>,
 }
 
@@ -724,6 +724,7 @@ impl RenderThread {
             backdrop_rect: None,
             backdrop_blur: 0,
             refract: None,
+            refract_attempt: None,
             current_target: None,
         };
         // Pre-render the six lock-key states once so the first key press can
@@ -754,39 +755,21 @@ impl RenderThread {
         }
     }
 
-    fn set_capture_exclusion(&self, exclude: bool) {
-        if cfg!(debug_assertions) && std::env::var_os("KEYLUME_DEBUG_CAPTURE").is_some() {
-            return;
-        }
-        let affinity = if exclude {
-            WDA_EXCLUDEFROMCAPTURE
-        } else {
-            WDA_NONE
-        };
-        unsafe {
-            if let Err(e) = SetWindowDisplayAffinity(self.hwnd, affinity) {
-                log_error(&format!("设置 OSD 捕获排除失败: {e}"));
-            }
-            if self.host_glass.is_some() {
-                if let Err(e) = SetWindowDisplayAffinity(self.glass_hwnd, affinity) {
-                    log_error(&format!("设置玻璃窗口捕获排除失败: {e}"));
-                }
-            }
-        }
-    }
-
     fn stop_refraction(&mut self) {
-        self.set_capture_exclusion(false);
+        self.refract_attempt = None;
         if self.refract.is_some() {
             self.refract = None;
             self.graphics.disable_refraction();
         }
     }
 
-    fn ensure_refraction_capture(&mut self, target: &TargetInfo) {
+    fn ensure_refraction_capture(&mut self, target: &TargetInfo, window: HWND) {
+        if window.0.is_null() || window == self.hwnd || window == self.glass_hwnd {
+            return;
+        }
         let needs_new = match &self.refract {
             Some(cap) => !cap.matches(
-                target.monitor,
+                window,
                 target.x,
                 target.y,
                 target.width as u32,
@@ -794,25 +777,27 @@ impl RenderThread {
             ),
             None => true,
         };
-        if needs_new {
-            self.refract = None;
-            self.graphics.disable_refraction();
-            // Keep our own windows out of desktop capture so the refraction
-            // layer only ever samples what is behind the OSD.
-            self.set_capture_exclusion(true);
-            match RefractionCapture::start(
-                &self.graphics.d3d_device,
-                target.monitor,
-                target.x,
-                target.y,
-                target.width as u32,
-                target.height as u32,
-            ) {
-                Ok(cap) => self.refract = Some(cap),
-                Err(e) => {
-                    self.set_capture_exclusion(false);
-                    log_error(&format!("实时折射初始化失败，继续使用实时玻璃: {e}"));
-                }
+        if !needs_new {
+            return;
+        }
+        let key = (window, target.x, target.y, target.width, target.height);
+        if self.refract.is_none() && self.refract_attempt == Some(key) {
+            return;
+        }
+        self.refract = None;
+        self.graphics.disable_refraction();
+        self.refract_attempt = Some(key);
+        match RefractionCapture::start(
+            &self.graphics.d3d_device,
+            window,
+            target.x,
+            target.y,
+            target.width as u32,
+            target.height as u32,
+        ) {
+            Ok(cap) => self.refract = Some(cap),
+            Err(e) => {
+                log_error(&format!("实时折射初始化失败，继续使用实时玻璃: {e}"));
             }
         }
     }
@@ -839,7 +824,6 @@ impl RenderThread {
                         log_error(&format!("实时折射绘制失败，回退实时玻璃: {e}"));
                         self.refract = None;
                         self.graphics.disable_refraction();
-                        self.set_capture_exclusion(false);
                     }
                 }
             }
@@ -848,7 +832,6 @@ impl RenderThread {
                 log_error(&format!("实时折射帧获取失败，回退实时玻璃: {e}"));
                 self.refract = None;
                 self.graphics.disable_refraction();
-                self.set_capture_exclusion(false);
             }
         }
     }
@@ -1086,7 +1069,12 @@ impl RenderThread {
         }
         self.current_target = Some(target);
         if cfg.osd.real_glass {
-            self.ensure_refraction_capture(&target);
+            let capture_window = if foreground.0.is_null() {
+                foreground_window()
+            } else {
+                foreground
+            };
+            self.ensure_refraction_capture(&target, capture_window);
             self.poll_refraction(&target, blur);
         } else {
             self.stop_refraction();
@@ -1183,7 +1171,12 @@ impl RenderThread {
         }
         self.current_target = Some(target);
         if cfg.osd.real_glass {
-            self.ensure_refraction_capture(&target);
+            let capture_window = if self.last_foreground.0.is_null() {
+                foreground_window()
+            } else {
+                self.last_foreground
+            };
+            self.ensure_refraction_capture(&target, capture_window);
             self.poll_refraction(&target, blur);
         } else {
             self.stop_refraction();
@@ -1198,9 +1191,21 @@ impl RenderThread {
             self.disarm_timer();
             return;
         }
-        if self.refract.is_some() {
+        if self.refract.is_some() || self.refract_attempt.is_some() {
             if let Some(target) = self.current_target {
-                self.poll_refraction(&target, self.glass_blur);
+                let fg = foreground_window();
+                if !fg.0.is_null() && fg != self.hwnd && fg != self.glass_hwnd {
+                    let changed = match &self.refract {
+                        Some(cap) => cap.window() != fg,
+                        None => self.refract_attempt.map(|a| a.0) != Some(fg),
+                    };
+                    if changed {
+                        self.ensure_refraction_capture(&target, fg);
+                    }
+                }
+                if self.refract.is_some() {
+                    self.poll_refraction(&target, self.glass_blur);
+                }
             }
         }
         const FADE_IN_MS: f32 = 120.0;

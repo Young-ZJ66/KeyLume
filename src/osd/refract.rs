@@ -1,12 +1,19 @@
-//! Live refraction layer (route A): DXGI Desktop Duplication feeds a D3D11
-//! pixel shader that bends the real desktop behind the OSD like a lens.
+//! Live refraction layer (route A): Windows Graphics Capture of the
+//! foreground window feeds a D3D11 pixel shader that bends the real content
+//! behind the OSD like a lens. Capturing the window (not the monitor) keeps
+//! the OSD itself visible in screenshots/recordings and out of the sample.
 
 use std::ffi::{c_void, CString};
 use std::mem::size_of;
 use std::time::Instant;
 
-use windows::core::{Interface, PCSTR};
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::core::{factory, Interface, PCSTR};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::{
     D3DCompile, D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3,
 };
@@ -21,14 +28,14 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::DirectComposition::IDCompositionSurface;
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_SAMPLE_DESC,
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::System::WinRT::Direct3D11::{
+    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
-use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST,
-    DXGI_ERROR_WAIT_TIMEOUT,
-};
-use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow};
 
 const VS_HLSL: &str = r#"
 struct VSOut {
@@ -150,93 +157,125 @@ struct ShaderParams {
     ca_px: f32,
 }
 
-/// One live Desktop Duplication session bound to the OSD monitor.
+/// One live Windows Graphics Capture session bound to the foreground window
+/// behind the OSD.
 pub struct RefractionCapture {
-    duplication: IDXGIOutputDuplication,
-    monitor: HMONITOR,
+    window: HWND,
+    _item: GraphicsCaptureItem,
+    frame_pool: Direct3D11CaptureFramePool,
+    _session: GraphicsCaptureSession,
     target_x: i32,
     target_y: i32,
     width: u32,
     height: u32,
     rel_x: i32,
     rel_y: i32,
+    win_w: u32,
+    win_h: u32,
     frame_tex: Option<ID3D11Texture2D>,
     frame_srv: Option<ID3D11ShaderResourceView>,
     frame_time: Option<Instant>,
 }
 
+fn visible_window_rect(hwnd: HWND) -> RECT {
+    let mut rect = RECT::default();
+    unsafe {
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut RECT as *mut c_void,
+            size_of::<RECT>() as u32,
+        );
+        if hr.is_err() || rect.right <= rect.left || rect.bottom <= rect.top {
+            let _ = GetWindowRect(hwnd, &mut rect);
+        }
+    }
+    rect
+}
+
 impl RefractionCapture {
     pub fn start(
         device: &ID3D11Device,
-        monitor: HMONITOR,
+        window: HWND,
         target_x: i32,
         target_y: i32,
         width: u32,
         height: u32,
     ) -> Result<Self, String> {
+        if window.0.is_null() || unsafe { !IsWindow(Some(window)).as_bool() } {
+            return Err("前台窗口无效".to_string());
+        }
+        let rect = visible_window_rect(window);
+        let win_w = (rect.right - rect.left).max(1) as u32;
+        let win_h = (rect.bottom - rect.top).max(1) as u32;
+        let rel_x = target_x - rect.left;
+        let rel_y = target_y - rect.top;
+        if rel_x < 0
+            || rel_y < 0
+            || rel_x + width as i32 > win_w as i32
+            || rel_y + height as i32 > win_h as i32
+        {
+            return Err("OSD 区域不在前台窗口内".to_string());
+        }
         unsafe {
+            let interop: IGraphicsCaptureItemInterop =
+                factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+                    .map_err(|e| format!("获取 WGC 工厂失败: {e}"))?;
+            let item: GraphicsCaptureItem = interop
+                .CreateForWindow(window)
+                .map_err(|e| format!("创建窗口捕获项失败: {e}"))?;
+            let size = item
+                .Size()
+                .map_err(|e| format!("读取窗口捕获尺寸失败: {e}"))?;
             let dxgi_device: IDXGIDevice = device
                 .cast()
                 .map_err(|e| format!("获取 IDXGIDevice 失败: {e}"))?;
-            let adapter = dxgi_device
-                .GetAdapter()
-                .map_err(|e| format!("获取 DXGI Adapter 失败: {e}"))?;
-            let mut index = 0u32;
-            loop {
-                let output = match adapter.EnumOutputs(index) {
-                    Ok(o) => o,
-                    Err(_) => return Err("未找到 OSD 所在显示器输出".to_string()),
-                };
-                index += 1;
-                let desc = output
-                    .GetDesc()
-                    .map_err(|e| format!("读取显示器输出信息失败: {e}"))?;
-                if desc.Monitor != monitor {
-                    continue;
-                }
-                if !desc.AttachedToDesktop.as_bool() {
-                    return Err("显示器未连接到桌面".to_string());
-                }
-                if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY {
-                    return Err("暂不支持旋转显示器上的实时折射".to_string());
-                }
-                let desktop: RECT = desc.DesktopCoordinates;
-                let rel_x = target_x - desktop.left;
-                let rel_y = target_y - desktop.top;
-                let desktop_w = desktop.right - desktop.left;
-                let desktop_h = desktop.bottom - desktop.top;
-                if rel_x < 0
-                    || rel_y < 0
-                    || rel_x + width as i32 > desktop_w
-                    || rel_y + height as i32 > desktop_h
-                {
-                    return Err("OSD 区域超出显示器范围".to_string());
-                }
-                let output1: IDXGIOutput1 = output
-                    .cast()
-                    .map_err(|e| format!("获取 IDXGIOutput1 失败: {e}"))?;
-                let duplication = output1
-                    .DuplicateOutput(device)
-                    .map_err(|e| format!("Desktop Duplication 初始化失败: {e}"))?;
-                return Ok(Self {
-                    duplication,
-                    monitor,
-                    target_x,
-                    target_y,
-                    width,
-                    height,
-                    rel_x,
-                    rel_y,
-                    frame_tex: None,
-                    frame_srv: None,
-                    frame_time: None,
-                });
-            }
+            let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)
+                .map_err(|e| format!("创建 WinRT D3D11 设备失败: {e}"))?;
+            let winrt_device: IDirect3DDevice = inspectable
+                .cast()
+                .map_err(|e| format!("转换 WinRT D3D11 设备失败: {e}"))?;
+            let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &winrt_device,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                size,
+            )
+            .map_err(|e| format!("创建捕获帧池失败: {e}"))?;
+            let session = frame_pool
+                .CreateCaptureSession(&item)
+                .map_err(|e| format!("创建捕获会话失败: {e}"))?;
+            let _ = session.SetIsCursorCaptureEnabled(false);
+            let _ = session.SetIsBorderRequired(false);
+            session
+                .StartCapture()
+                .map_err(|e| format!("启动窗口捕获失败: {e}"))?;
+            Ok(Self {
+                window,
+                _item: item,
+                frame_pool,
+                _session: session,
+                target_x,
+                target_y,
+                width,
+                height,
+                rel_x,
+                rel_y,
+                win_w,
+                win_h,
+                frame_tex: None,
+                frame_srv: None,
+                frame_time: None,
+            })
         }
     }
 
-    pub fn matches(&self, monitor: HMONITOR, x: i32, y: i32, width: u32, height: u32) -> bool {
-        self.monitor == monitor
+    pub fn window(&self) -> HWND {
+        self.window
+    }
+
+    pub fn matches(&self, window: HWND, x: i32, y: i32, width: u32, height: u32) -> bool {
+        self.window == window
             && self.target_x == x
             && self.target_y == y
             && self.width == width
@@ -251,38 +290,37 @@ impl RefractionCapture {
         self.frame_time
     }
 
-    /// Polls for a new desktop frame. Returns `Ok(true)` when a fresh frame
-    /// was copied into the shader resource texture.
+    /// Polls the frame pool. Returns `Ok(true)` when a fresh frame was copied
+    /// into the shader resource texture.
     pub fn poll(
         &mut self,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
     ) -> Result<bool, String> {
         unsafe {
-            let mut info = windows::Win32::Graphics::Dxgi::DXGI_OUTDUPL_FRAME_INFO::default();
-            let mut resource: Option<IDXGIResource> = None;
-            let acquire = self
-                .duplication
-                .AcquireNextFrame(0, &mut info, &mut resource);
-            match acquire {
-                Ok(()) => {}
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
-                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
-                    return Err("DXGI_ERROR_ACCESS_LOST".to_string());
-                }
-                Err(e) => return Err(format!("AcquireNextFrame 失败: {e}")),
+            if !IsWindow(Some(self.window)).as_bool() {
+                return Err("前台窗口已关闭".to_string());
             }
-            let result = (|| -> Result<bool, String> {
-                let Some(resource) = resource else {
-                    return Ok(false);
-                };
-                let desktop_tex: ID3D11Texture2D = resource
+        }
+        let mut got_frame = false;
+        loop {
+            let frame = match self.frame_pool.TryGetNextFrame() {
+                Ok(frame) => frame,
+                Err(_) => break,
+            };
+            let result = (|| -> Result<(), String> {
+                let surface = frame
+                    .Surface()
+                    .map_err(|e| format!("获取捕获帧表面失败: {e}"))?;
+                let access: IDirect3DDxgiInterfaceAccess = surface
                     .cast()
-                    .map_err(|e| format!("桌面帧转换为纹理失败: {e}"))?;
+                    .map_err(|e| format!("转换捕获帧接口失败: {e}"))?;
+                let desktop_tex: ID3D11Texture2D = unsafe { access.GetInterface() }
+                    .map_err(|e| format!("获取捕获帧纹理失败: {e}"))?;
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
-                desktop_tex.GetDesc(&mut desc);
+                unsafe { desktop_tex.GetDesc(&mut desc) };
                 if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-                    return Err(format!("不支持的桌面帧格式: {:?}", desc.Format));
+                    return Err(format!("不支持的捕获帧格式: {:?}", desc.Format));
                 }
                 if self.frame_tex.is_none() {
                     let tex_desc = D3D11_TEXTURE2D_DESC {
@@ -301,44 +339,67 @@ impl RefractionCapture {
                         MiscFlags: 0,
                     };
                     let mut tex: Option<ID3D11Texture2D> = None;
-                    device
-                        .CreateTexture2D(&tex_desc, None, Some(&mut tex))
-                        .map_err(|e| format!("创建折射源纹理失败: {e}"))?;
+                    unsafe {
+                        device
+                            .CreateTexture2D(&tex_desc, None, Some(&mut tex))
+                            .map_err(|e| format!("创建折射源纹理失败: {e}"))?;
+                    }
                     let tex = tex.ok_or_else(|| "创建折射源纹理失败: 空结果".to_string())?;
                     let mut srv: Option<ID3D11ShaderResourceView> = None;
-                    device
-                        .CreateShaderResourceView(&tex, None, Some(&mut srv))
-                        .map_err(|e| format!("创建折射源视图失败: {e}"))?;
+                    unsafe {
+                        device
+                            .CreateShaderResourceView(&tex, None, Some(&mut srv))
+                            .map_err(|e| format!("创建折射源视图失败: {e}"))?;
+                    }
                     self.frame_tex = Some(tex);
                     self.frame_srv = srv;
                 }
                 let Some(frame_tex) = &self.frame_tex else {
-                    return Ok(false);
+                    return Ok(());
                 };
+                // The captured texture may differ from the visible window
+                // bounds by a couple of DPI/border pixels; map proportionally.
+                let sx = desc.Width as f32 / self.win_w as f32;
+                let sy = desc.Height as f32 / self.win_h as f32;
+                let left = ((self.rel_x as f32) * sx).round().max(0.0) as u32;
+                let top = ((self.rel_y as f32) * sy).round().max(0.0) as u32;
+                let right = (((self.rel_x + self.width as i32) as f32) * sx)
+                    .round()
+                    .min(desc.Width as f32) as u32;
+                let bottom = (((self.rel_y + self.height as i32) as f32) * sy)
+                    .round()
+                    .min(desc.Height as f32) as u32;
+                if right <= left || bottom <= top {
+                    return Err("捕获区域映射无效".to_string());
+                }
                 let src_box = windows::Win32::Graphics::Direct3D11::D3D11_BOX {
-                    left: self.rel_x as u32,
-                    top: self.rel_y as u32,
-                    right: self.rel_x as u32 + self.width,
-                    bottom: self.rel_y as u32 + self.height,
+                    left,
+                    top,
+                    right,
+                    bottom,
                     front: 0,
                     back: 1,
                 };
-                context.CopySubresourceRegion(
-                    frame_tex,
-                    0,
-                    0,
-                    0,
-                    0,
-                    &desktop_tex,
-                    0,
-                    Some(&src_box),
-                );
+                unsafe {
+                    context.CopySubresourceRegion(
+                        frame_tex,
+                        0,
+                        0,
+                        0,
+                        0,
+                        &desktop_tex,
+                        0,
+                        Some(&src_box),
+                    );
+                }
                 self.frame_time = Some(Instant::now());
-                Ok(true)
+                Ok(())
             })();
-            let _ = self.duplication.ReleaseFrame();
-            result
+            let _ = frame.Close();
+            result?;
+            got_frame = true;
         }
+        Ok(got_frame)
     }
 }
 
@@ -437,7 +498,8 @@ impl RefractionPipeline {
             device
                 .CreateBuffer(&buffer_desc, None, Some(&mut cbuffer))
                 .map_err(|e| format!("创建折射常量缓冲失败: {e}"))?;
-            let blend_desc = D3D11_BLEND_DESC::default();
+            let mut blend_desc = D3D11_BLEND_DESC::default();
+            blend_desc.RenderTarget[0].RenderTargetWriteMask = 0x0f;
             let mut blend: Option<ID3D11BlendState> = None;
             device
                 .CreateBlendState(&blend_desc, Some(&mut blend))
@@ -501,10 +563,10 @@ impl RefractionPipeline {
                 size: [width as f32, height as f32],
                 radius: 24.0 * px_scale,
                 px_scale,
-                blur_px: (blur_percent.min(100) as f32 / 100.0) * 18.0 * px_scale,
+                blur_px: (blur_percent.min(100) as f32 / 100.0) * 14.0 * px_scale,
                 edge_px: 24.0 * px_scale,
-                refract_px: 10.0 * px_scale,
-                ca_px: 2.2 * px_scale,
+                refract_px: 7.0 * px_scale,
+                ca_px: 1.5 * px_scale,
             };
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             context
