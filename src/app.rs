@@ -27,7 +27,6 @@ use crate::settings::SettingsWindow;
 use crate::tray::{menu_label, TrayIcon};
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
-pub const WM_APP_RECHECK: u32 = WM_APP + 2;
 pub const WM_APP_TRAY_RESTORE: u32 = WM_APP + 3;
 pub const WM_APP_QUIT: u32 = WM_APP + 4;
 
@@ -338,17 +337,6 @@ impl App {
         match msg {
             WM_INPUT => {
                 if let Some(event) = self.input.handle_raw_input(lparam) {
-                    self.on_lock_event(event);
-                }
-                unsafe {
-                    let _ = PostMessageW(Some(hwnd), WM_APP_RECHECK, WPARAM(0), LPARAM(0));
-                }
-                LRESULT(0)
-            }
-            WM_APP_RECHECK => {
-                let system = system_lock_states();
-                let events = self.input.sync_from_system(system);
-                for event in events {
                     self.on_lock_event(event);
                 }
                 LRESULT(0)
