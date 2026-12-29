@@ -1475,8 +1475,8 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         y += h + 4.0;
     }
 
-    // Sidebar collapse/expand control: compact borderless Fluent chevron
-    // centered at the bottom of the sidebar.
+    // Sidebar collapse/expand control: compact borderless panel icon
+    // (rounded panel outline, vertical divider and a chevron in the content area).
     let bw = 32.0;
     let bh = 28.0;
     let bx = (side - bw) / 2.0;
@@ -1484,21 +1484,21 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let action = Action::ToggleSidebar;
     let hovered = p.hovered(action);
     let cc = if hovered { p.p.accent_text } else { p.p.text2 };
-    let glyph = if collapsed { "\u{E76C}" } else { "\u{E76B}" };
-    p.text_font(
-        glyph,
-        bx,
-        by,
-        bw,
-        bh,
-        13.0,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        cc,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-        w!("Segoe Fluent Icons"),
-    );
+    let cx = bx + bw / 2.0;
+    let cy = by + bh / 2.0;
+    let iw = 19.0;
+    let ih = 17.0;
+    let ix = cx - iw / 2.0;
+    let iy = cy - ih / 2.0;
+    p.stroke_round(ix, iy, iw, ih, 2.4, cc, 1.3);
+    let divider_x = ix + 6.4;
+    p.line(divider_x, iy + 1.0, divider_x, iy + ih - 1.0, cc, 1.2);
+    let dir = if collapsed { 1.0 } else { -1.0 };
+    let chx = ix + 13.0;
+    let chw = 2.0;
+    let chh = 3.3;
+    p.line(chx - dir * chw, cy - chh, chx + dir * chw, cy, cc, 1.45);
+    p.line(chx + dir * chw, cy, chx - dir * chw, cy + chh, cc, 1.45);
     p.hotspots.push(Hotspot {
         x: bx,
         y: by,
