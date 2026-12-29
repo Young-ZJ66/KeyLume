@@ -28,9 +28,21 @@ pub const WINDOW_W: f32 = 760.0;
 pub const WINDOW_H: f32 = 720.0;
 pub const TITLE_H: f32 = 44.0;
 pub const SIDEBAR_W: f32 = 190.0;
+pub const BTN_W: f32 = 36.0;
+pub const BTN_H: f32 = 28.0;
 
-pub const CLOSE_BTN: (f32, f32, f32, f32) = (714.0, 8.0, 36.0, 28.0);
-pub const MIN_BTN: (f32, f32, f32, f32) = (674.0, 8.0, 36.0, 28.0);
+pub type ButtonRect = (f32, f32, f32, f32);
+
+pub fn title_buttons(view_w: f32) -> (ButtonRect, ButtonRect, ButtonRect) {
+    let close_x = view_w - 10.0 - BTN_W;
+    let max_x = close_x - BTN_W - 4.0;
+    let min_x = max_x - BTN_W - 4.0;
+    (
+        (min_x, 8.0, BTN_W, BTN_H),
+        (max_x, 8.0, BTN_W, BTN_H),
+        (close_x, 8.0, BTN_W, BTN_H),
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -48,7 +60,7 @@ pub enum SliderKind {
     Offset,
 }
 
-pub const TOGGLE_COUNT: usize = 6;
+pub const TOGGLE_COUNT: usize = 5;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ToggleAnim {
@@ -71,11 +83,10 @@ impl ToggleAnim {
 pub fn toggle_slot(action: Action) -> Option<usize> {
     match action {
         Action::ToggleAutoStart => Some(0),
-        Action::ToggleReducedMotion => Some(1),
-        Action::ToggleKey(LockKey::Caps) => Some(2),
-        Action::ToggleKey(LockKey::Num) => Some(3),
-        Action::ToggleKey(LockKey::Scroll) => Some(4),
-        Action::ToggleRealGlass => Some(5),
+        Action::ToggleKey(LockKey::Caps) => Some(1),
+        Action::ToggleKey(LockKey::Num) => Some(2),
+        Action::ToggleKey(LockKey::Scroll) => Some(3),
+        Action::ToggleRealGlass => Some(4),
         _ => None,
     }
 }
@@ -84,9 +95,9 @@ pub fn toggle_slot(action: Action) -> Option<usize> {
 pub enum Action {
     Nav(Page),
     Minimize,
+    Maximize,
     Close,
     ToggleAutoStart,
-    ToggleReducedMotion,
     ToggleLanguageMenu,
     SelectLanguage(usize),
     Theme(ThemeMode),
@@ -97,7 +108,8 @@ pub enum Action {
     SelectMonitor(usize),
     PreviewKey(LockKey),
     DesktopPreview,
-    ResetDefaults,
+    OpenGithub,
+    OpenFeedback,
     CheckUpdates,
 }
 
@@ -131,6 +143,25 @@ pub struct ViewState<'a> {
     pub language_open: bool,
     pub monitor_open: bool,
     pub toggles: [ToggleAnim; TOGGLE_COUNT],
+    pub view_w: f32,
+    pub view_h: f32,
+    pub maximized: bool,
+    pub scroll_y: f32,
+}
+
+pub fn page_content_bottom(page: Page) -> f32 {
+    match page {
+        Page::General => 194.0,
+        Page::Osd => 700.0,
+        Page::About => 304.0,
+    }
+}
+
+fn content_rect(state: &ViewState<'_>) -> (f32, f32) {
+    let avail = (state.view_w - SIDEBAR_W - 32.0).max(526.0);
+    let cw = avail.min(720.0);
+    let cx = SIDEBAR_W + (state.view_w - SIDEBAR_W - cw) / 2.0;
+    (cx, cw)
 }
 
 fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -1054,7 +1085,7 @@ fn draw_app_mark(p: &Painter<'_>, x: f32, y: f32, size: f32, _radius: f32) {
     );
 }
 
-fn draw_titlebar(p: &mut Painter<'_>) {
+fn draw_titlebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     draw_app_mark(p, 18.0, 10.0, 24.0, 7.0);
     p.text(
         "SmartKey",
@@ -1086,8 +1117,9 @@ fn draw_titlebar(p: &mut Painter<'_>) {
         false,
     );
 
-    let (mx, my, mw, mh) = MIN_BTN;
-    let (cx, cy, cw, ch) = CLOSE_BTN;
+    let (min_b, max_b, close_b) = title_buttons(state.view_w);
+
+    let (mx, my, mw, mh) = min_b;
     if p.hovered(Action::Minimize) {
         p.fill_round(mx, my, mw, mh, 8.0, p.p.hover_bg);
     }
@@ -1108,6 +1140,33 @@ fn draw_titlebar(p: &mut Painter<'_>) {
         track: None,
     });
 
+    let (xx, xy, xw, xh) = max_b;
+    if p.hovered(Action::Maximize) {
+        p.fill_round(xx, xy, xw, xh, 8.0, p.p.hover_bg);
+    }
+    let x_icon_color = if p.hovered(Action::Maximize) {
+        p.p.text
+    } else {
+        p.p.text2
+    };
+    let xcx = xx + xw / 2.0;
+    let xcy = xy + xh / 2.0;
+    if state.maximized {
+        p.stroke_round(xcx - 5.0, xcy - 3.0, 7.0, 7.0, 1.0, x_icon_color, 1.1);
+        p.stroke_round(xcx - 2.5, xcy - 5.5, 7.0, 7.0, 1.0, x_icon_color, 1.1);
+    } else {
+        p.stroke_round(xcx - 4.0, xcy - 4.0, 8.0, 8.0, 1.0, x_icon_color, 1.2);
+    }
+    p.hotspots.push(Hotspot {
+        x: xx,
+        y: xy,
+        w: xw,
+        h: xh,
+        action: Action::Maximize,
+        track: None,
+    });
+
+    let (cx, cy, cw, ch) = close_b;
     if p.hovered(Action::Close) {
         p.fill_round(cx, cy, cw, ch, 8.0, p.p.close_hover);
     }
@@ -1169,12 +1228,18 @@ fn draw_nav_icon(p: &Painter<'_>, icon: Page, x: f32, cy: f32, color: D2D1_COLOR
 }
 
 fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
-    p.fill_rect(0.0, TITLE_H, SIDEBAR_W, WINDOW_H - TITLE_H, p.p.sidebar_bg);
+    p.fill_rect(
+        0.0,
+        TITLE_H,
+        SIDEBAR_W,
+        state.view_h - TITLE_H,
+        p.p.sidebar_bg,
+    );
     p.fill_rect(
         SIDEBAR_W - 0.5,
         TITLE_H,
         1.0,
-        WINDOW_H - TITLE_H,
+        state.view_h - TITLE_H,
         p.p.divider,
     );
 
@@ -1227,7 +1292,7 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     }
 
     let sx = 12.0;
-    let sy = WINDOW_H - 52.0;
+    let sy = state.view_h - 52.0;
     let sw = 166.0;
     let sh = 38.0;
     p.fill_round(sx, sy, sw, sh, 12.0, p.p.card_bg);
@@ -1255,6 +1320,7 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 }
 
+#[allow(dead_code)]
 fn draw_page_header(p: &mut Painter<'_>, eyebrow: &str, title: &str, show_reset: bool) {
     let cx = 212.0;
     p.text(
@@ -1286,59 +1352,36 @@ fn draw_page_header(p: &mut Painter<'_>, eyebrow: &str, title: &str, show_reset:
     if show_reset {
         let reset = t(p.lang, "action.reset");
         let bw = p.fit_button_width(reset, 10.8, DWRITE_FONT_WEIGHT_MEDIUM, 96.0);
-        p.secondary_button(
-            cx + 526.0 - bw,
-            52.0,
-            bw,
-            28.0,
-            reset,
-            Action::ResetDefaults,
-        );
+        p.secondary_button(cx + 526.0 - bw, 52.0, bw, 28.0, reset, Action::Minimize);
     }
 }
 
 fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
-    let cx = 212.0;
-    let cw = 526.0;
+    let (cx, cw) = content_rect(state);
     let cfg = state.config;
-    draw_page_header(
-        p,
-        t(p.lang, "page.general.eyebrow"),
-        t(p.lang, "page.general.title"),
-        true,
-    );
-
-    // Card 1: startup and motion.
-    let y = 92.0;
-    let h = 118.0;
+    let lang = p.lang;
+    let y = 58.0;
+    let h = 136.0;
     p.card(cx, y, cw, h);
-    let cy1 = y + 38.0;
-    p.row_label(cx + 16.0, cy1, t(p.lang, "general.autostart"));
+    p.card_title(cx, y, t(lang, "nav.general"));
+
+    // Row 1: start with Windows.
+    let cy1 = y + 50.0;
+    p.row_label(cx + 16.0, cy1, t(lang, "general.autostart"));
     p.toggle(
         cx + cw - 16.0 - 42.0,
         cy1 - 12.0,
         cfg.general.auto_start,
         Action::ToggleAutoStart,
     );
-    p.fill_rect(cx + 16.0, y + 60.0, cw - 32.0, 1.0, p.p.divider);
-    let cy2 = y + 82.0;
-    p.row_label(cx + 16.0, cy2, t(p.lang, "general.reduced_motion"));
-    p.toggle(
-        cx + cw - 16.0 - 42.0,
-        cy2 - 12.0,
-        cfg.general.reduced_motion,
-        Action::ToggleReducedMotion,
-    );
+    p.fill_rect(cx + 16.0, y + 73.0, cw - 32.0, 1.0, p.p.divider);
 
-    // Card 2: language.
-    let y = 218.0;
-    let h = 76.0;
-    p.card(cx, y, cw, h);
-    let cy = y + 38.0;
-    p.row_label(cx + 16.0, cy, t(p.lang, "general.language"));
+    // Row 2: language.
+    let cy2 = y + 98.0;
+    p.row_label(cx + 16.0, cy2, t(lang, "general.language"));
     let bw = 176.0;
     let bx = cx + cw - 16.0 - bw;
-    let by = cy - 16.0;
+    let by = cy2 - 16.0;
     let open = state.language_open;
     let hovered = p.hovered(Action::ToggleLanguageMenu);
     let bg = if open || hovered {
@@ -1392,33 +1435,6 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         action: Action::ToggleLanguageMenu,
         track: None,
     });
-
-    // Card 3: version and updates.
-    let y = 302.0;
-    let h = 76.0;
-    p.card(cx, y, cw, h);
-    let cy = y + 38.0;
-    let version_label = t(p.lang, "general.version");
-    p.row_label(cx + 16.0, cy, version_label);
-    let label_w = p.text_width(version_label, 11.5, DWRITE_FONT_WEIGHT_REGULAR);
-    let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
-    p.text(
-        &ver,
-        cx + 16.0 + label_w + 10.0,
-        cy - 11.0,
-        120.0,
-        22.0,
-        10.8,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        p.p.text2,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    let check = t(p.lang, "action.check_updates");
-    let btn_w = p.fit_button_width(check, 10.8, DWRITE_FONT_WEIGHT_MEDIUM, 96.0);
-    let btn_x = cx + cw - 16.0 - btn_w;
-    p.secondary_button(btn_x, cy - 15.0, btn_w, 30.0, check, Action::CheckUpdates);
 }
 
 fn key_glyph(key: LockKey, on: bool) -> &'static str {
@@ -2913,15 +2929,13 @@ fn selected_monitor_index(cfg: &Config, monitors: &[MonitorDescriptor]) -> Optio
 }
 
 fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
-    let cx = 212.0;
-    let cw = 526.0;
+    let (cx, cw) = content_rect(state);
     let cfg = state.config;
     let lang = p.lang;
     let view = OsdView::from(cfg);
-    draw_page_header(p, "SmartKey", t(lang, "nav.osd"), true);
 
     // Card 1: keys to watch.
-    let y = 92.0;
+    let y = 58.0;
     let h = 154.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.keys"));
@@ -3027,7 +3041,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     }
 
     // Card 2: appearance with embedded live preview.
-    let y = 254.0;
+    let y = 228.0;
     let h = 338.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.appearance"));
@@ -3190,7 +3204,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Card 3: behavior.
-    let y = 598.0;
+    let y = 582.0;
     let h = 118.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.behavior"));
@@ -3279,8 +3293,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
 }
 
 fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
-    let cx = 212.0;
-    let cw = 526.0;
+    let (cx, cw) = content_rect(state);
     let lang = p.lang;
     let monitors = state.monitors;
     let item_h = 34.0;
@@ -3289,8 +3302,8 @@ fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let panel_w = 300.0;
     let panel_x = cx + cw - 14.0 - panel_w;
     let panel_h = pad * 2.0 + count as f32 * item_h;
-    // Open upward above the display selector (behavior card).
-    let panel_y = (598.0 + 70.0 - 14.0 - 8.0 - panel_h).max(50.0);
+    // Open upward above the display selector (behavior card at y=582).
+    let panel_y = (582.0 + 70.0 - 14.0 - 8.0 - panel_h).max(50.0);
 
     p.fill_round(
         panel_x,
@@ -3426,103 +3439,105 @@ fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     }
 }
 
-fn draw_about_page(p: &mut Painter<'_>, _state: &ViewState<'_>) {
-    let cx = 212.0;
-    let cw = 526.0;
+fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
+    let (cx, cw) = content_rect(state);
     let lang = p.lang;
-    draw_page_header(p, "SmartKey", t(lang, "nav.about"), false);
-    let y = 92.0;
-    let h = 268.0;
+    let y = 58.0;
+    let row_h = 46.0;
+    let h = row_h * 5.0 + 16.0;
     p.card(cx, y, cw, h);
-    draw_app_mark(p, cx + 18.0, y + 18.0, 44.0, 12.0);
-    p.text(
-        "SmartKey",
-        cx + 76.0,
-        y + 18.0,
-        240.0,
-        24.0,
-        17.0,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        p.p.text,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    p.text(
-        t(lang, "about.desc"),
-        cx + 76.0,
-        y + 43.0,
-        cw - 96.0,
-        20.0,
-        10.5,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        p.p.text2,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    p.fill_rect(cx + 18.0, y + 82.0, cw - 36.0, 1.0, p.p.divider);
 
-    let rows = [
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let rows: [(String, String, Option<Action>); 5] = [
         (
-            t(lang, "about.version"),
-            format!("v{}", env!("CARGO_PKG_VERSION")),
+            t(lang, "about.os").to_string(),
+            windows_version_string(),
+            None,
         ),
-        (t(lang, "about.os"), windows_version_string()),
+        (t(lang, "about.version").to_string(), version, None),
         (
-            t(lang, "about.render"),
-            "Rust · Win32 · Direct2D".to_string(),
+            t(lang, "action.check_updates").to_string(),
+            "›".to_string(),
+            Some(Action::CheckUpdates),
         ),
         (
-            t(lang, "about.resident"),
-            t(lang, "about.resident_value").to_string(),
+            "GitHub".to_string(),
+            "Young-ZJ66/SmartKey  ↗".to_string(),
+            Some(Action::OpenGithub),
         ),
         (
-            t(lang, "about.privacy"),
-            t(lang, "about.privacy_value").to_string(),
+            t(lang, "about.feedback").to_string(),
+            "GitHub Issues  ↗".to_string(),
+            Some(Action::OpenFeedback),
         ),
     ];
-    let mut ry = y + 92.0;
-    for (i, (label, value)) in rows.iter().enumerate() {
+    let mut ry = y + 8.0;
+    for (i, (label, value, action)) in rows.iter().enumerate() {
         if i > 0 {
-            p.fill_rect(cx + 18.0, ry, cw - 36.0, 1.0, p.p.divider);
+            p.fill_rect(cx + 16.0, ry, cw - 32.0, 1.0, p.p.divider);
+        }
+        let hovered = action.is_some_and(|a| p.hovered(a));
+        if hovered {
+            p.fill_round(
+                cx + 8.0,
+                ry + 2.0,
+                cw - 16.0,
+                row_h - 4.0,
+                8.0,
+                p.p.hover_bg,
+            );
         }
         p.text(
             label,
             cx + 18.0,
             ry,
-            120.0,
-            34.0,
-            10.8,
+            170.0,
+            row_h,
+            11.0,
             DWRITE_FONT_WEIGHT_REGULAR,
-            p.p.text2,
+            if hovered { p.p.accent_text } else { p.p.text2 },
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
         );
+        let value_color = if action.is_some() {
+            p.p.accent_text
+        } else {
+            p.p.text
+        };
+        let value_size = if value == "›" { 14.0 } else { 10.8 };
         p.text(
             value,
-            cx + 140.0,
+            cx + 170.0,
             ry,
-            cw - 158.0,
-            34.0,
-            10.8,
+            cw - 188.0,
+            row_h,
+            value_size,
             DWRITE_FONT_WEIGHT_MEDIUM,
-            p.p.text,
+            value_color,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
         );
-        ry += 34.0;
+        if let Some(action) = action {
+            p.hotspots.push(Hotspot {
+                x: cx + 8.0,
+                y: ry,
+                w: cw - 16.0,
+                h: row_h,
+                action: *action,
+                track: None,
+            });
+        }
+        ry += row_h;
     }
 }
 
 fn draw_language_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
-    let cx = 212.0;
-    let cw = 526.0;
+    let (cx, cw) = content_rect(state);
     let panel_w = 252.0;
     let panel_x = cx + cw - 14.0 - panel_w;
-    let panel_y = 280.0;
+    let panel_y = 176.0;
     let cols = 2usize;
     let rows = Lang::ALL.len().div_ceil(cols);
     let item_h = 32.0;
@@ -3613,8 +3628,9 @@ fn draw_toast(p: &Painter<'_>, state: &ViewState<'_>) {
     }
     let w = p.text_width(toast, 10.5, DWRITE_FONT_WEIGHT_MEDIUM) + 34.0;
     let h = 34.0;
-    let x = 212.0 + (526.0 - w) / 2.0;
-    let y = WINDOW_H - 54.0;
+    let (cx, cw) = content_rect(state);
+    let x = cx + (cw - w) / 2.0;
+    let y = state.view_h - 54.0;
     let (bg, fg) = if state.system_light {
         (rgba(18, 26, 36, 0.90), rgba(255, 255, 255, 1.0))
     } else {
@@ -3651,8 +3667,27 @@ pub fn paint_settings(
         lang: state.lang,
         toggles: state.toggles,
     };
-    draw_titlebar(&mut p);
+    draw_titlebar(&mut p, state);
     draw_sidebar(&mut p, state);
+    let page_start = p.hotspots.len();
+    let scroll = state.scroll_y.max(0.0);
+    let mut base = Matrix3x2::identity();
+    unsafe {
+        p.ctx.GetTransform(&mut base);
+        let scrolled = Matrix3x2 {
+            m32: base.m32 - scroll * base.m22,
+            ..base
+        };
+        p.ctx.SetTransform(&scrolled);
+        let clip = D2D_RECT_F {
+            left: SIDEBAR_W,
+            top: TITLE_H + scroll,
+            right: state.view_w,
+            bottom: state.view_h + scroll,
+        };
+        p.ctx
+            .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
     match state.page {
         Page::General => draw_general_page(&mut p, state),
         Page::Osd => draw_osd_page(&mut p, state),
@@ -3663,6 +3698,46 @@ pub fn paint_settings(
     }
     if state.monitor_open && state.page == Page::Osd {
         draw_monitor_dropdown(&mut p, state);
+    }
+    unsafe {
+        p.ctx.PopAxisAlignedClip();
+        p.ctx.SetTransform(&base);
+    }
+    // Convert page hotspots from content coordinates to window coordinates,
+    // clipping them to the visible content viewport.
+    for h in &mut p.hotspots[page_start..] {
+        h.y -= scroll;
+    }
+    let mut i = page_start;
+    while i < p.hotspots.len() {
+        let h = &mut p.hotspots[i];
+        if h.y < TITLE_H {
+            let d = TITLE_H - h.y;
+            h.y = TITLE_H;
+            h.h -= d;
+        }
+        if h.y + h.h > state.view_h {
+            h.h = state.view_h - h.y;
+        }
+        if h.h <= 1.0 || h.w <= 1.0 {
+            p.hotspots.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    // Slim vertical scrollbar when the content exceeds the viewport.
+    let content_bottom = page_content_bottom(state.page);
+    let max_scroll = (content_bottom + 16.0 - state.view_h).max(0.0);
+    if max_scroll > 0.0 {
+        let tx = state.view_w - 9.0;
+        let ty = TITLE_H + 12.0;
+        let th = (state.view_h - TITLE_H - 24.0).max(20.0);
+        p.fill_round(tx, ty, 3.0, th, 1.5, p.p.track);
+        let visible = (state.view_h - TITLE_H).max(1.0);
+        let frac = (visible / (visible + max_scroll)).clamp(0.1, 1.0);
+        let thumb_h = (th * frac).max(24.0);
+        let thumb_y = ty + (th - thumb_h) * (scroll / max_scroll).clamp(0.0, 1.0);
+        p.fill_round(tx, thumb_y, 3.0, thumb_h, 1.5, p.p.text2);
     }
     draw_toast(&p, state);
     p.hotspots

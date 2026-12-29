@@ -40,6 +40,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGISurface};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
@@ -49,14 +52,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer,
-    LoadCursorW, LoadIconW, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, IsZoomed,
+    KillTimer, LoadCursorW, LoadIconW, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HCURSOR,
-    HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNORMAL,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, IDC_ARROW, IDC_HAND, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_MAXIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::app::App;
@@ -64,12 +69,12 @@ use crate::config::{Config, ConfigStore};
 use crate::i18n::{t, Lang};
 use crate::input::LockKey;
 use crate::platform::{
-    list_monitors, log_line, module_instance, system_theme_is_light, trim_working_set,
+    list_monitors, log_line, module_instance, open_url, system_theme_is_light, trim_working_set,
     MonitorDescriptor,
 };
 use view::{
-    Action, Hotspot, Page, SliderKind, ToggleAnim, ViewState, CLOSE_BTN, MIN_BTN, TITLE_H,
-    TOGGLE_COUNT, WINDOW_H, WINDOW_W,
+    title_buttons, Action, Hotspot, Page, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT,
+    WINDOW_H, WINDOW_W,
 };
 
 const CLASS_NAME: PCWSTR = w!("SmartKey.Settings");
@@ -252,8 +257,8 @@ impl SettingsGfx {
             let full = D2D_RECT_F {
                 left: 0.0,
                 top: 0.0,
-                right: WINDOW_W,
-                bottom: WINDOW_H,
+                right: state.view_w,
+                bottom: state.view_h,
             };
             self.d2d_context
                 .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
@@ -338,6 +343,10 @@ struct SettingsState {
     monitor_open: bool,
     toggles: [ToggleAnim; TOGGLE_COUNT],
     toggle_timer_active: bool,
+    view_w: f32,
+    view_h: f32,
+    maximized: bool,
+    scroll_y: f32,
 }
 
 impl SettingsState {
@@ -359,6 +368,9 @@ impl SettingsState {
             configure_dwm(self.hwnd, light);
             self.light = light;
         }
+        let content_bottom = view::page_content_bottom(self.page);
+        let max_scroll = (content_bottom + 16.0 - self.view_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
         let page = self.page;
         let hover = self.hover;
         let active = self.active_slider;
@@ -384,12 +396,16 @@ impl SettingsState {
             language_open,
             monitor_open,
             toggles,
+            view_w: self.view_w,
+            view_h: self.view_h,
+            maximized: self.maximized,
+            scroll_y: self.scroll_y,
         };
         let (w, h) = {
             let s = self.dpi as f32 / 96.0;
             (
-                (WINDOW_W * s).round().max(1.0) as u32,
-                (WINDOW_H * s).round().max(1.0) as u32,
+                (self.view_w * s).round().max(1.0) as u32,
+                (self.view_h * s).round().max(1.0) as u32,
             )
         };
         let scale = self.dpi as f32 / 96.0;
@@ -495,7 +511,6 @@ impl SettingsState {
         let cfg = self.store.snapshot();
         [
             cfg.general.auto_start,
-            cfg.general.reduced_motion,
             cfg.osd.keys.caps_lock,
             cfg.osd.keys.num_lock,
             cfg.osd.keys.scroll_lock,
@@ -580,6 +595,9 @@ impl SettingsState {
         }
         match action {
             Action::Nav(page) => {
+                if self.page != page {
+                    self.scroll_y = 0.0;
+                }
                 self.page = page;
                 self.hover = None;
                 self.active_slider = None;
@@ -588,15 +606,12 @@ impl SettingsState {
             Action::Minimize | Action::Close => {
                 self.hide();
             }
+            Action::Maximize => {
+                self.toggle_maximize();
+            }
             Action::ToggleAutoStart => {
                 let next = !self.store.snapshot().general.auto_start;
                 let _ = self.apply_config(|cfg| cfg.general.auto_start = next);
-                self.sync_toggle_targets();
-                self.paint();
-            }
-            Action::ToggleReducedMotion => {
-                let _ = self
-                    .apply_config(|cfg| cfg.general.reduced_motion = !cfg.general.reduced_motion);
                 self.sync_toggle_targets();
                 self.paint();
             }
@@ -668,14 +683,11 @@ impl SettingsState {
                     app.preview_osd(self.preview_key, self.preview_on);
                 }
             }
-            Action::ResetDefaults => {
-                let _ = self.apply_config(|cfg| *cfg = Config::default());
-                self.preview_key = LockKey::Caps;
-                self.preview_on = true;
-                self.sync_toggle_targets();
-                let text = t(self.current_lang(), "toast.defaults_restored").to_string();
-                self.show_toast(&text);
-                self.paint();
+            Action::OpenGithub => {
+                open_url("https://github.com/Young-ZJ66/SmartKey");
+            }
+            Action::OpenFeedback => {
+                open_url("https://github.com/Young-ZJ66/SmartKey/issues");
             }
             Action::CheckUpdates => {
                 let text = t(self.current_lang(), "toast.up_to_date").to_string();
@@ -683,6 +695,16 @@ impl SettingsState {
                 self.paint();
             }
             Action::Slider(_) => {}
+        }
+    }
+
+    fn toggle_maximize(&self) {
+        unsafe {
+            if IsZoomed(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
+            }
         }
     }
 
@@ -808,21 +830,65 @@ impl SettingsState {
                     let _ = ScreenToClient(hwnd, &mut pt);
                 }
                 let (dx, dy) = self.to_dp(pt.x, pt.y);
-                let in_min = dx >= MIN_BTN.0
-                    && dx <= MIN_BTN.0 + MIN_BTN.2
-                    && dy >= MIN_BTN.1
-                    && dy <= MIN_BTN.1 + MIN_BTN.3;
-                let in_close = dx >= CLOSE_BTN.0
-                    && dx <= CLOSE_BTN.0 + CLOSE_BTN.2
-                    && dy >= CLOSE_BTN.1
-                    && dy <= CLOSE_BTN.1 + CLOSE_BTN.3;
-                if (0.0..TITLE_H).contains(&dy) && !in_min && !in_close {
+                let (min_b, max_b, close_b) = title_buttons(self.view_w);
+                let in_rect = |r: (f32, f32, f32, f32)| {
+                    dx >= r.0 && dx <= r.0 + r.2 && dy >= r.1 && dy <= r.1 + r.3
+                };
+                if in_rect(min_b) || in_rect(max_b) || in_rect(close_b) {
+                    return LRESULT(HTCLIENT as isize);
+                }
+                if !self.maximized {
+                    let b = 6.0;
+                    let left = dx < b;
+                    let right = dx > self.view_w - b;
+                    let top = dy < b;
+                    let bottom = dy > self.view_h - b;
+                    if top || bottom || left || right {
+                        let hit = match (top, bottom, left, right) {
+                            (true, _, true, _) => HTTOPLEFT,
+                            (true, _, _, true) => HTTOPRIGHT,
+                            (_, true, true, _) => HTBOTTOMLEFT,
+                            (_, true, _, true) => HTBOTTOMRIGHT,
+                            (true, _, _, _) => HTTOP,
+                            (_, true, _, _) => HTBOTTOM,
+                            (_, _, true, _) => HTLEFT,
+                            _ => HTRIGHT,
+                        };
+                        return LRESULT(hit as isize);
+                    }
+                }
+                if (0.0..TITLE_H).contains(&dy) {
                     LRESULT(HTCAPTION as isize)
                 } else {
                     LRESULT(HTCLIENT as isize)
                 }
             }
-            WM_NCLBUTTONDBLCLK => LRESULT(0),
+            WM_GETMINMAXINFO => {
+                unsafe {
+                    let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                    let s = self.px_scale();
+                    mmi.ptMinTrackSize.x = (WINDOW_W * s).round() as i32;
+                    mmi.ptMinTrackSize.y = (420.0 * s).round() as i32;
+                    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut mi = MONITORINFO {
+                        cbSize: size_of::<MONITORINFO>() as u32,
+                        rcMonitor: Default::default(),
+                        rcWork: Default::default(),
+                        dwFlags: 0,
+                    };
+                    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                        mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                        mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                        mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                        mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_NCLBUTTONDBLCLK => {
+                self.toggle_maximize();
+                LRESULT(0)
+            }
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
                 unsafe {
@@ -831,7 +897,18 @@ impl SettingsState {
                 self.paint();
                 LRESULT(0)
             }
-            WM_SIZE => LRESULT(0),
+            WM_SIZE => {
+                let wpx = (lparam.0 & 0xFFFF) as i32;
+                let hpx = ((lparam.0 >> 16) & 0xFFFF) as i32;
+                if wpx > 0 && hpx > 0 {
+                    let s = self.px_scale();
+                    self.view_w = wpx as f32 / s;
+                    self.view_h = hpx as f32 / s;
+                    self.maximized = unsafe { IsZoomed(hwnd).as_bool() };
+                    self.paint();
+                }
+                LRESULT(0)
+            }
             WM_DPICHANGED => {
                 let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
                 if new_dpi >= 48 {
@@ -849,6 +926,9 @@ impl SettingsState {
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
+                let s = self.px_scale();
+                self.view_w = (rect.right - rect.left) as f32 / s;
+                self.view_h = (rect.bottom - rect.top) as f32 / s;
                 self.paint();
                 LRESULT(0)
             }
@@ -860,6 +940,18 @@ impl SettingsState {
                 let x = lparam.0 as i16 as i32;
                 let y = (lparam.0 >> 16) as i16 as i32;
                 self.on_mouse_move(x, y);
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let content_bottom = view::page_content_bottom(self.page);
+                let max_scroll = (content_bottom + 16.0 - self.view_h).max(0.0);
+                if max_scroll > 0.0 {
+                    self.scroll_y =
+                        (self.scroll_y - delta as f32 / 120.0 * 64.0).clamp(0.0, max_scroll);
+                    self.hover = None;
+                    self.paint();
+                }
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
@@ -956,7 +1048,7 @@ impl SettingsWindow {
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
                 CLASS_NAME,
                 w!("SmartKey 设置"),
-                WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX,
+                WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
                 x,
                 y,
                 w,
@@ -1021,13 +1113,16 @@ impl SettingsWindow {
             monitor_open: false,
             toggles: [
                 ToggleAnim::at(false),
-                ToggleAnim::at(false),
                 ToggleAnim::at(true),
                 ToggleAnim::at(true),
                 ToggleAnim::at(true),
                 ToggleAnim::at(false),
             ],
             toggle_timer_active: false,
+            view_w: WINDOW_W,
+            view_h: WINDOW_H,
+            maximized: false,
+            scroll_y: 0.0,
         });
         unsafe {
             SetWindowLongPtrW(
