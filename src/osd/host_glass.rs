@@ -163,7 +163,7 @@ impl HostBackdrop {
                 _brush: brush,
                 dims: (0.0, 0.0),
             };
-            backdrop.resize(180.0, 140.0, 24.0)?;
+            backdrop.resize(180.0, 140.0, 40.0)?;
             Ok(backdrop)
         }
     }

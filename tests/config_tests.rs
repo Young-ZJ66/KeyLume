@@ -73,7 +73,7 @@ fn missing_fields_keep_defaults_and_out_of_range_are_clamped() {
     assert!(!cfg.osd.keys.caps_lock);
     // Missing fields filled from defaults.
     assert!(cfg.osd.keys.num_lock);
-    assert_eq!(cfg.osd.blur_percent, 50);
+    assert_eq!(cfg.osd.blur_percent, 20);
     assert_eq!(cfg.osd.theme, keylume::config::ThemeMode::System);
     let _ = fs::remove_dir_all(dir);
 }

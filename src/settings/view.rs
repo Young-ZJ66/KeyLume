@@ -2077,7 +2077,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     let mh = 140.0 * card_scale;
     let mx = x + (w - mw) / 2.0;
     let my = y + (h - mh) / 2.0;
-    let mr = 24.0 * card_scale;
+    let mr = 40.0 * card_scale;
     let op = state.config.osd.opacity.clamp(0.0, 1.0);
     let blur_p = state.config.osd.blur_percent.clamp(0, 100) as f32 / 100.0;
     let mini_light = preview_light;
@@ -2116,7 +2116,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     if mini_light {
         if let Ok(b) = unsafe {
             p.ctx
-                .CreateSolidColorBrush(&rgba(255, 255, 255, 0.03), None)
+                .CreateSolidColorBrush(&rgba(255, 255, 255, 0.02), None)
         } {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
@@ -2318,7 +2318,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     } else {
         if let Ok(b) = unsafe {
             p.ctx
-                .CreateSolidColorBrush(&rgba(255, 255, 255, 0.03), None)
+                .CreateSolidColorBrush(&rgba(255, 255, 255, 0.02), None)
         } {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
@@ -2489,8 +2489,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         my + mh,
         &[
             (0.0, rgba(255, 255, 255, 0.0)),
-            (0.55, rgba(255, 255, 255, 0.05)),
-            (1.0, rgba(255, 255, 255, 0.23)),
+            (0.55, rgba(255, 255, 255, 0.04)),
+            (1.0, rgba(255, 255, 255, 0.17)),
         ],
     ) {
         unsafe {
@@ -2503,11 +2503,11 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         mx,
         my + mh,
         &[
-            (0.0, rgba(255, 255, 255, 0.81)),
-            (0.014, rgba(255, 255, 255, 0.32)),
-            (0.50, rgba(255, 255, 255, 0.24)),
-            (0.986, rgba(255, 255, 255, 0.23)),
-            (1.0, rgba(255, 255, 255, 0.30)),
+            (0.0, rgba(255, 255, 255, 0.63)),
+            (0.014, rgba(255, 255, 255, 0.24)),
+            (0.50, rgba(255, 255, 255, 0.20)),
+            (0.986, rgba(255, 255, 255, 0.20)),
+            (1.0, rgba(255, 255, 255, 0.26)),
         ],
     ) {
         unsafe {
@@ -2521,7 +2521,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         mw - 2.8 * card_scale,
         mh - 2.8 * card_scale,
         (mr - 1.4 * card_scale).max(0.0),
-        rgba(255, 255, 255, 0.12),
+        rgba(255, 255, 255, 0.06),
         (0.6 * card_scale).max(0.5),
     );
 

@@ -87,8 +87,8 @@ fn config_defaults_match_spec() {
     assert!(config.osd.keys.scroll_lock);
     assert_eq!(config.osd.duration_ms, 1000);
     assert_eq!(config.osd.scale, 1.0);
-    assert_eq!(config.osd.opacity, 0.8);
-    assert_eq!(config.osd.blur_percent, 50);
+    assert_eq!(config.osd.opacity, 1.0);
+    assert_eq!(config.osd.blur_percent, 20);
     assert!(!config.osd.real_glass);
     assert_eq!(config.osd.theme, ThemeMode::System);
     assert_eq!(config.osd.offset_bottom_dp, 72);

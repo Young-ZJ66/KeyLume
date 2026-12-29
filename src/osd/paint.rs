@@ -249,7 +249,7 @@ unsafe fn draw_card(
     let s = params.scale;
     let w = 180.0 * s;
     let h = 140.0 * s;
-    let radius = 24.0 * s;
+    let radius = 40.0 * s;
     let light = params.light;
     let locale_w = crate::platform::wide_null(params.lang.code());
     let locale = PCWSTR(locale_w.as_ptr());
@@ -268,19 +268,19 @@ unsafe fn draw_card(
     // Liquid glass surface derived from the React demo's CSS:
     // background rgba(255,255,255,0.03) over the live backdrop, a crisp top
     // inner highlight, a 1px inset ring and a soft bottom inner highlight.
-    ctx.FillRoundedRectangle(&card, &solid(ctx, rgba(255, 255, 255, 0.03))?);
+    ctx.FillRoundedRectangle(&card, &solid(ctx, rgba(255, 255, 255, 0.02))?);
 
     let bottom_glow = linear_brush(
         ctx,
         Vector2 {
             x: 0.0,
-            y: h - 6.0 * s,
+            y: h - 5.0 * s,
         },
         Vector2 { x: 0.0, y: h },
         &[
             (0.0, rgba(255, 255, 255, 0.0)),
-            (0.55, rgba(255, 255, 255, 0.05)),
-            (1.0, rgba(255, 255, 255, 0.23)),
+            (0.55, rgba(255, 255, 255, 0.04)),
+            (1.0, rgba(255, 255, 255, 0.17)),
         ],
     )?;
     ctx.FillRoundedRectangle(&card, &bottom_glow);
@@ -293,31 +293,14 @@ unsafe fn draw_card(
         Vector2 { x: 0.0, y: 0.0 },
         Vector2 { x: 0.0, y: h },
         &[
-            (0.0, rgba(255, 255, 255, 0.81)),
-            (0.014, rgba(255, 255, 255, 0.32)),
-            (0.50, rgba(255, 255, 255, 0.24)),
-            (0.986, rgba(255, 255, 255, 0.23)),
-            (1.0, rgba(255, 255, 255, 0.30)),
+            (0.0, rgba(255, 255, 255, 0.63)),
+            (0.014, rgba(255, 255, 255, 0.24)),
+            (0.50, rgba(255, 255, 255, 0.20)),
+            (0.986, rgba(255, 255, 255, 0.20)),
+            (1.0, rgba(255, 255, 255, 0.26)),
         ],
     )?;
     ctx.DrawRoundedRectangle(&card, &rim, (1.25 * s).max(1.0), None);
-
-    let inner = D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F {
-            left: 1.4 * s,
-            top: 1.4 * s,
-            right: w - 1.4 * s,
-            bottom: h - 1.4 * s,
-        },
-        radiusX: (radius - 1.4 * s).max(0.0),
-        radiusY: (radius - 1.4 * s).max(0.0),
-    };
-    ctx.DrawRoundedRectangle(
-        &inner,
-        &solid(ctx, rgba(255, 255, 255, 0.12))?,
-        (0.6 * s).max(0.5),
-        None,
-    );
 
     // Soft neutral scrim behind glyph and meta text so the sharp backdrop
     // does not hurt readability; intentionally subtle to keep the glass clear.

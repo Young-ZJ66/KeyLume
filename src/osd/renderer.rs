@@ -590,7 +590,7 @@ fn configure_dwm(hwnd: HWND, _light: bool) {
 #[allow(dead_code)]
 fn apply_window_region(hwnd: HWND, width: i32, height: i32, px_scale: f32) {
     unsafe {
-        let diameter = (24.0 * px_scale * 2.0).round().max(1.0) as i32;
+        let diameter = (40.0 * px_scale * 2.0).round().max(1.0) as i32;
         let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
         if !region.0.is_null() {
             SetWindowRgn(hwnd, Some(region), true);
@@ -715,7 +715,7 @@ impl RenderThread {
             hold_deadline: now,
             last_alpha: 0.0,
             last_scale: 1.0,
-            last_cfg_opacity: 0.8,
+            last_cfg_opacity: 1.0,
             last_foreground: HWND::default(),
             current_light: light,
             current_width: 180,
@@ -748,7 +748,7 @@ impl RenderThread {
             if let Err(e) = glass.resize(
                 target.width as f32,
                 target.height as f32,
-                24.0 * target.px_scale,
+                40.0 * target.px_scale,
             ) {
                 log_error(&format!("实时玻璃尺寸更新失败: {e}"));
             }
