@@ -1245,7 +1245,7 @@ impl SettingsWindow {
             CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
                 CLASS_NAME,
-                w!("KeyLume 设置"),
+                w!("KeyLume"),
                 WS_OVERLAPPED | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
                 x,
                 y,
