@@ -2080,6 +2080,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     let mr = 24.0 * card_scale;
     let op = state.config.osd.opacity.clamp(0.0, 1.0);
     let blur_p = state.config.osd.blur_percent.clamp(0, 100) as f32 / 100.0;
+    let real = state.config.osd.real_glass;
     let mini_light = preview_light;
     let base_card = D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
@@ -2115,8 +2116,19 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     // Card background layers.
     if mini_light {
         if let Ok(b) = unsafe {
-            p.ctx
-                .CreateSolidColorBrush(&rgba(222, 239, 255, 0.015 + 0.085 * blur_p), None)
+            p.ctx.CreateSolidColorBrush(
+                &rgba(
+                    222,
+                    239,
+                    255,
+                    if real {
+                        0.01 + 0.055 * blur_p
+                    } else {
+                        0.015 + 0.085 * blur_p
+                    },
+                ),
+                None,
+            )
         } {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
@@ -2317,8 +2329,19 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     } else {
         if let Ok(b) = unsafe {
-            p.ctx
-                .CreateSolidColorBrush(&rgba(8, 13, 20, 0.03 + 0.23 * blur_p), None)
+            p.ctx.CreateSolidColorBrush(
+                &rgba(
+                    8,
+                    13,
+                    20,
+                    if real {
+                        0.02 + 0.16 * blur_p
+                    } else {
+                        0.03 + 0.23 * blur_p
+                    },
+                ),
+                None,
+            )
         } {
             unsafe {
                 p.ctx.FillRoundedRectangle(&base_card, &b);
@@ -2481,6 +2504,56 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     }
 
+    // Real glass optical layer (matches the OSD card): caustic, warm
+    // refraction, glint and a prismatic rim.
+    if real {
+        if let Some(b) = p.radial_brush(
+            mx + mw * 0.12,
+            my + mh * 0.06,
+            mw * 0.50,
+            mh * 0.44,
+            &[
+                (0.0, rgba(125, 225, 255, 0.20)),
+                (0.52, rgba(125, 225, 255, 0.05)),
+                (1.0, rgba(125, 225, 255, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.radial_brush(
+            mx + mw * 0.94,
+            my + mh * 0.96,
+            mw * 0.54,
+            mh * 0.48,
+            &[
+                (0.0, rgba(255, 172, 112, 0.15)),
+                (0.46, rgba(176, 140, 255, 0.07)),
+                (1.0, rgba(176, 140, 255, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+        if let Some(b) = p.radial_brush(
+            mx + mw * 0.20,
+            my + mh * 0.10,
+            mw * 0.30,
+            mh * 0.22,
+            &[
+                (0.0, rgba(255, 255, 255, 0.46)),
+                (0.42, rgba(255, 255, 255, 0.09)),
+                (1.0, rgba(255, 255, 255, 0.0)),
+            ],
+        ) {
+            unsafe {
+                p.ctx.FillRoundedRectangle(&base_card, &b);
+            }
+        }
+    }
+
     // Glow behind the glyph.
     let glow_alpha = if mini_light { 0.36 } else { 0.07 } * (0.2 + 0.8 * blur_p);
     if let Some(b) = p.radial_brush(
@@ -2499,31 +2572,34 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     }
 
-    // Border.
-    let border = if mini_light {
-        rgba(
-            255,
-            255,
-            255,
-            if state.config.osd.real_glass {
-                1.0
-            } else {
-                0.94
-            },
-        )
+    // Border. Real glass gets a prismatic rim (cool -> white -> violet -> warm).
+    if real {
+        if let Some(b) = p.linear_brush(
+            mx,
+            my,
+            mx + mw,
+            my + mh,
+            &[
+                (0.0, rgba(130, 230, 255, 0.90)),
+                (0.28, rgba(255, 255, 255, 0.62)),
+                (0.52, rgba(190, 160, 255, 0.60)),
+                (0.78, rgba(255, 190, 130, 0.68)),
+                (1.0, rgba(130, 230, 255, 0.45)),
+            ],
+        ) {
+            unsafe {
+                p.ctx
+                    .DrawRoundedRectangle(&base_card, &b, (1.25 * card_scale).max(1.0), None);
+            }
+        }
     } else {
-        rgba(
-            255,
-            255,
-            255,
-            if state.config.osd.real_glass {
-                0.50
-            } else {
-                0.38
-            },
-        )
-    };
-    p.stroke_round(mx, my, mw, mh, mr, border, 1.0);
+        let border = if mini_light {
+            rgba(255, 255, 255, 0.94)
+        } else {
+            rgba(255, 255, 255, 0.38)
+        };
+        p.stroke_round(mx, my, mw, mh, mr, border, 1.0);
+    }
     p.stroke_round(
         mx + 1.5,
         my + 1.5,
@@ -3619,14 +3695,14 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
 
     // Two-tone app name.
     let name_size = 30.0;
-    let smart_w = p.text_width("Smart", name_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     let key_w = p.text_width("Key", name_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    let nx = center_x - (smart_w + key_w) / 2.0;
+    let lume_w = p.text_width("Lume", name_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    let nx = center_x - (key_w + lume_w) / 2.0;
     p.text(
-        "Smart",
+        "Key",
         nx,
         176.0,
-        smart_w + 6.0,
+        key_w + 6.0,
         42.0,
         name_size,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -3636,10 +3712,10 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         false,
     );
     p.text(
-        "Key",
-        nx + smart_w,
+        "Lume",
+        nx + key_w,
         176.0,
-        key_w + 6.0,
+        lume_w + 6.0,
         42.0,
         name_size,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,

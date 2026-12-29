@@ -36,7 +36,6 @@ impl Default for Config {
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralConfig {
     pub auto_start: bool,
-    pub reduced_motion: bool,
     pub language: String,
 }
 
@@ -44,7 +43,6 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             auto_start: false,
-            reduced_motion: false,
             language: "zh-CN".to_string(),
         }
     }

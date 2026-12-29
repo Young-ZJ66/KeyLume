@@ -97,6 +97,7 @@ struct SurfaceSet {
     px_scale: f32,
     light: bool,
     lang: Lang,
+    real_glass: bool,
     surfaces: Vec<IDCompositionSurface>,
 }
 
@@ -240,6 +241,7 @@ impl Graphics {
         px_scale: f32,
         light: bool,
         lang: Lang,
+        real_glass: bool,
     ) -> Result<SurfaceSet, String> {
         let mut surfaces = Vec::with_capacity(6);
         for key in [LockKey::Caps, LockKey::Num, LockKey::Scroll] {
@@ -265,6 +267,7 @@ impl Graphics {
                             key,
                             on,
                             lang,
+                            real_glass,
                         },
                     )
                     .map_err(|e| format!("绘制 {key:?} on={on} 失败: {e}"))?;
@@ -278,6 +281,7 @@ impl Graphics {
             px_scale,
             light,
             lang,
+            real_glass,
             surfaces,
         })
     }
@@ -535,7 +539,6 @@ struct RenderThread {
     last_scale: f32,
     last_cfg_opacity: f32,
     last_foreground: HWND,
-    reduced_motion: bool,
     current_light: bool,
     current_width: i32,
     current_height: i32,
@@ -613,7 +616,6 @@ impl RenderThread {
             last_scale: 1.0,
             last_cfg_opacity: 0.8,
             last_foreground: HWND::default(),
-            reduced_motion: false,
             current_light: light,
             current_width: 180,
             current_height: 140,
@@ -627,7 +629,7 @@ impl RenderThread {
         let target = compute_target(&cfg, foreground_window());
         let target_light = resolve_theme(&cfg);
         let lang = Lang::from_code(&cfg.general.language);
-        if let Err(e) = render.ensure_surfaces(&target, target_light, lang) {
+        if let Err(e) = render.ensure_surfaces(&target, target_light, lang, cfg.osd.real_glass) {
             log_error(&format!("OSD 表面预热失败: {e}"));
         }
         Ok(render)
@@ -743,6 +745,7 @@ impl RenderThread {
         target: &TargetInfo,
         light: bool,
         lang: Lang,
+        real_glass: bool,
     ) -> Result<(), String> {
         let needs_rebuild = match &self.surfaces {
             Some(set) => {
@@ -751,6 +754,7 @@ impl RenderThread {
                     || (set.px_scale - target.px_scale).abs() > 0.001
                     || set.light != light
                     || set.lang != lang
+                    || set.real_glass != real_glass
             }
             None => true,
         };
@@ -761,6 +765,7 @@ impl RenderThread {
                 target.px_scale,
                 light,
                 lang,
+                real_glass,
             )?;
             self.surfaces = Some(set);
             if let Some(set) = &self.surfaces {
@@ -791,7 +796,7 @@ impl RenderThread {
 
     fn apply_root(&mut self, alpha: f32, scale: f32, cfg_opacity: f32) {
         let opacity = (alpha * cfg_opacity).clamp(0.0, 1.0);
-        let s = if self.reduced_motion { 1.0 } else { scale };
+        let s = scale;
         let cx = self.current_width as f32 / 2.0;
         let cy = self.current_height as f32 / 2.0;
         let matrix = Matrix3x2 {
@@ -857,12 +862,10 @@ impl RenderThread {
         let target = compute_target(&cfg, foreground);
         let light = resolve_theme(&cfg);
         let lang = Lang::from_code(&cfg.general.language);
-        let reduced = cfg.general.reduced_motion;
-        if let Err(e) = self.ensure_surfaces(&target, light, lang) {
+        if let Err(e) = self.ensure_surfaces(&target, light, lang, cfg.osd.real_glass) {
             log_error(&format!("OSD 表面准备失败: {e}"));
             return;
         }
-        self.reduced_motion = reduced;
         self.last_foreground = foreground;
         self.last_cfg_opacity = cfg.osd.opacity;
         let was_visible = self.phase != Phase::Idle;
@@ -901,7 +904,7 @@ impl RenderThread {
                 self.fade_start = now;
                 self.hold_deadline = now + duration;
                 self.phase = Phase::FadeIn;
-                self.apply_root(0.0, if reduced { 1.0 } else { 0.94 }, cfg.osd.opacity);
+                self.apply_root(0.0, 0.94, cfg.osd.opacity);
                 self.show_windows(&target);
                 self.arm_timer();
             }
@@ -946,13 +949,12 @@ impl RenderThread {
     fn handle_config_changed(&mut self) {
         let cfg = self.store.snapshot();
         let light = resolve_theme(&cfg);
-        self.reduced_motion = cfg.general.reduced_motion;
         if self.phase == Phase::Idle {
             return;
         }
         let target = compute_target(&cfg, self.last_foreground);
         let lang = Lang::from_code(&cfg.general.language);
-        if let Err(e) = self.ensure_surfaces(&target, light, lang) {
+        if let Err(e) = self.ensure_surfaces(&target, light, lang, cfg.osd.real_glass) {
             log_error(&format!("OSD 配置刷新失败: {e}"));
             return;
         }
@@ -977,8 +979,8 @@ impl RenderThread {
             self.disarm_timer();
             return;
         }
-        let fade_in_ms = if self.reduced_motion { 100.0 } else { 120.0 };
-        let fade_out_ms = if self.reduced_motion { 100.0 } else { 180.0 };
+        const FADE_IN_MS: f32 = 120.0;
+        const FADE_OUT_MS: f32 = 180.0;
 
         if self.phase == Phase::Hold && now >= self.hold_deadline {
             self.phase = Phase::FadeOut;
@@ -992,7 +994,7 @@ impl RenderThread {
         match self.phase {
             Phase::FadeIn => {
                 let t = ((now.saturating_duration_since(self.fade_start).as_secs_f32() * 1000.0)
-                    / fade_in_ms)
+                    / FADE_IN_MS)
                     .clamp(0.0, 1.0);
                 if t >= 1.0 {
                     alpha = 1.0;
@@ -1001,11 +1003,7 @@ impl RenderThread {
                 } else {
                     let e = ease_out_cubic(t);
                     alpha = self.fade_from + (1.0 - self.fade_from) * e;
-                    scale = if self.reduced_motion {
-                        1.0
-                    } else {
-                        0.94 + 0.06 * e
-                    };
+                    scale = 0.94 + 0.06 * e;
                 }
             }
             Phase::Hold => {
@@ -1014,7 +1012,7 @@ impl RenderThread {
             }
             Phase::FadeOut => {
                 let t = ((now.saturating_duration_since(self.fade_start).as_secs_f32() * 1000.0)
-                    / fade_out_ms)
+                    / FADE_OUT_MS)
                     .clamp(0.0, 1.0);
                 if t >= 1.0 {
                     self.apply_root(0.0, 1.0, self.last_cfg_opacity);

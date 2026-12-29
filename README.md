@@ -102,7 +102,6 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
   "version": 1,
   "general": {
     "autoStart": false,
-    "reducedMotion": false,
     "language": "zh-CN"
   },
   "osd": {
@@ -130,14 +129,14 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 | `osd.theme` | `system` / `dark` / `light` |
 | `osd.monitor` | 实际显示器设备名，空字符串表示主屏 |
 | `osd.offsetBottomDp` | 距屏幕底部偏移，`0 ~ 400` dp，默认 `72` |
-| `osd.realGlass` | 「真实玻璃（实验）」开关，V1.1 将强化折射 / 色散效果 |
+| `osd.realGlass` | 「真实玻璃」开关（默认关闭）：降低底色、增加棱镜彩色描边、冷暖 caustic、镜面高光与厚度内阴影 |
 
 > **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
 
 ## 🗺️ 路线图
 
 - [x] **V1.0** — 锁键 OSD（Caps Lock / Num Lock / Scroll Lock）、HostBackdropBrush 实时玻璃、Raw Input 监听、托盘与单实例、原生设置窗口、12 种语言、安装包与便携版
-- [ ] **V1.1** — 真实玻璃（实验）强化、液态玻璃视觉增强、音量 OSD 评估
+- [ ] **V1.1** — 液态玻璃视觉增强、音量 OSD 评估
 - [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）
 
 ## 🤝 反馈与贡献

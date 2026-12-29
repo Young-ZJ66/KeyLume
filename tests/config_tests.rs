@@ -129,7 +129,7 @@ fn update_clamps_invalid_input_before_saving() {
 }
 
 #[test]
-fn new_fields_normalize_language_monitor_and_reduced_motion() {
+fn new_fields_normalize_language_and_monitor() {
     let dir = temp_dir("normalize");
     let path = dir.join("config.json");
     fs::write(
@@ -145,9 +145,11 @@ fn new_fields_normalize_language_monitor_and_reduced_motion() {
     let store = ConfigStore::load(&path);
     assert!(store.load_warning().is_some());
     let cfg = store.snapshot();
-    assert!(cfg.general.reduced_motion);
     assert_eq!(cfg.general.language, "en-US");
     assert_eq!(cfg.osd.monitor, "");
+    assert!(!serde_json::to_string(&cfg)
+        .unwrap()
+        .contains("reducedMotion"));
 
     // The corrected config was saved, so the next launch is silent.
     let reloaded = ConfigStore::load(&path);
