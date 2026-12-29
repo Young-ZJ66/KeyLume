@@ -592,13 +592,18 @@ impl<'a> Painter<'a> {
         let h = 24.0;
         let hovered = self.hovered(action);
         if hovered {
-            self.fill_round(x - 4.0, y - 4.0, w + 8.0, h + 8.0, 16.0, self.p.hover_bg);
+            self.fill_round(x - 4.0, y - 4.0, w + 8.0, h + 8.0, 10.0, self.p.hover_bg);
         }
         let bg = if on { self.p.accent } else { self.p.switch_off };
-        self.fill_round(x, y, w, h, 12.0, bg);
-        let thumb_x = if on { x + w - 12.0 } else { x + 12.0 };
-        let thumb_r = if hovered { 8.6 } else { 8.0 };
-        self.fill_ellipse(thumb_x, y + h / 2.0, thumb_r, thumb_r, self.p.thumb);
+        self.fill_round(x, y, w, h, 6.0, bg);
+        let thumb_size = if hovered { 17.0 } else { 16.0 };
+        let thumb_x = if on {
+            x + w - 4.0 - thumb_size
+        } else {
+            x + 4.0
+        };
+        let thumb_y = y + (h - thumb_size) / 2.0;
+        self.fill_round(thumb_x, thumb_y, thumb_size, thumb_size, 4.5, self.p.thumb);
         self.hotspots.push(Hotspot {
             x: x - 8.0,
             y: y - 6.0,
