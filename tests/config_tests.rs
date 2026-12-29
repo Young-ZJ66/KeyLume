@@ -161,39 +161,30 @@ fn new_fields_normalize_language_and_monitor() {
 
 #[test]
 fn position_presets_and_legacy_fallback() {
-    use keylume::config::{
-        osd_effective_position, osd_matching_preset, osd_preset_coords, Config, PositionPreset,
-    };
+    use keylume::config::{osd_effective_percent, osd_matching_preset, Config, PositionPreset};
     let mut cfg = Config::default().osd;
-    let (ww, wh) = (1536.0, 816.0);
+    assert_eq!(osd_effective_percent(&cfg), (50, 0));
     assert_eq!(
-        osd_matching_preset(&cfg, ww, wh),
+        osd_matching_preset(&cfg),
         Some(PositionPreset::BottomCenter)
     );
-    let pos = osd_effective_position(&cfg, ww, wh);
-    assert_eq!(
-        osd_preset_coords(PositionPreset::BottomCenter, ww, wh, cfg.scale),
-        pos
-    );
-    assert_eq!(
-        osd_preset_coords(PositionPreset::TopLeft, ww, wh, 1.0),
-        (72, 72)
-    );
-    assert_eq!(
-        osd_preset_coords(PositionPreset::Center, ww, wh, 1.0),
-        (678, 338)
-    );
-    cfg.pos_x_dp = Some(100);
-    cfg.pos_y_dp = Some(120);
-    assert_eq!(osd_matching_preset(&cfg, ww, wh), None);
-    cfg.pos_x_dp = Some(-5);
-    cfg.pos_y_dp = Some(99999);
+    assert_eq!(PositionPreset::TopLeft.percent(), (0, 100));
+    assert_eq!(PositionPreset::Center.percent(), (50, 50));
+    assert_eq!(PositionPreset::BottomRight.percent(), (100, 0));
+    cfg.pos_x_percent = Some(20);
+    cfg.pos_y_percent = Some(30);
+    assert_eq!(osd_matching_preset(&cfg), None);
+    cfg.pos_x_percent = Some(100);
+    cfg.pos_y_percent = Some(0);
+    assert_eq!(osd_matching_preset(&cfg), Some(PositionPreset::BottomRight));
+    cfg.pos_x_percent = Some(200);
+    cfg.pos_y_percent = Some(999);
     let mut full = Config {
         osd: cfg,
         ..Config::default()
     };
     let fixed = full.sanitize();
     assert!(!fixed.is_empty());
-    assert_eq!(full.osd.pos_x_dp, Some(0));
-    assert_eq!(full.osd.pos_y_dp, Some(10000));
+    assert_eq!(full.osd.pos_x_percent, Some(100));
+    assert_eq!(full.osd.pos_y_percent, Some(100));
 }

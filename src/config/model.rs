@@ -8,8 +8,7 @@ pub const OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.3..=1.0;
 pub const BLUR_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 0..=100;
 pub const OFFSET_BOTTOM_DP_RANGE: std::ops::RangeInclusive<i32> = 0..=400;
 
-pub const POSITION_DP_RANGE: std::ops::RangeInclusive<i32> = 0..=10000;
-pub const POSITION_MARGIN_DP: f32 = 72.0;
+pub const POSITION_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 0..=100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionPreset {
@@ -50,68 +49,37 @@ impl PositionPreset {
             PositionPreset::BottomRight => "osd.position.bottom_right",
         }
     }
+
+    /// Position in percentage of the available travel range; origin is the
+    /// bottom-left corner (X grows right, Y grows up).
+    pub fn percent(self) -> (u32, u32) {
+        match self {
+            PositionPreset::TopLeft => (0, 100),
+            PositionPreset::TopCenter => (50, 100),
+            PositionPreset::TopRight => (100, 100),
+            PositionPreset::MiddleLeft => (0, 50),
+            PositionPreset::Center => (50, 50),
+            PositionPreset::MiddleRight => (100, 50),
+            PositionPreset::BottomLeft => (0, 0),
+            PositionPreset::BottomCenter => (50, 0),
+            PositionPreset::BottomRight => (100, 0),
+        }
+    }
 }
 
-fn position_bounds(work_w_dp: f32, work_h_dp: f32, scale: f32) -> (f32, f32) {
-    let card_w = 180.0 * scale;
-    let card_h = 140.0 * scale;
-    ((work_w_dp - card_w).max(0.0), (work_h_dp - card_h).max(0.0))
-}
-
-/// Top-left coordinate of the OSD card in logical dp within the monitor work area.
-pub fn osd_preset_coords(
-    preset: PositionPreset,
-    work_w_dp: f32,
-    work_h_dp: f32,
-    scale: f32,
-) -> (i32, i32) {
-    let (max_x, max_y) = position_bounds(work_w_dp, work_h_dp, scale);
-    let left = POSITION_MARGIN_DP.min(max_x);
-    let top = POSITION_MARGIN_DP.min(max_y);
-    let center_x = max_x * 0.5;
-    let center_y = max_y * 0.5;
-    let right = (max_x - POSITION_MARGIN_DP).max(0.0);
-    let bottom = (max_y - POSITION_MARGIN_DP).max(0.0);
-    let (x, y) = match preset {
-        PositionPreset::TopLeft => (left, top),
-        PositionPreset::TopCenter => (center_x, top),
-        PositionPreset::TopRight => (right, top),
-        PositionPreset::MiddleLeft => (left, center_y),
-        PositionPreset::Center => (center_x, center_y),
-        PositionPreset::MiddleRight => (right, center_y),
-        PositionPreset::BottomLeft => (left, bottom),
-        PositionPreset::BottomCenter => (center_x, bottom),
-        PositionPreset::BottomRight => (right, bottom),
-    };
+/// Effective X/Y percentages with the bottom-center default.
+pub fn osd_effective_percent(cfg: &OsdConfig) -> (u32, u32) {
     (
-        x.round().clamp(0.0, max_x) as i32,
-        y.round().clamp(0.0, max_y) as i32,
+        cfg.pos_x_percent.unwrap_or(50).min(100),
+        cfg.pos_y_percent.unwrap_or(0).min(100),
     )
 }
 
-/// Effective top-left coordinate, preserving the legacy bottom-center placement
-/// when explicit X/Y coordinates have not been set yet.
-pub fn osd_effective_position(cfg: &OsdConfig, work_w_dp: f32, work_h_dp: f32) -> (i32, i32) {
-    let (max_x, max_y) = position_bounds(work_w_dp, work_h_dp, cfg.scale);
-    let (x, y) = match (cfg.pos_x_dp, cfg.pos_y_dp) {
-        (Some(x), Some(y)) => (x as f32, y as f32),
-        _ => (max_x * 0.5, max_y - cfg.offset_bottom_dp as f32),
-    };
-    (
-        x.clamp(0.0, max_x).round() as i32,
-        y.clamp(0.0, max_y).round() as i32,
-    )
-}
-
-pub fn osd_matching_preset(
-    cfg: &OsdConfig,
-    work_w_dp: f32,
-    work_h_dp: f32,
-) -> Option<PositionPreset> {
-    let pos = osd_effective_position(cfg, work_w_dp, work_h_dp);
+pub fn osd_matching_preset(cfg: &OsdConfig) -> Option<PositionPreset> {
+    let pos = osd_effective_percent(cfg);
     PositionPreset::ALL
         .into_iter()
-        .find(|&preset| osd_preset_coords(preset, work_w_dp, work_h_dp, cfg.scale) == pos)
+        .find(|preset| preset.percent() == pos)
 }
 
 fn default_version() -> u32 {
@@ -210,12 +178,12 @@ pub struct OsdConfig {
     /// Monitor device name such as `\\.\DISPLAY1`; empty means the primary display.
     pub monitor: String,
     pub offset_bottom_dp: i32,
-    /// Top-left position in logical dp within the monitor work area. `None`
-    /// falls back to the legacy bottom-center placement using `offset_bottom_dp`.
+    /// Position percentage over the available travel range; origin is the
+    /// bottom-left corner (X grows right, Y grows up).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pos_x_dp: Option<i32>,
+    pub pos_x_percent: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pos_y_dp: Option<i32>,
+    pub pos_y_percent: Option<u32>,
 }
 
 impl Default for OsdConfig {
@@ -231,8 +199,8 @@ impl Default for OsdConfig {
             theme: ThemeMode::System,
             monitor: String::new(),
             offset_bottom_dp: 72,
-            pos_x_dp: None,
-            pos_y_dp: None,
+            pos_x_percent: None,
+            pos_y_percent: None,
         }
     }
 }
@@ -310,18 +278,22 @@ impl Config {
             ));
         }
 
-        if let Some(x) = self.osd.pos_x_dp {
-            if !POSITION_DP_RANGE.contains(&x) {
-                self.osd.pos_x_dp =
-                    Some(x.clamp(*POSITION_DP_RANGE.start(), *POSITION_DP_RANGE.end()));
-                fixed.push(format!("osd.posXDp {x} clamped"));
+        if let Some(x) = self.osd.pos_x_percent {
+            if !POSITION_PERCENT_RANGE.contains(&x) {
+                self.osd.pos_x_percent = Some(x.clamp(
+                    *POSITION_PERCENT_RANGE.start(),
+                    *POSITION_PERCENT_RANGE.end(),
+                ));
+                fixed.push(format!("osd.posXPercent {x} clamped"));
             }
         }
-        if let Some(y) = self.osd.pos_y_dp {
-            if !POSITION_DP_RANGE.contains(&y) {
-                self.osd.pos_y_dp =
-                    Some(y.clamp(*POSITION_DP_RANGE.start(), *POSITION_DP_RANGE.end()));
-                fixed.push(format!("osd.posYDp {y} clamped"));
+        if let Some(y) = self.osd.pos_y_percent {
+            if !POSITION_PERCENT_RANGE.contains(&y) {
+                self.osd.pos_y_percent = Some(y.clamp(
+                    *POSITION_PERCENT_RANGE.start(),
+                    *POSITION_PERCENT_RANGE.end(),
+                ));
+                fixed.push(format!("osd.posYPercent {y} clamped"));
             }
         }
 

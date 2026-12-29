@@ -24,8 +24,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use crate::config::{
-    osd_effective_position, osd_matching_preset, osd_preset_coords, Config, PositionPreset,
-    ThemeMode,
+    osd_effective_percent, osd_matching_preset, Config, PositionPreset, ThemeMode,
 };
 use crate::i18n::{t, tf, Lang};
 use crate::input::LockKey;
@@ -3139,34 +3138,11 @@ fn selected_monitor_index(cfg: &Config, monitors: &[MonitorDescriptor]) -> Optio
     }
 }
 
-pub fn monitor_work_dp(cfg: &Config, monitors: &[MonitorDescriptor]) -> (f32, f32) {
-    if let Some(m) = selected_monitor_index(cfg, monitors).and_then(|i| monitors.get(i)) {
-        (m.work_width_dp(), m.work_height_dp())
-    } else {
-        (1536.0, 816.0)
-    }
-}
-
 pub fn active_position_preset(
     cfg: &Config,
-    monitors: &[MonitorDescriptor],
+    _monitors: &[MonitorDescriptor],
 ) -> Option<PositionPreset> {
-    let (ww, wh) = monitor_work_dp(cfg, monitors);
-    osd_matching_preset(&cfg.osd, ww, wh)
-}
-
-pub fn position_coords(cfg: &Config, monitors: &[MonitorDescriptor]) -> (i32, i32) {
-    let (ww, wh) = monitor_work_dp(cfg, monitors);
-    osd_effective_position(&cfg.osd, ww, wh)
-}
-
-pub fn preset_coords_for(
-    preset: PositionPreset,
-    cfg: &Config,
-    monitors: &[MonitorDescriptor],
-) -> (i32, i32) {
-    let (ww, wh) = monitor_work_dp(cfg, monitors);
-    osd_preset_coords(preset, ww, wh, cfg.osd.scale)
+    osd_matching_preset(&cfg.osd)
 }
 
 fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
@@ -3581,23 +3557,12 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     });
 
     // X / Y sliders.
-    let (work_w, work_h) = monitor_work_dp(cfg, state.monitors);
-    let max_x = (work_w - 180.0 * view.scale).max(0.0);
-    let max_y = (work_h - 140.0 * view.scale).max(0.0);
-    let (pos_x, pos_y) = position_coords(cfg, state.monitors);
-    let x_text = format!("{} dp", pos_x);
-    let x_frac = if max_x > 0.0 {
-        (pos_x as f32 / max_x).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let (pos_x, pos_y) = osd_effective_percent(&cfg.osd);
+    let x_text = format!("{}%", pos_x);
+    let x_frac = pos_x as f32 / 100.0;
     p.slider_row(cx, cw, y + 194.0, "X", SliderKind::PosX, &x_text, x_frac);
-    let y_text = format!("{} dp", pos_y);
-    let y_frac = if max_y > 0.0 {
-        (pos_y as f32 / max_y).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let y_text = format!("{}%", pos_y);
+    let y_frac = pos_y as f32 / 100.0;
     p.slider_row(cx, cw, y + 242.0, "Y", SliderKind::PosY, &y_text, y_frac);
 }
 

@@ -66,7 +66,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::app::App;
-use crate::config::{osd_preset_coords, Config, ConfigStore, PositionPreset};
+use crate::config::{osd_effective_percent, Config, ConfigStore, PositionPreset};
 use crate::i18n::{t, Lang};
 use crate::input::LockKey;
 use crate::platform::{
@@ -74,8 +74,8 @@ use crate::platform::{
     MonitorDescriptor,
 };
 use view::{
-    active_position_preset, position_coords, preset_coords_for, title_buttons, Action, Hotspot,
-    Page, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT, WINDOW_H, WINDOW_W,
+    title_buttons, Action, Hotspot, Page, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT,
+    WINDOW_H, WINDOW_W,
 };
 
 const CLASS_NAME: PCWSTR = w!("KeyLume.Settings");
@@ -697,11 +697,9 @@ impl SettingsState {
                 self.paint();
             }
             Action::SelectMonitor(index) => {
-                let cfg = self.store.snapshot();
-                let preset = active_position_preset(&cfg, &self.monitors);
-                let target = self.monitors.get(index).cloned();
-                let device = target
-                    .as_ref()
+                let device = self
+                    .monitors
+                    .get(index)
                     .map(|m| {
                         if m.primary {
                             String::new()
@@ -710,16 +708,7 @@ impl SettingsState {
                         }
                     })
                     .unwrap_or_default();
-                let new_pos = preset.zip(target.as_ref()).map(|(p, m)| {
-                    osd_preset_coords(p, m.work_width_dp(), m.work_height_dp(), cfg.osd.scale)
-                });
-                let _ = self.apply_config(|cfg| {
-                    cfg.osd.monitor = device;
-                    if let Some((x, y)) = new_pos {
-                        cfg.osd.pos_x_dp = Some(x);
-                        cfg.osd.pos_y_dp = Some(y);
-                    }
-                });
+                let _ = self.apply_config(|cfg| cfg.osd.monitor = device);
                 self.monitor_open = false;
                 self.paint();
             }
@@ -732,11 +721,10 @@ impl SettingsState {
             }
             Action::SelectPositionPreset(index) => {
                 if let Some(preset) = PositionPreset::ALL.get(index).copied() {
-                    let cfg = self.store.snapshot();
-                    let (x, y) = preset_coords_for(preset, &cfg, &self.monitors);
+                    let (x, y) = preset.percent();
                     let _ = self.apply_config(|cfg| {
-                        cfg.osd.pos_x_dp = Some(x);
-                        cfg.osd.pos_y_dp = Some(y);
+                        cfg.osd.pos_x_percent = Some(x);
+                        cfg.osd.pos_y_percent = Some(y);
                     });
                 }
                 self.position_open = false;
@@ -819,19 +807,9 @@ impl SettingsState {
         let f = ((x_dp - tx) / tw.max(1.0)).clamp(0.0, 1.0);
         match kind {
             SliderKind::Scale => {
-                let cfg = self.store.snapshot();
-                let preset = active_position_preset(&cfg, &self.monitors);
-                let (ww, wh) = view::monitor_work_dp(&cfg, &self.monitors);
                 let idx = (f * 14.0).round() as i32;
                 let scale = (80 + 5 * idx) as f32 / 100.0;
-                self.apply_live(move |cfg| {
-                    cfg.osd.scale = scale;
-                    if let Some(preset) = preset {
-                        let (x, y) = osd_preset_coords(preset, ww, wh, scale);
-                        cfg.osd.pos_x_dp = Some(x);
-                        cfg.osd.pos_y_dp = Some(y);
-                    }
-                });
+                self.apply_live(|cfg| cfg.osd.scale = scale);
             }
             SliderKind::Opacity => {
                 let pct = ((0.3 + f * 0.7) * 100.0).round().clamp(30.0, 100.0) as u32;
@@ -848,20 +826,16 @@ impl SettingsState {
             }
             SliderKind::PosX | SliderKind::PosY => {
                 let cfg = self.store.snapshot();
-                let (ww, wh) = view::monitor_work_dp(&cfg, &self.monitors);
-                let (cur_x, cur_y) = position_coords(&cfg, &self.monitors);
+                let (cur_x, cur_y) = osd_effective_percent(&cfg.osd);
+                let pct = (f * 100.0).round().clamp(0.0, 100.0) as u32;
                 let (x, y) = if kind == SliderKind::PosX {
-                    let max_x = (ww - 180.0 * cfg.osd.scale).max(0.0).round() as i32;
-                    let x = (f * max_x as f32).round().clamp(0.0, max_x as f32) as i32;
-                    (x, cur_y)
+                    (pct, cur_y)
                 } else {
-                    let max_y = (wh - 140.0 * cfg.osd.scale).max(0.0).round() as i32;
-                    let y = (f * max_y as f32).round().clamp(0.0, max_y as f32) as i32;
-                    (cur_x, y)
+                    (cur_x, pct)
                 };
                 self.apply_live(|cfg| {
-                    cfg.osd.pos_x_dp = Some(x);
-                    cfg.osd.pos_y_dp = Some(y);
+                    cfg.osd.pos_x_percent = Some(x);
+                    cfg.osd.pos_y_percent = Some(y);
                 });
             }
         }

@@ -52,9 +52,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, PeekMessageW,
     RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
     GW_HWNDNEXT, HWND_TOPMOST, IDC_ARROW, MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_ERASEBKGND,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP,
+    WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -573,11 +573,11 @@ fn compute_target(cfg: &Config, foreground: HWND) -> TargetInfo {
     let width = (180.0 * px_scale).round().max(1.0) as i32;
     let height = (140.0 * px_scale).round().max(1.0) as i32;
     let work = metrics.work;
-    let work_w_dp = (work.right - work.left) as f32 / dpi_scale;
-    let work_h_dp = (work.bottom - work.top) as f32 / dpi_scale;
-    let (pos_x, pos_y) = crate::config::osd_effective_position(&cfg.osd, work_w_dp, work_h_dp);
-    let x = work.left + (pos_x as f32 * dpi_scale).round() as i32;
-    let y = work.top + (pos_y as f32 * dpi_scale).round() as i32;
+    let (x_percent, y_percent) = crate::config::osd_effective_percent(&cfg.osd);
+    let max_x = (work.right - work.left - width).max(0) as f32;
+    let max_y = (work.bottom - work.top - height).max(0) as f32;
+    let x = work.left + (max_x * x_percent as f32 / 100.0).round() as i32;
+    let y = work.top + (max_y * (100 - y_percent) as f32 / 100.0).round() as i32;
     TargetInfo {
         px_scale,
         width,
@@ -719,10 +719,12 @@ struct RenderThread {
     backdrop_rect: Option<(i32, i32, i32, i32, f32)>,
     backdrop_blur: u32,
     refract: Option<RefractionCapture>,
+    refract_key: Option<(HWND, i32, i32, i32, i32)>,
     refract_attempt: Option<(HWND, i32, i32, i32, i32)>,
     magnifier: Option<MagnifierHost>,
     magnifier_active: bool,
     current_target: Option<TargetInfo>,
+    last_tick: Instant,
 }
 
 impl RenderThread {
@@ -801,10 +803,12 @@ impl RenderThread {
             backdrop_rect: None,
             backdrop_blur: 0,
             refract: None,
+            refract_key: None,
             refract_attempt: None,
             magnifier: None,
             magnifier_active: false,
             current_target: None,
+            last_tick: Instant::now(),
         };
         // Pre-render the six lock-key states once so the first key press can
         // present a frame immediately.
@@ -843,6 +847,8 @@ impl RenderThread {
     }
 
     fn stop_refraction(&mut self) {
+        self.refract_key = None;
+        self.refract_attempt = None;
         self.magnifier_active = false;
         if let Some(mag) = &self.magnifier {
             mag.hide();
@@ -889,53 +895,54 @@ impl RenderThread {
             self.stop_refraction();
             return;
         }
-        let needs_new = match &self.refract {
-            Some(cap) => !cap.matches(
-                window,
-                target.x,
-                target.y,
-                target.width as u32,
-                target.height as u32,
-            ),
-            None => true,
-        };
-        if !needs_new {
-            return;
-        }
-        let key = (window, target.x, target.y, target.width, target.height);
-        if self.refract.is_none() && self.refract_attempt == Some(key) {
-            return;
-        }
-        self.refract = None;
-        self.graphics.disable_refraction();
-        self.refract_attempt = Some(key);
-        // The Magnification mirror lives outside the OSD source region, so
-        // capture its whole window instead of a sub-rectangle at the OSD.
         let is_mirror = self
             .magnifier
             .as_ref()
             .is_some_and(|mag| mag.hwnd() == window);
-        let (cap_x, cap_y) = if is_mirror {
+        let (cap_x, cap_y, cap_w, cap_h) = if is_mirror {
             let rect = visible_window_rect(window);
-            (rect.left, rect.top)
+            (
+                rect.left,
+                rect.top,
+                (rect.right - rect.left).max(1) as u32,
+                (rect.bottom - rect.top).max(1) as u32,
+            )
         } else {
-            (target.x, target.y)
+            (
+                target.x,
+                target.y,
+                target.width as u32,
+                target.height as u32,
+            )
         };
+        let key = (window, cap_x, cap_y, cap_w as i32, cap_h as i32);
+        if self.refract.is_some() && self.refract_key == Some(key) {
+            return;
+        }
+        if self.refract.is_none() && self.refract_attempt == Some(key) {
+            return;
+        }
+        self.refract = None;
+        self.refract_key = None;
+        self.graphics.disable_refraction();
+        self.refract_attempt = Some(key);
         match RefractionCapture::start(
             &self.graphics.d3d_device,
             window,
             cap_x,
             cap_y,
-            target.width as u32,
-            target.height as u32,
+            cap_w,
+            cap_h,
         ) {
-            Ok(cap) => self.refract = Some(cap),
+            Ok(cap) => {
+                self.refract = Some(cap);
+                self.refract_key = Some(key);
+            }
             Err(e) => {
                 log_error(&format!("实时折射初始化失败，继续使用实时玻璃: {e}"));
             }
         }
     }
-
     fn poll_refraction(&mut self, target: &TargetInfo, blur: u32) {
         if self.refract.is_none() {
             return;
@@ -957,6 +964,7 @@ impl RenderThread {
                     ) {
                         log_error(&format!("实时折射绘制失败，回退实时玻璃: {e}"));
                         self.refract = None;
+                        self.refract_key = None;
                         self.graphics.disable_refraction();
                     }
                 }
@@ -965,6 +973,7 @@ impl RenderThread {
             Err(e) => {
                 log_error(&format!("实时折射帧获取失败，回退实时玻璃: {e}"));
                 self.refract = None;
+                self.refract_key = None;
                 self.graphics.disable_refraction();
             }
         }
@@ -975,46 +984,69 @@ impl RenderThread {
         let pad_x = (SHADOW_PAD_X_DP * s).round() as i32;
         let pad_top = (SHADOW_PAD_TOP_DP * s).round() as i32;
         let (win_w, win_h) = surface_dims(s);
+        let was_visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
         unsafe {
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                target.x - pad_x,
-                target.y - pad_top,
-                win_w as i32,
-                win_h as i32,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-            if self.host_glass.is_some() {
-                let _ = ShowWindow(self.glass_hwnd, SW_SHOWNOACTIVATE);
+            if !was_visible {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(
-                    self.glass_hwnd,
-                    Some(self.hwnd),
-                    target.x,
-                    target.y,
-                    target.width,
-                    target.height,
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    target.x - pad_x,
+                    target.y - pad_top,
+                    win_w as i32,
+                    win_h as i32,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
-            }
-            // Keep the invisible mirror above our own windows; an occluded
-            // layered window stops presenting fresh frames to WGC.
-            if let Some(mag) = &self.magnifier {
+                if self.host_glass.is_some() {
+                    let _ = ShowWindow(self.glass_hwnd, SW_SHOWNOACTIVATE);
+                    let _ = SetWindowPos(
+                        self.glass_hwnd,
+                        Some(self.hwnd),
+                        target.x,
+                        target.y,
+                        target.width,
+                        target.height,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+                // Keep the invisible mirror above our own windows; an occluded
+                // layered window stops presenting fresh frames to WGC.
+                if let Some(mag) = &self.magnifier {
+                    let _ = SetWindowPos(
+                        mag.hwnd(),
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                    );
+                    mag.refresh_filters(self.hwnd, self.glass_hwnd);
+                }
+            } else {
                 let _ = SetWindowPos(
-                    mag.hwnd(),
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                    self.hwnd,
+                    None,
+                    target.x - pad_x,
+                    target.y - pad_top,
+                    win_w as i32,
+                    win_h as i32,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
                 );
-                mag.refresh_filters(self.hwnd, self.glass_hwnd);
+                if self.host_glass.is_some() {
+                    let _ = SetWindowPos(
+                        self.glass_hwnd,
+                        None,
+                        target.x,
+                        target.y,
+                        target.width,
+                        target.height,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                    );
+                }
             }
         }
     }
-
     fn hide_windows(&self) {
         if let Some(mag) = &self.magnifier {
             mag.hide();
@@ -1313,10 +1345,11 @@ impl RenderThread {
         if cfg.osd.real_glass {
             self.graphics.warm_refraction();
         }
-        if self.phase == Phase::Idle {
+        if matches!(self.phase, Phase::Idle | Phase::FadeOut) {
             return;
         }
         let target = compute_target(&cfg, self.last_foreground);
+        let target_changed = self.current_target != Some(target);
         let lang = Lang::from_code(&cfg.general.language);
         if let Err(e) = self.ensure_surfaces(&target, light, lang) {
             log_error(&format!("OSD 配置刷新失败: {e}"));
@@ -1325,7 +1358,7 @@ impl RenderThread {
         let blur = cfg.osd.blur_percent;
         if self.host_glass.is_some() {
             self.prepare_host_glass(&target, blur);
-        } else if !self.backdrop_matches(&target, blur) {
+        } else if target_changed && !self.backdrop_matches(&target, blur) {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
@@ -1351,9 +1384,10 @@ impl RenderThread {
         }
         self.last_cfg_opacity = cfg.osd.opacity;
         self.apply_root(self.last_alpha, self.last_scale, cfg.osd.opacity);
-        self.show_windows(&target);
+        if target_changed {
+            self.show_windows(&target);
+        }
     }
-
     fn tick(&mut self, now: Instant) {
         if self.phase == Phase::Idle {
             self.disarm_timer();
@@ -1463,7 +1497,14 @@ impl RenderThread {
     }
 
     fn run(&mut self) {
+        const TICK_MS: u64 = 6;
         loop {
+            let now = Instant::now();
+            if self.timer_armed && now.duration_since(self.last_tick).as_millis() as u64 >= TICK_MS
+            {
+                self.last_tick = now;
+                self.tick(now);
+            }
             let handles = if self.timer_armed {
                 vec![self.timer]
             } else {
@@ -1481,9 +1522,10 @@ impl RenderThread {
                     MWMO_INPUTAVAILABLE,
                 )
             };
-
             if !handles.is_empty() && wait == windows::Win32::Foundation::WAIT_OBJECT_0 {
-                self.tick(Instant::now());
+                let now = Instant::now();
+                self.last_tick = now;
+                self.tick(now);
                 continue;
             }
 
@@ -1495,15 +1537,25 @@ impl RenderThread {
                         saw_quit = true;
                         break;
                     }
+                    let mut handled = true;
                     if msg.hwnd == self.hwnd {
                         match msg.message {
                             WM_APP_OSD_SHOW => {
                                 self.handle_show(msg.wParam.0, HWND(msg.lParam.0 as *mut c_void));
-                                continue;
                             }
                             WM_APP_OSD_CONFIG => {
+                                // Coalesce queued config updates; they all read the
+                                // latest shared ConfigStore snapshot.
+                                while PeekMessageW(
+                                    &mut msg,
+                                    Some(self.hwnd),
+                                    WM_APP_OSD_CONFIG,
+                                    WM_APP_OSD_CONFIG,
+                                    PM_REMOVE,
+                                )
+                                .as_bool()
+                                {}
                                 self.handle_config_changed();
-                                continue;
                             }
                             WM_APP_OSD_QUIT => {
                                 saw_quit = true;
@@ -1511,13 +1563,25 @@ impl RenderThread {
                             }
                             WM_SETTINGCHANGE => {
                                 self.handle_config_changed();
-                                continue;
                             }
-                            _ => {}
+                            _ => {
+                                handled = false;
+                            }
+                        }
+                    } else {
+                        handled = false;
+                    }
+                    if !handled {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    if self.timer_armed {
+                        let now = Instant::now();
+                        if now.duration_since(self.last_tick).as_millis() as u64 >= TICK_MS {
+                            self.last_tick = now;
+                            self.tick(now);
                         }
                     }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
                 }
             }
             if saw_quit {
