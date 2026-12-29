@@ -65,6 +65,7 @@ use crate::i18n::Lang;
 use crate::input::LockKey;
 use crate::osd::glass::render_backdrop;
 use crate::osd::host_glass::{create_glass_window, HostBackdrop};
+use crate::osd::magnifier::MagnifierHost;
 use crate::osd::paint::{
     paint_surface, surface_dims, PaintParams, SHADOW_PAD_TOP_DP, SHADOW_PAD_X_DP,
 };
@@ -716,6 +717,8 @@ struct RenderThread {
     backdrop_blur: u32,
     refract: Option<RefractionCapture>,
     refract_attempt: Option<(HWND, i32, i32, i32, i32)>,
+    magnifier: Option<MagnifierHost>,
+    magnifier_active: bool,
     current_target: Option<TargetInfo>,
 }
 
@@ -796,6 +799,8 @@ impl RenderThread {
             backdrop_blur: 0,
             refract: None,
             refract_attempt: None,
+            magnifier: None,
+            magnifier_active: false,
             current_target: None,
         };
         // Pre-render the six lock-key states once so the first key press can
@@ -826,11 +831,55 @@ impl RenderThread {
         }
     }
 
-    fn stop_refraction(&mut self) {
+    fn clear_refraction_layer(&mut self) {
         self.refract_attempt = None;
         if self.refract.is_some() {
             self.refract = None;
             self.graphics.disable_refraction();
+        }
+    }
+
+    fn stop_refraction(&mut self) {
+        self.magnifier_active = false;
+        if let Some(mag) = &self.magnifier {
+            mag.hide();
+        }
+        self.clear_refraction_layer();
+        self.graphics.disable_refraction();
+    }
+
+    fn prepare_magnifier(&mut self, target: &TargetInfo) -> Option<HWND> {
+        if self.magnifier.is_none() {
+            match MagnifierHost::new() {
+                Ok(mag) => self.magnifier = Some(mag),
+                Err(e) => {
+                    log_error(&format!("放大镜背景初始化失败，回退窗口捕获: {e}"));
+                    self.magnifier_active = false;
+                    return None;
+                }
+            }
+        }
+        let hwnd = self
+            .magnifier
+            .as_ref()
+            .map(|m| m.hwnd())
+            .unwrap_or_default();
+        if let Some(mag) = &self.magnifier {
+            mag.show(
+                target.x,
+                target.y,
+                target.width,
+                target.height,
+                1.06,
+                (40.0 * target.px_scale).round() as i32,
+                self.hwnd,
+                self.glass_hwnd,
+            );
+            self.magnifier_active = true;
+            Some(hwnd)
+        } else {
+            self.magnifier_active = false;
+            None
         }
     }
 
@@ -940,6 +989,9 @@ impl RenderThread {
     }
 
     fn hide_windows(&self) {
+        if let Some(mag) = &self.magnifier {
+            mag.hide();
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             if self.host_glass.is_some() {
@@ -1153,9 +1205,15 @@ impl RenderThread {
             } else {
                 foreground
             };
-            let capture_window = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
-            self.ensure_refraction_capture(&target, capture_window);
-            self.poll_refraction(&target, blur);
+            if self.prepare_magnifier(&target).is_some() {
+                // Magnification API mirror renders live desktop globally;
+                // no WGC capture/shader layer needed.
+                self.clear_refraction_layer();
+            } else {
+                let capture_window = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
+                self.ensure_refraction_capture(&target, capture_window);
+                self.poll_refraction(&target, blur);
+            }
         } else {
             self.stop_refraction();
         }
@@ -1256,9 +1314,15 @@ impl RenderThread {
             } else {
                 self.last_foreground
             };
-            let capture_window = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
-            self.ensure_refraction_capture(&target, capture_window);
-            self.poll_refraction(&target, blur);
+            if self.prepare_magnifier(&target).is_some() {
+                // Magnification API mirror renders live desktop globally;
+                // no WGC capture/shader layer needed.
+                self.clear_refraction_layer();
+            } else {
+                let capture_window = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
+                self.ensure_refraction_capture(&target, capture_window);
+                self.poll_refraction(&target, blur);
+            }
         } else {
             self.stop_refraction();
         }
@@ -1274,22 +1338,23 @@ impl RenderThread {
         }
         if self.refract.is_some() || self.refract_attempt.is_some() {
             if let Some(target) = self.current_target {
-                // Re-evaluate the window behind the OSD every tick so changes
-                // to the desktop/window stack update even while a small window
-                // stays focused and the foreground handle never changes.
-                let fg = foreground_window();
-                let desired = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
-                if desired.0.is_null() {
-                    if self.refract.is_some() {
-                        self.stop_refraction();
-                    }
-                } else {
-                    let changed = match &self.refract {
-                        Some(cap) => cap.window() != desired,
-                        None => self.refract_attempt.map(|a| a.0) != Some(desired),
-                    };
-                    if changed {
-                        self.ensure_refraction_capture(&target, desired);
+                if !self.magnifier_active {
+                    // Fallback: re-evaluate the window behind the OSD every tick
+                    // when the Magnification API mirror is unavailable.
+                    let fg = foreground_window();
+                    let desired = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
+                    if desired.0.is_null() {
+                        if self.refract.is_some() {
+                            self.stop_refraction();
+                        }
+                    } else {
+                        let changed = match &self.refract {
+                            Some(cap) => cap.window() != desired,
+                            None => self.refract_attempt.map(|a| a.0) != Some(desired),
+                        };
+                        if changed {
+                            self.ensure_refraction_capture(&target, desired);
+                        }
                     }
                 }
                 if self.refract.is_some() {
