@@ -111,7 +111,6 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
     "opacity": 1.0,
     "blurPercent": 20,
     "realGlass": false,
-    "win2dGlass": false,
     "theme": "system",
     "monitor": "",
     "offsetBottomDp": 72,
@@ -131,7 +130,6 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 | `osd.monitor` | 实际显示器设备名，空字符串表示主屏 |
 | `osd.offsetBottomDp` | 距屏幕底部偏移，`0 ~ 400` dp，默认 `72` |
 | `osd.realGlass` | 「真实玻璃」开关（默认关闭）：开启实时折射层（Windows Graphics Capture 捕获前台窗口 + D3D11 着色器：SVG 位移图折射、边缘三通道色散、可调模糊）；仅在 OSD 显示期间采集、不写盘；OSD 不在前台窗口内时自动回退默认玻璃；不影响系统截图/录屏 |
-| `osd.win2dGlass` | 「Win2D 玻璃」实验开关（默认关闭）：在 HostBackdropBrush 上叠加 Win2D GaussianBlur（0~100% 映射为额外 1~24px 模糊）+ Saturation(1.1) 合成效果；不捕获屏幕、不受前台窗口范围限制；与 `realGlass` 互斥（同时开启时 `realGlass` 优先）；需随包携带 Win2D.uwp 原生 DLL 与 UWP CRT（约 +2.4MB 安装体积） |
 
 > **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
 

@@ -168,7 +168,7 @@ pub struct RefractionCapture {
     frame_time: Option<Instant>,
 }
 
-fn visible_window_rect(hwnd: HWND) -> RECT {
+pub fn visible_window_rect(hwnd: HWND) -> RECT {
     let mut rect = RECT::default();
     unsafe {
         let hr = DwmGetWindowAttribute(

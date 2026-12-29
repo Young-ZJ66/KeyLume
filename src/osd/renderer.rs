@@ -33,7 +33,9 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
 };
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK,
+};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
 };
@@ -41,17 +43,18 @@ use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGISurface};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, ValidateRect, HMONITOR};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::{
-    CancelWaitableTimer, CreateWaitableTimerExW, SetWaitableTimer,
+    CancelWaitableTimer, CreateWaitableTimerExW, GetCurrentProcessId, SetWaitableTimer,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, LoadCursorW, PeekMessageW, RegisterClassExW,
-    SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW,
-    MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, WM_APP, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT,
-    WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetTopWindow, GetWindow,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, PeekMessageW,
+    RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    GW_HWNDNEXT, HWND_TOPMOST, IDC_ARROW, MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_ERASEBKGND, WM_MOUSEACTIVATE,
+    WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MsgWaitForMultipleObjectsEx, HTTRANSPARENT, MA_NOACTIVATE, MWMO_INPUTAVAILABLE,
@@ -65,7 +68,7 @@ use crate::osd::host_glass::{create_glass_window, HostBackdrop};
 use crate::osd::paint::{
     paint_surface, surface_dims, PaintParams, SHADOW_PAD_TOP_DP, SHADOW_PAD_X_DP,
 };
-use crate::osd::refract::{RefractionCapture, RefractionPipeline};
+use crate::osd::refract::{visible_window_rect, RefractionCapture, RefractionPipeline};
 use crate::platform::{
     foreground_window, module_instance, monitor_for_selection, monitor_for_window, monitor_metrics,
     system_theme_is_light, trim_working_set,
@@ -581,6 +584,66 @@ fn compute_target(cfg: &Config, foreground: HWND) -> TargetInfo {
     }
 }
 
+fn window_covers_osd(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return false;
+        }
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut c_void,
+            size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+        {
+            return false;
+        }
+    }
+    let rect = visible_window_rect(hwnd);
+    rect.left <= x && rect.top <= y && rect.right >= x + width && rect.bottom >= y + height
+}
+
+/// Picks the visible window that actually sits behind the OSD area. Prefers
+/// the foreground window when it fully covers the OSD, otherwise walks the
+/// z-order (including the desktop shell window) so non-fullscreen foreground
+/// windows still get live refraction.
+fn pick_capture_window(
+    target: &TargetInfo,
+    foreground: HWND,
+    self_hwnd: HWND,
+    glass_hwnd: HWND,
+) -> HWND {
+    if window_covers_osd(foreground, target.x, target.y, target.width, target.height) {
+        return foreground;
+    }
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let mut hwnd = unsafe { GetTopWindow(None) }.unwrap_or_default();
+    while !hwnd.0.is_null() {
+        if hwnd != self_hwnd && hwnd != glass_hwnd {
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            }
+            if pid != self_pid
+                && window_covers_osd(hwnd, target.x, target.y, target.width, target.height)
+            {
+                return hwnd;
+            }
+        }
+        hwnd = match unsafe { GetWindow(hwnd, GW_HWNDNEXT) } {
+            Ok(next) => next,
+            Err(_) => break,
+        };
+    }
+    HWND::default()
+}
+
 fn configure_dwm(hwnd: HWND, _light: bool) {
     unsafe {
         // No DWM backdrop/frame: the glass is rendered by the app itself so
@@ -750,7 +813,7 @@ impl RenderThread {
         Ok(render)
     }
 
-    fn prepare_host_glass(&mut self, target: &TargetInfo, blur: u32, win2d: bool) {
+    fn prepare_host_glass(&mut self, target: &TargetInfo, blur: u32) {
         self.glass_blur = blur;
         if let Some(glass) = &mut self.host_glass {
             if let Err(e) = glass.resize(
@@ -759,9 +822,6 @@ impl RenderThread {
                 40.0 * target.px_scale,
             ) {
                 log_error(&format!("实时玻璃尺寸更新失败: {e}"));
-            }
-            if let Err(e) = glass.set_win2d(win2d, blur) {
-                log_error(&format!("Win2D 玻璃效果不可用，回退默认玻璃: {e}"));
             }
         }
     }
@@ -1074,7 +1134,7 @@ impl RenderThread {
         let was_visible = self.phase != Phase::Idle;
         let blur = cfg.osd.blur_percent;
         if self.host_glass.is_some() {
-            self.prepare_host_glass(&target, blur, cfg.osd.win2d_glass && !cfg.osd.real_glass);
+            self.prepare_host_glass(&target, blur);
         } else if !was_visible || !self.backdrop_matches(&target, blur) {
             if was_visible {
                 unsafe {
@@ -1087,11 +1147,12 @@ impl RenderThread {
         }
         self.current_target = Some(target);
         if cfg.osd.real_glass {
-            let capture_window = if foreground.0.is_null() {
+            let fg = if foreground.0.is_null() {
                 foreground_window()
             } else {
                 foreground
             };
+            let capture_window = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
             self.ensure_refraction_capture(&target, capture_window);
             self.poll_refraction(&target, blur);
         } else {
@@ -1178,7 +1239,7 @@ impl RenderThread {
         }
         let blur = cfg.osd.blur_percent;
         if self.host_glass.is_some() {
-            self.prepare_host_glass(&target, blur, cfg.osd.win2d_glass && !cfg.osd.real_glass);
+            self.prepare_host_glass(&target, blur);
         } else if !self.backdrop_matches(&target, blur) {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -1189,11 +1250,12 @@ impl RenderThread {
         }
         self.current_target = Some(target);
         if cfg.osd.real_glass {
-            let capture_window = if self.last_foreground.0.is_null() {
+            let fg = if self.last_foreground.0.is_null() {
                 foreground_window()
             } else {
                 self.last_foreground
             };
+            let capture_window = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
             self.ensure_refraction_capture(&target, capture_window);
             self.poll_refraction(&target, blur);
         } else {
@@ -1213,12 +1275,13 @@ impl RenderThread {
             if let Some(target) = self.current_target {
                 let fg = foreground_window();
                 if !fg.0.is_null() && fg != self.hwnd && fg != self.glass_hwnd {
+                    let desired = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
                     let changed = match &self.refract {
-                        Some(cap) => cap.window() != fg,
-                        None => self.refract_attempt.map(|a| a.0) != Some(fg),
+                        Some(cap) => cap.window() != desired,
+                        None => self.refract_attempt.map(|a| a.0) != Some(desired),
                     };
                     if changed {
-                        self.ensure_refraction_capture(&target, fg);
+                        self.ensure_refraction_capture(&target, desired);
                     }
                 }
                 if self.refract.is_some() {

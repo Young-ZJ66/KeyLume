@@ -569,7 +569,6 @@ impl SettingsState {
             cfg.osd.keys.num_lock,
             cfg.osd.keys.scroll_lock,
             cfg.osd.real_glass,
-            cfg.osd.win2d_glass,
         ]
     }
 
@@ -720,24 +719,7 @@ impl SettingsState {
                 self.paint();
             }
             Action::ToggleRealGlass => {
-                let _ = self.apply_config(|cfg| {
-                    let next = !cfg.osd.real_glass;
-                    cfg.osd.real_glass = next;
-                    if next {
-                        cfg.osd.win2d_glass = false;
-                    }
-                });
-                self.sync_toggle_targets();
-                self.paint();
-            }
-            Action::ToggleWin2dGlass => {
-                let _ = self.apply_config(|cfg| {
-                    let next = !cfg.osd.win2d_glass;
-                    cfg.osd.win2d_glass = next;
-                    if next {
-                        cfg.osd.real_glass = false;
-                    }
-                });
+                let _ = self.apply_config(|cfg| cfg.osd.real_glass = !cfg.osd.real_glass);
                 self.sync_toggle_targets();
                 self.paint();
             }
@@ -1236,7 +1218,6 @@ impl SettingsWindow {
                 ToggleAnim::at(true),
                 ToggleAnim::at(true),
                 ToggleAnim::at(true),
-                ToggleAnim::at(false),
                 ToggleAnim::at(false),
             ],
             toggle_timer_active: false,

@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionBackdropBrush, CompositionEffectBrush, Compositor, ContainerVisual, SpriteVisual,
+    CompositionBackdropBrush, Compositor, ContainerVisual, SpriteVisual,
 };
 
 const GLASS_CLASS: PCWSTR = w!("KeyLume.OsdGlass");
@@ -114,10 +114,7 @@ pub struct HostBackdrop {
     _target: DesktopWindowTarget,
     root: ContainerVisual,
     sprite: SpriteVisual,
-    base_brush: CompositionBackdropBrush,
-    effect_brush: Option<CompositionEffectBrush>,
-    win2d_params: Option<(u32, f32)>,
-    win2d_active: bool,
+    _brush: CompositionBackdropBrush,
     dims: (f32, f32),
 }
 
@@ -163,10 +160,7 @@ impl HostBackdrop {
                 _target: target,
                 root,
                 sprite,
-                base_brush: brush,
-                effect_brush: None,
-                win2d_params: None,
-                win2d_active: false,
+                _brush: brush,
                 dims: (0.0, 0.0),
             };
             backdrop.resize(180.0, 140.0, 40.0)?;
@@ -203,52 +197,6 @@ impl HostBackdrop {
             .map_err(|e| format!("设置圆角裁剪失败: {e}"))?;
         self.dims = (width, height);
         Ok(())
-    }
-
-    /// Enables or disables the Win2D GaussianBlur + Saturation effect chain
-    /// applied to the live HostBackdropBrush. Falls back to the plain brush if
-    /// Win2D is unavailable.
-    pub fn set_win2d(&mut self, enabled: bool, blur_percent: u32) -> Result<(), String> {
-        let saturation = 1.1;
-        if !enabled {
-            if self.win2d_active {
-                self.sprite
-                    .SetBrush(&self.base_brush)
-                    .map_err(|e| format!("恢复 HostBackdropBrush 失败: {e}"))?;
-                self.effect_brush = None;
-                self.win2d_params = None;
-                self.win2d_active = false;
-            }
-            return Ok(());
-        }
-        if self.win2d_active && self.win2d_params == Some((blur_percent, saturation)) {
-            return Ok(());
-        }
-        match crate::osd::win2d::build_brush(
-            &self.compositor,
-            &self.base_brush,
-            blur_percent,
-            saturation,
-        ) {
-            Ok(brush) => {
-                self.sprite
-                    .SetBrush(&brush)
-                    .map_err(|e| format!("设置 Win2D 效果画刷失败: {e}"))?;
-                self.effect_brush = Some(brush);
-                self.win2d_params = Some((blur_percent, saturation));
-                self.win2d_active = true;
-                Ok(())
-            }
-            Err(e) => {
-                if self.win2d_active {
-                    let _ = self.sprite.SetBrush(&self.base_brush);
-                    self.effect_brush = None;
-                    self.win2d_params = None;
-                    self.win2d_active = false;
-                }
-                Err(e)
-            }
-        }
     }
 
     /// Applies fade/opacity/scale and blur strength. `opacity` already includes

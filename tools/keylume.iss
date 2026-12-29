@@ -38,7 +38,6 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 [Files]
 Source: "..\target\release\keylume.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\assets\win2d\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\KeyLume"; Filename: "{app}\{#MyAppExeName}"

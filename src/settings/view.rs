@@ -63,7 +63,7 @@ pub enum SliderKind {
     Offset,
 }
 
-pub const TOGGLE_COUNT: usize = 6;
+pub const TOGGLE_COUNT: usize = 5;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ToggleAnim {
@@ -90,7 +90,6 @@ pub fn toggle_slot(action: Action) -> Option<usize> {
         Action::ToggleKey(LockKey::Num) => Some(2),
         Action::ToggleKey(LockKey::Scroll) => Some(3),
         Action::ToggleRealGlass => Some(4),
-        Action::ToggleWin2dGlass => Some(5),
         _ => None,
     }
 }
@@ -107,7 +106,6 @@ pub enum Action {
     Theme(ThemeMode),
     ToggleKey(LockKey),
     ToggleRealGlass,
-    ToggleWin2dGlass,
     Slider(SliderKind),
     ToggleMonitorMenu,
     SelectMonitor(usize),
@@ -159,7 +157,7 @@ pub struct ViewState<'a> {
 pub fn page_content_bottom(page: Page) -> f32 {
     match page {
         Page::General => 188.0,
-        Page::Osd => 1040.0,
+        Page::Osd => 976.0,
         Page::About => 500.0,
     }
 }
@@ -3223,7 +3221,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
 
     // Card 2: appearance with embedded live preview.
     let y = 260.0;
-    let h = 564.0;
+    let h = 516.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.appearance"));
 
@@ -3316,57 +3314,13 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         Action::ToggleRealGlass,
     );
 
-    // Win2D glass row (experimental, no screen capture; blur + saturation).
-    let win2d_cy = y + 304.0;
-    p.row_label(cx + 16.0, win2d_cy, t(lang, "osd.win2d_glass"));
-    let w_label_w = p.text_width(t(lang, "osd.win2d_glass"), 11.5, DWRITE_FONT_WEIGHT_REGULAR);
-    let w_badge_w = (p.text_width(badge, 8.5, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 14.0).max(34.0);
-    let w_bx = cx + 16.0 + w_label_w + 8.0;
-    let w_by = win2d_cy - 8.0;
-    p.fill_round(
-        w_bx,
-        w_by,
-        w_badge_w,
-        16.0,
-        8.0,
-        scale_alpha(p.p.accent, 0.12),
-    );
-    p.stroke_round(
-        w_bx,
-        w_by,
-        w_badge_w,
-        16.0,
-        8.0,
-        scale_alpha(p.p.accent, 0.30),
-        1.0,
-    );
-    p.text(
-        badge,
-        w_bx,
-        w_by,
-        w_badge_w,
-        16.0,
-        8.3,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        p.p.accent_text,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    p.toggle(
-        cx + cw - 16.0 - 42.0,
-        win2d_cy - 12.0,
-        cfg.osd.win2d_glass,
-        Action::ToggleWin2dGlass,
-    );
-
-    p.fill_rect(cx + 16.0, y + 334.0, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 286.0, cw - 32.0, 1.0, p.p.divider);
 
     // Preview header.
     p.text(
         t(lang, "osd.preview"),
         cx + 16.0,
-        y + 340.0,
+        y + 292.0,
         180.0,
         24.0,
         11.5,
@@ -3379,7 +3333,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let live = "LIVE";
     let live_w = p.text_width(live, 8.2, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 18.0;
     let lx = cx + cw - 16.0 - live_w;
-    let ly = y + 344.0;
+    let ly = y + 296.0;
     p.fill_round(lx, ly, live_w, 14.0, 7.0, scale_alpha(p.p.accent, 0.14));
     p.fill_ellipse(lx + 8.0, ly + 7.0, 2.0, 2.0, p.p.accent);
     p.text(
@@ -3397,10 +3351,10 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Preview stage with colorful diagonal backdrop.
-    draw_preview_stage(p, cx + 14.0, y + 372.0, cw - 28.0, 132.0, state);
+    draw_preview_stage(p, cx + 14.0, y + 324.0, cw - 28.0, 132.0, state);
 
     // Preview keys + desktop preview button.
-    let row_y = y + 516.0;
+    let row_y = y + 468.0;
     let preview_keys = [
         (LockKey::Caps, "Caps", Action::PreviewKey(LockKey::Caps)),
         (LockKey::Num, "Num", Action::PreviewKey(LockKey::Num)),
@@ -3429,7 +3383,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Card 3: behavior.
-    let y = 840.0;
+    let y = 792.0;
     let h = 192.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.behavior"));
