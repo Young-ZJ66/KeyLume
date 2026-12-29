@@ -3758,10 +3758,15 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         );
 
         let check_label = t(lang, "action.check_updates");
-        let btn_w = (p.text_width(check_label, 10.5, DWRITE_FONT_WEIGHT_MEDIUM) + 62.0).max(108.0);
+        let text_w = p.text_width(check_label, 10.5, DWRITE_FONT_WEIGHT_MEDIUM);
+        let icon_box = 16.0;
+        let icon_gap = 6.0;
+        let content_w = icon_box + icon_gap + text_w;
+        let btn_w = (content_w + 32.0).max(104.0);
         let btn_h = 32.0;
         let bx = card_x + card_w - 16.0 - btn_w;
         let by = cy - btn_h / 2.0;
+        let content_x = bx + (btn_w - content_w) / 2.0;
         let hovered = p.hovered(Action::CheckUpdates);
         let bg = if hovered {
             scale_alpha(p.p.accent, 0.12)
@@ -3778,9 +3783,9 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         let ic = if hovered { p.p.accent_text } else { p.p.text };
         p.text_font(
             "\u{E72C}",
-            bx + 10.0,
+            content_x,
             by,
-            20.0,
+            icon_box,
             btn_h,
             12.0,
             DWRITE_FONT_WEIGHT_REGULAR,
@@ -3792,9 +3797,9 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         );
         p.text(
             check_label,
-            bx + 34.0,
+            content_x + icon_box + icon_gap,
             by,
-            btn_w - 40.0,
+            text_w + 4.0,
             btn_h,
             10.5,
             DWRITE_FONT_WEIGHT_MEDIUM,
