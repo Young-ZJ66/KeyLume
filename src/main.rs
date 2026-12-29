@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 
-use smartkey::app::{notify_existing_instance, App};
-use smartkey::platform::{acquire_single_instance, log_line};
+use keylume::app::{notify_existing_instance, App};
+use keylume::platform::{acquire_single_instance, log_line};
 
 fn main() {
     let Some(instance) = acquire_single_instance() else {
@@ -14,7 +14,7 @@ fn main() {
             std::process::exit(code);
         }
         Err(err) => {
-            log_line(&format!("SmartKey 启动失败: {err}"));
+            log_line(&format!("KeyLume 启动失败: {err}"));
         }
     }
 }

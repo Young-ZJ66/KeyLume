@@ -32,8 +32,8 @@ pub const WM_APP_RECHECK: u32 = WM_APP + 2;
 pub const WM_APP_TRAY_RESTORE: u32 = WM_APP + 3;
 pub const WM_APP_QUIT: u32 = WM_APP + 4;
 
-const HIDDEN_CLASS: PCWSTR = w!("SmartKey.Hidden");
-const SHOW_SETTINGS_MESSAGE: PCWSTR = w!("SmartKey.ShowSettings");
+const HIDDEN_CLASS: PCWSTR = w!("KeyLume.Hidden");
+const SHOW_SETTINGS_MESSAGE: PCWSTR = w!("KeyLume.ShowSettings");
 const TASKBAR_CREATED_MESSAGE: PCWSTR = w!("TaskbarCreated");
 
 const ID_ENABLE: u32 = 1001;
@@ -84,7 +84,7 @@ fn create_hidden_window() -> Result<HWND, String> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             HIDDEN_CLASS,
-            w!("SmartKey"),
+            w!("KeyLume"),
             WS_OVERLAPPEDWINDOW,
             0,
             0,
@@ -135,7 +135,7 @@ impl App {
             );
         }
 
-        log_line("SmartKey 启动完成");
+        log_line("KeyLume 启动完成");
         trim_working_set();
         Ok(Box::new(Self {
             store,
@@ -171,7 +171,7 @@ impl App {
     }
 
     fn shutdown(&mut self) {
-        log_line("SmartKey 退出");
+        log_line("KeyLume 退出");
         self.tray.remove();
         if let Some(settings) = self.settings.as_mut() {
             settings.force_destroy();

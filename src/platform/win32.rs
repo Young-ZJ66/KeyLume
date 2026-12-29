@@ -31,7 +31,8 @@ use crate::input::{LockStates, VK_CAPITAL};
 const RUN_KEY: PCWSTR = windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const PERSONALIZE_KEY: PCWSTR =
     windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-const APP_VALUE: PCWSTR = windows::core::w!("SmartKey");
+const APP_VALUE: PCWSTR = windows::core::w!("KeyLume");
+const LEGACY_APP_VALUE: PCWSTR = windows::core::w!("SmartKey");
 
 pub fn init_dpi_awareness() {
     unsafe {
@@ -390,6 +391,10 @@ pub fn set_auto_start(enabled: bool) -> Result<(), String> {
                 return Err(format!("无法打开开机自启注册表项 (错误 {})", err.0));
             }
             let err = RegSetValueExW(hkey, APP_VALUE, None, REG_SZ, Some(bytes));
+            if err == ERROR_SUCCESS {
+                // Clean up the auto-start entry created by older SmartKey builds.
+                let _ = RegDeleteValueW(hkey, LEGACY_APP_VALUE);
+            }
             let _ = RegCloseKey(hkey);
             if err != ERROR_SUCCESS {
                 return Err(format!("写入开机自启配置失败 (错误 {})", err.0));
@@ -401,6 +406,7 @@ pub fn set_auto_start(enabled: bool) -> Result<(), String> {
                 return Ok(());
             }
             let err = RegDeleteValueW(hkey, APP_VALUE);
+            let _ = RegDeleteValueW(hkey, LEGACY_APP_VALUE);
             let _ = RegCloseKey(hkey);
             if err != ERROR_SUCCESS && err != windows::Win32::Foundation::ERROR_FILE_NOT_FOUND {
                 return Err(format!("移除开机自启配置失败 (错误 {})", err.0));
@@ -419,7 +425,7 @@ pub struct SingleInstance {
 pub fn acquire_single_instance() -> Option<SingleInstance> {
     unsafe {
         let handle =
-            CreateMutexW(None, false, windows::core::w!("Local\\SmartKey.Singleton")).ok()?;
+            CreateMutexW(None, false, windows::core::w!("Local\\KeyLume.Singleton")).ok()?;
         let already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
         if already_exists {
             return None;
@@ -445,7 +451,7 @@ pub fn log_line(message: &str) {
     let base = crate::config::config_path();
     let dir = base.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let _ = std::fs::create_dir_all(&dir);
-    let log_path = dir.join("smartkey.log");
+    let log_path = dir.join("keylume.log");
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

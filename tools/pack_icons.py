@@ -34,8 +34,8 @@ def main():
         raise SystemExit("usage: pack_icons.py <normal.json> <paused.json> <out_dir>")
     normal_json, paused_json, out_dir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     out_dir.mkdir(parents=True, exist_ok=True)
-    pack(json.loads(normal_json.read_text(encoding="utf-8-sig")), out_dir / "smartkey.ico")
-    pack(json.loads(paused_json.read_text(encoding="utf-8-sig")), out_dir / "smartkey-paused.ico")
+    pack(json.loads(normal_json.read_text(encoding="utf-8-sig")), out_dir / "keylume.ico")
+    pack(json.loads(paused_json.read_text(encoding="utf-8-sig")), out_dir / "keylume-paused.ico")
 
 
 if __name__ == "__main__":

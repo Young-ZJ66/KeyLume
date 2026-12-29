@@ -209,15 +209,15 @@ const EN: &[(&str, &str)] = &[
     ("tray.resume", "Resume OSD"),
     ("tray.settings", "Settings…"),
     ("tray.autostart", "Start with Windows"),
-    ("tray.about", "About SmartKey"),
+    ("tray.about", "About KeyLume"),
     ("tray.exit", "Exit"),
-    ("tray.tip_running", "SmartKey {version} · OSD running"),
-    ("tray.tip_paused", "SmartKey {version} · Paused"),
-    ("tray.tip_paused_remaining", "SmartKey {version} · Paused ({minutes} min left)"),
+    ("tray.tip_running", "KeyLume {version} · OSD running"),
+    ("tray.tip_paused", "KeyLume {version} · Paused"),
+    ("tray.tip_paused_remaining", "KeyLume {version} · Paused ({minutes} min left)"),
     ("about.desc", "Lightweight, fast lock-key OSD for Windows 11"),
     (
         "about.body",
-        "SmartKey {version}\n\nLightweight, fast lock-key OSD for Windows 11.\n\n• Native glass OSD\n• Global Caps Lock / Num Lock / Scroll Lock monitoring\n• Virtually zero performance impact\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\nLightweight, fast lock-key OSD for Windows 11.\n\n• Native glass OSD\n• Global Caps Lock / Num Lock / Scroll Lock monitoring\n• Virtually zero performance impact\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "Configuration reset"),
     (
@@ -288,18 +288,18 @@ const ZH_CN: &[(&str, &str)] = &[
     ("tray.resume", "恢复提示"),
     ("tray.settings", "设置…"),
     ("tray.autostart", "开机自启"),
-    ("tray.about", "关于 SmartKey"),
+    ("tray.about", "关于 KeyLume"),
     ("tray.exit", "退出"),
-    ("tray.tip_running", "SmartKey {version} · 锁键提示运行中"),
-    ("tray.tip_paused", "SmartKey {version} · 已暂停"),
+    ("tray.tip_running", "KeyLume {version} · 锁键提示运行中"),
+    ("tray.tip_paused", "KeyLume {version} · 已暂停"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · 已暂停（剩余 {minutes} 分钟）",
+        "KeyLume {version} · 已暂停（剩余 {minutes} 分钟）",
     ),
     ("about.desc", "轻量、快速的 Windows 11 锁键提示工具"),
     (
         "about.body",
-        "SmartKey {version}\n\n轻量、快速的 Windows 11 锁键提示工具。\n\n• 原生玻璃质感 OSD\n• 全局监听 Caps Lock / Num Lock / Scroll Lock\n• 对性能几乎零影响\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\n轻量、快速的 Windows 11 锁键提示工具。\n\n• 原生玻璃质感 OSD\n• 全局监听 Caps Lock / Num Lock / Scroll Lock\n• 对性能几乎零影响\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "配置已重置"),
     ("notify.config_reset_body", "配置文件无效，已恢复默认设置"),
@@ -367,18 +367,18 @@ const ZH_TW: &[(&str, &str)] = &[
     ("tray.resume", "恢復提示"),
     ("tray.settings", "設定…"),
     ("tray.autostart", "開機自啟"),
-    ("tray.about", "關於 SmartKey"),
+    ("tray.about", "關於 KeyLume"),
     ("tray.exit", "結束"),
-    ("tray.tip_running", "SmartKey {version} · 鎖鍵提示執行中"),
-    ("tray.tip_paused", "SmartKey {version} · 已暫停"),
+    ("tray.tip_running", "KeyLume {version} · 鎖鍵提示執行中"),
+    ("tray.tip_paused", "KeyLume {version} · 已暫停"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · 已暫停（剩餘 {minutes} 分鐘）",
+        "KeyLume {version} · 已暫停（剩餘 {minutes} 分鐘）",
     ),
     ("about.desc", "輕量、快速的 Windows 11 鎖鍵提示工具"),
     (
         "about.body",
-        "SmartKey {version}\n\n輕量、快速的 Windows 11 鎖鍵提示工具。\n\n• 原生玻璃質感 OSD\n• 全域監聽 Caps Lock / Num Lock / Scroll Lock\n• 對效能幾乎零影響\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\n輕量、快速的 Windows 11 鎖鍵提示工具。\n\n• 原生玻璃質感 OSD\n• 全域監聽 Caps Lock / Num Lock / Scroll Lock\n• 對效能幾乎零影響\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "設定已重設"),
     ("notify.config_reset_body", "設定檔無效，已恢復預設設定"),
@@ -449,13 +449,13 @@ const JA: &[(&str, &str)] = &[
     ("tray.resume", "表示を再開"),
     ("tray.settings", "設定…"),
     ("tray.autostart", "スタートアップに登録"),
-    ("tray.about", "SmartKey について"),
+    ("tray.about", "KeyLume について"),
     ("tray.exit", "終了"),
-    ("tray.tip_running", "SmartKey {version} · OSD 実行中"),
-    ("tray.tip_paused", "SmartKey {version} · 一時停止中"),
+    ("tray.tip_running", "KeyLume {version} · OSD 実行中"),
+    ("tray.tip_paused", "KeyLume {version} · 一時停止中"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · 一時停止中（残り {minutes} 分）",
+        "KeyLume {version} · 一時停止中（残り {minutes} 分）",
     ),
     (
         "about.desc",
@@ -463,7 +463,7 @@ const JA: &[(&str, &str)] = &[
     ),
     (
         "about.body",
-        "SmartKey {version}\n\nWindows 11 向けの軽量で高速なロックキー OSD。\n\n• ネイティブのガラス調 OSD\n• Caps Lock / Num Lock / Scroll Lock をグローバル監視\n• パフォーマンスへの影響はほぼゼロ\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\nWindows 11 向けの軽量で高速なロックキー OSD。\n\n• ネイティブのガラス調 OSD\n• Caps Lock / Num Lock / Scroll Lock をグローバル監視\n• パフォーマンスへの影響はほぼゼロ\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "設定をリセットしました"),
     (
@@ -537,13 +537,13 @@ const KO: &[(&str, &str)] = &[
     ("tray.resume", "OSD 다시 시작"),
     ("tray.settings", "설정…"),
     ("tray.autostart", "시작 시 실행"),
-    ("tray.about", "SmartKey 정보"),
+    ("tray.about", "KeyLume 정보"),
     ("tray.exit", "종료"),
-    ("tray.tip_running", "SmartKey {version} · OSD 실행 중"),
-    ("tray.tip_paused", "SmartKey {version} · 일시 중지됨"),
+    ("tray.tip_running", "KeyLume {version} · OSD 실행 중"),
+    ("tray.tip_paused", "KeyLume {version} · 일시 중지됨"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · 일시 중지됨 ({minutes}분 남음)",
+        "KeyLume {version} · 일시 중지됨 ({minutes}분 남음)",
     ),
     (
         "about.desc",
@@ -551,7 +551,7 @@ const KO: &[(&str, &str)] = &[
     ),
     (
         "about.body",
-        "SmartKey {version}\n\nWindows 11용 가볍고 빠른 잠금 키 OSD.\n\n• 네이티브 유리 OSD\n• Caps Lock / Num Lock / Scroll Lock 전역 감시\n• 성능 영향 거의 없음\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\nWindows 11용 가볍고 빠른 잠금 키 OSD.\n\n• 네이티브 유리 OSD\n• Caps Lock / Num Lock / Scroll Lock 전역 감시\n• 성능 영향 거의 없음\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "설정 초기화됨"),
     (
@@ -628,13 +628,13 @@ const DE: &[(&str, &str)] = &[
     ("tray.resume", "OSD fortsetzen"),
     ("tray.settings", "Einstellungen…"),
     ("tray.autostart", "Mit Windows starten"),
-    ("tray.about", "Über SmartKey"),
+    ("tray.about", "Über KeyLume"),
     ("tray.exit", "Beenden"),
-    ("tray.tip_running", "SmartKey {version} · OSD aktiv"),
-    ("tray.tip_paused", "SmartKey {version} · Pausiert"),
+    ("tray.tip_running", "KeyLume {version} · OSD aktiv"),
+    ("tray.tip_paused", "KeyLume {version} · Pausiert"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · Pausiert ({minutes} Min. übrig)",
+        "KeyLume {version} · Pausiert ({minutes} Min. übrig)",
     ),
     (
         "about.desc",
@@ -642,7 +642,7 @@ const DE: &[(&str, &str)] = &[
     ),
     (
         "about.body",
-        "SmartKey {version}\n\nLeichtes, schnelles Lock-Tasten-OSD für Windows 11.\n\n• Natives Glas-OSD\n• Globale Überwachung von Caps Lock / Num Lock / Scroll Lock\n• Nahezu kein Leistungseinfluss\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\nLeichtes, schnelles Lock-Tasten-OSD für Windows 11.\n\n• Natives Glas-OSD\n• Globale Überwachung von Caps Lock / Num Lock / Scroll Lock\n• Nahezu kein Leistungseinfluss\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "Konfiguration zurückgesetzt"),
     (
@@ -719,13 +719,13 @@ const FR: &[(&str, &str)] = &[
     ("tray.resume", "Reprendre l'OSD"),
     ("tray.settings", "Paramètres…"),
     ("tray.autostart", "Démarrage automatique"),
-    ("tray.about", "À propos de SmartKey"),
+    ("tray.about", "À propos de KeyLume"),
     ("tray.exit", "Quitter"),
-    ("tray.tip_running", "SmartKey {version} · OSD actif"),
-    ("tray.tip_paused", "SmartKey {version} · En pause"),
+    ("tray.tip_running", "KeyLume {version} · OSD actif"),
+    ("tray.tip_paused", "KeyLume {version} · En pause"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · En pause ({minutes} min restantes)",
+        "KeyLume {version} · En pause ({minutes} min restantes)",
     ),
     (
         "about.desc",
@@ -733,7 +733,7 @@ const FR: &[(&str, &str)] = &[
     ),
     (
         "about.body",
-        "SmartKey {version}\n\nOSD léger et rapide pour les touches de verrouillage sous Windows 11.\n\n• OSD en verre natif\n• Surveillance globale de Caps Lock / Num Lock / Scroll Lock\n• Impact négligeable sur les performances\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\nOSD léger et rapide pour les touches de verrouillage sous Windows 11.\n\n• OSD en verre natif\n• Surveillance globale de Caps Lock / Num Lock / Scroll Lock\n• Impact négligeable sur les performances\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "Configuration réinitialisée"),
     (
@@ -810,13 +810,13 @@ const ES: &[(&str, &str)] = &[
     ("tray.resume", "Reanudar OSD"),
     ("tray.settings", "Configuración…"),
     ("tray.autostart", "Inicio automático"),
-    ("tray.about", "Acerca de SmartKey"),
+    ("tray.about", "Acerca de KeyLume"),
     ("tray.exit", "Salir"),
-    ("tray.tip_running", "SmartKey {version} · OSD activo"),
-    ("tray.tip_paused", "SmartKey {version} · En pausa"),
+    ("tray.tip_running", "KeyLume {version} · OSD activo"),
+    ("tray.tip_paused", "KeyLume {version} · En pausa"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · En pausa ({minutes} min restantes)",
+        "KeyLume {version} · En pausa ({minutes} min restantes)",
     ),
     (
         "about.desc",
@@ -824,7 +824,7 @@ const ES: &[(&str, &str)] = &[
     ),
     (
         "about.body",
-        "SmartKey {version}\n\nOSD ligero y rápido para las teclas de bloqueo en Windows 11.\n\n• OSD de cristal nativo\n• Supervisión global de Caps Lock / Num Lock / Scroll Lock\n• Impacto casi nulo en el rendimiento\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\nOSD ligero y rápido para las teclas de bloqueo en Windows 11.\n\n• OSD de cristal nativo\n• Supervisión global de Caps Lock / Num Lock / Scroll Lock\n• Impacto casi nulo en el rendimiento\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "Configuración restablecida"),
     (
@@ -901,13 +901,13 @@ const PT_BR: &[(&str, &str)] = &[
     ("tray.resume", "Retomar OSD"),
     ("tray.settings", "Configurações…"),
     ("tray.autostart", "Iniciar automaticamente"),
-    ("tray.about", "Sobre o SmartKey"),
+    ("tray.about", "Sobre o KeyLume"),
     ("tray.exit", "Sair"),
-    ("tray.tip_running", "SmartKey {version} · OSD em execução"),
-    ("tray.tip_paused", "SmartKey {version} · Pausado"),
+    ("tray.tip_running", "KeyLume {version} · OSD em execução"),
+    ("tray.tip_paused", "KeyLume {version} · Pausado"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · Pausado ({minutes} min restantes)",
+        "KeyLume {version} · Pausado ({minutes} min restantes)",
     ),
     (
         "about.desc",
@@ -915,7 +915,7 @@ const PT_BR: &[(&str, &str)] = &[
     ),
     (
         "about.body",
-        "SmartKey {version}\n\nOSD leve e rápido para teclas de bloqueio no Windows 11.\n\n• OSD de vidro nativo\n• Monitoramento global de Caps Lock / Num Lock / Scroll Lock\n• Impacto quase nulo no desempenho\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\nOSD leve e rápido para teclas de bloqueio no Windows 11.\n\n• OSD de vidro nativo\n• Monitoramento global de Caps Lock / Num Lock / Scroll Lock\n• Impacto quase nulo no desempenho\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "Configuração redefinida"),
     (
@@ -992,13 +992,13 @@ const IT: &[(&str, &str)] = &[
     ("tray.resume", "Riprendi OSD"),
     ("tray.settings", "Impostazioni…"),
     ("tray.autostart", "Avvio automatico"),
-    ("tray.about", "Informazioni su SmartKey"),
+    ("tray.about", "Informazioni su KeyLume"),
     ("tray.exit", "Esci"),
-    ("tray.tip_running", "SmartKey {version} · OSD attivo"),
-    ("tray.tip_paused", "SmartKey {version} · In pausa"),
+    ("tray.tip_running", "KeyLume {version} · OSD attivo"),
+    ("tray.tip_paused", "KeyLume {version} · In pausa"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · In pausa ({minutes} min rimasti)",
+        "KeyLume {version} · In pausa ({minutes} min rimasti)",
     ),
     (
         "about.desc",
@@ -1006,7 +1006,7 @@ const IT: &[(&str, &str)] = &[
     ),
     (
         "about.body",
-        "SmartKey {version}\n\nOSD leggero e veloce per i tasti di blocco su Windows 11.\n\n• OSD in vetro nativo\n• Monitoraggio globale di Caps Lock / Num Lock / Scroll Lock\n• Impatto quasi nullo sulle prestazioni\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\nOSD leggero e veloce per i tasti di blocco su Windows 11.\n\n• OSD in vetro nativo\n• Monitoraggio globale di Caps Lock / Num Lock / Scroll Lock\n• Impatto quasi nullo sulle prestazioni\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "Configurazione reimpostata"),
     (
@@ -1083,13 +1083,13 @@ const RU: &[(&str, &str)] = &[
     ("tray.resume", "Возобновить OSD"),
     ("tray.settings", "Настройки…"),
     ("tray.autostart", "Автозапуск"),
-    ("tray.about", "О SmartKey"),
+    ("tray.about", "О KeyLume"),
     ("tray.exit", "Выход"),
-    ("tray.tip_running", "SmartKey {version} · OSD работает"),
-    ("tray.tip_paused", "SmartKey {version} · Пауза"),
+    ("tray.tip_running", "KeyLume {version} · OSD работает"),
+    ("tray.tip_paused", "KeyLume {version} · Пауза"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · Пауза (осталось {minutes} мин)",
+        "KeyLume {version} · Пауза (осталось {minutes} мин)",
     ),
     (
         "about.desc",
@@ -1097,7 +1097,7 @@ const RU: &[(&str, &str)] = &[
     ),
     (
         "about.body",
-        "SmartKey {version}\n\nЛёгкий и быстрый OSD для клавиш блокировки в Windows 11.\n\n• Нативное стеклянное OSD\n• Глобальное отслеживание Caps Lock / Num Lock / Scroll Lock\n• Практически нулевое влияние на производительность\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\nЛёгкий и быстрый OSD для клавиш блокировки в Windows 11.\n\n• Нативное стеклянное OSD\n• Глобальное отслеживание Caps Lock / Num Lock / Scroll Lock\n• Практически нулевое влияние на производительность\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "Настройки сброшены"),
     (
@@ -1174,13 +1174,13 @@ const VI: &[(&str, &str)] = &[
     ("tray.resume", "Tiếp tục OSD"),
     ("tray.settings", "Cài đặt…"),
     ("tray.autostart", "Khởi động cùng Windows"),
-    ("tray.about", "Giới thiệu SmartKey"),
+    ("tray.about", "Giới thiệu KeyLume"),
     ("tray.exit", "Thoát"),
-    ("tray.tip_running", "SmartKey {version} · OSD đang chạy"),
-    ("tray.tip_paused", "SmartKey {version} · Đã tạm dừng"),
+    ("tray.tip_running", "KeyLume {version} · OSD đang chạy"),
+    ("tray.tip_paused", "KeyLume {version} · Đã tạm dừng"),
     (
         "tray.tip_paused_remaining",
-        "SmartKey {version} · Đã tạm dừng (còn {minutes} phút)",
+        "KeyLume {version} · Đã tạm dừng (còn {minutes} phút)",
     ),
     (
         "about.desc",
@@ -1188,7 +1188,7 @@ const VI: &[(&str, &str)] = &[
     ),
     (
         "about.body",
-        "SmartKey {version}\n\nOSD nhẹ và nhanh cho phím khóa trên Windows 11.\n\n• OSD kính gốc\n• Theo dõi toàn cục Caps Lock / Num Lock / Scroll Lock\n• Ảnh hưởng hiệu năng gần như bằng không\n\nhttps://github.com/Young-ZJ66/SmartKey",
+        "KeyLume {version}\n\nOSD nhẹ và nhanh cho phím khóa trên Windows 11.\n\n• OSD kính gốc\n• Theo dõi toàn cục Caps Lock / Num Lock / Scroll Lock\n• Ảnh hưởng hiệu năng gần như bằng không\n\nhttps://github.com/Young-ZJ66/KeyLume",
     ),
     ("notify.config_reset_title", "Đã đặt lại cấu hình"),
     (

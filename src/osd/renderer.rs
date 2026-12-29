@@ -72,7 +72,7 @@ pub const WM_APP_OSD_SHOW: u32 = WM_APP + 10;
 pub const WM_APP_OSD_CONFIG: u32 = WM_APP + 11;
 pub const WM_APP_OSD_QUIT: u32 = WM_APP + 12;
 
-const CLASS_NAME: PCWSTR = w!("SmartKey.Osd");
+const CLASS_NAME: PCWSTR = w!("KeyLume.Osd");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
@@ -1150,7 +1150,7 @@ fn create_osd_window(hinstance: windows::Win32::Foundation::HINSTANCE) -> Result
                 | WS_EX_TRANSPARENT
                 | WS_EX_NOREDIRECTIONBITMAP,
             CLASS_NAME,
-            w!("SmartKey OSD"),
+            w!("KeyLume OSD"),
             WS_POPUP,
             0,
             0,
@@ -1225,7 +1225,7 @@ impl Drop for RenderHandle {
 pub fn spawn_render_thread(store: Arc<ConfigStore>) -> Result<RenderHandle, String> {
     let (tx, rx) = mpsc::channel::<Result<isize, String>>();
     let join = thread::Builder::new()
-        .name("SmartKey.Render".to_string())
+        .name("KeyLume.Render".to_string())
         .spawn(move || match RenderThread::new(store) {
             Ok(mut renderer) => {
                 let hwnd = renderer.hwnd.0 as isize;

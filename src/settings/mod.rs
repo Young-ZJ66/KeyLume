@@ -78,7 +78,7 @@ use view::{
     WINDOW_H, WINDOW_W,
 };
 
-const CLASS_NAME: PCWSTR = w!("SmartKey.Settings");
+const CLASS_NAME: PCWSTR = w!("KeyLume.Settings");
 const TOAST_TIMER_ID: usize = 1;
 const TOGGLE_TIMER_ID: usize = 2;
 const UPDATE_TIMER_ID: usize = 3;
@@ -738,10 +738,10 @@ impl SettingsState {
                 }
             }
             Action::OpenGithub => {
-                open_url("https://github.com/Young-ZJ66/SmartKey");
+                open_url("https://github.com/Young-ZJ66/KeyLume");
             }
             Action::OpenFeedback => {
-                open_url("https://github.com/Young-ZJ66/SmartKey/issues");
+                open_url("https://github.com/Young-ZJ66/KeyLume/issues");
             }
             Action::CheckUpdates => {
                 if !self.checking_update {
@@ -1149,7 +1149,7 @@ impl SettingsWindow {
             CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
                 CLASS_NAME,
-                w!("SmartKey 设置"),
+                w!("KeyLume 设置"),
                 WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
                 x,
                 y,

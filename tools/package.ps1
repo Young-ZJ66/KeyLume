@@ -45,21 +45,21 @@ if (-not $Iscc -or -not (Test-Path $Iscc)) {
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
-& $Iscc "/DMyAppVersion=$version" (Join-Path $root "tools\smartkey.iss")
+& $Iscc "/DMyAppVersion=$version" (Join-Path $root "tools\keylume.iss")
 if ($LASTEXITCODE -ne 0) {
     throw "Inno Setup compilation failed"
 }
 
-$stage = Join-Path $dist "portable\SmartKey"
+$stage = Join-Path $dist "portable\KeyLume"
 if (Test-Path (Join-Path $dist "portable")) {
     Remove-Item -Recurse -Force (Join-Path $dist "portable")
 }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
-Copy-Item (Join-Path $root "target\release\smartkey.exe") (Join-Path $stage "smartkey.exe")
+Copy-Item (Join-Path $root "target\release\keylume.exe") (Join-Path $stage "keylume.exe")
 Copy-Item (Join-Path $root "README.md") (Join-Path $stage "README.md")
 New-Item -ItemType File -Path (Join-Path $stage "portable.flag") | Out-Null
 
-$zip = Join-Path $dist "SmartKey-$version-portable.zip"
+$zip = Join-Path $dist "KeyLume-$version-portable.zip"
 if (Test-Path $zip) {
     Remove-Item -Force $zip
 }
@@ -67,5 +67,5 @@ Compress-Archive -Path $stage -DestinationPath $zip
 Remove-Item -Recurse -Force (Join-Path $dist "portable")
 
 Write-Host "Packaged:"
-Write-Host "  Installer: $(Join-Path $dist "SmartKey-$version-setup.exe")"
+Write-Host "  Installer: $(Join-Path $dist "KeyLume-$version-setup.exe")"
 Write-Host "  Portable:  $zip"

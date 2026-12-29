@@ -1,5 +1,5 @@
 [package]
-name = "smartkey"
+name = "keylume"
 version = "0.1.0"
 edition = "2021"
 description = "Lightweight keyboard lock OSD for Windows 11"

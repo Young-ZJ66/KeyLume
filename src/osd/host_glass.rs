@@ -23,7 +23,7 @@ use windows::UI::Composition::{
     CompositionBackdropBrush, Compositor, ContainerVisual, SpriteVisual,
 };
 
-const GLASS_CLASS: PCWSTR = w!("SmartKey.OsdGlass");
+const GLASS_CLASS: PCWSTR = w!("KeyLume.OsdGlass");
 
 unsafe extern "system" fn glass_wnd_proc(
     hwnd: HWND,
@@ -74,7 +74,7 @@ pub fn create_glass_window(hinstance: HINSTANCE) -> Result<HWND, String> {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
             GLASS_CLASS,
-            w!("SmartKey OSD Glass"),
+            w!("KeyLume OSD Glass"),
             WS_POPUP,
             0,
             0,

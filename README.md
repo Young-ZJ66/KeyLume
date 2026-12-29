@@ -1,6 +1,6 @@
-# SmartKey
+# KeyLume
 
-SmartKey 是一款面向 Windows 11 的轻量级键盘状态提示工具：按下 Caps Lock / Num Lock / Scroll Lock 时，在屏幕底部居中显示通透的毛玻璃 OSD，并提供系统托盘与原生自绘设置窗口。
+KeyLume 是一款面向 Windows 11 的轻量级键盘状态提示工具：按下 Caps Lock / Num Lock / Scroll Lock 时，在屏幕底部居中显示通透的毛玻璃 OSD，并提供系统托盘与原生自绘设置窗口。
 
 ## 当前状态（V1）
 
@@ -22,7 +22,7 @@ SmartKey 是一款面向 Windows 11 的轻量级键盘状态提示工具：按�
 cargo build --release
 ```
 
-产物：`target\release\smartkey.exe`（静态 CRT，由 `.cargo/config.toml` 启用 `+crt-static`）。
+产物：`target\release\keylume.exe`（静态 CRT，由 `.cargo/config.toml` 启用 `+crt-static`）。
 
 ```powershell
 cargo test
@@ -32,11 +32,11 @@ cargo run --release
 
 ## 运行与配置
 
-- 启动后常驻系统托盘；双击托盘图标或再次运行 `smartkey.exe` 打开设置窗口。
-- 配置文件：`%APPDATA%\SmartKey\config.json`；损坏的配置会备份为 `config.bad-<时间戳>.json` 并回退默认值；越界参数自动钳制并回写；旧版显示器策略字段自动迁移到主屏。
+- 启动后常驻系统托盘；双击托盘图标或再次运行 `keylume.exe` 打开设置窗口。
+- 配置文件：`%APPDATA%\KeyLume\config.json`；损坏的配置会备份为 `config.bad-<时间戳>.json` 并回退默认值；越界参数自动钳制并回写；旧版显示器策略字段自动迁移到主屏。
 - 主要配置：`general.reducedMotion`（默认 `false`）、`general.language`（默认 `zh-CN`）、`osd.blurPercent`（0~100，默认 50，控制 HostBackdropBrush 模糊叠入强度，0 为不模糊）、`osd.monitor`（实际显示器设备名，空字符串表示主屏）。
-- 便携模式：在 `smartkey.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
-- 日志：`%APPDATA%\SmartKey\smartkey.log`。
+- 便携模式：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
+- 日志：`%APPDATA%\KeyLume\keylume.log`。
 
 ## 打包
 
@@ -46,8 +46,8 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 
 输出到 `dist\`：
 
-- `SmartKey-<version>-setup.exe`：Inno Setup 安装包（需要 Inno Setup 6）。
-- `SmartKey-<version>-portable.zip`：便携版（含 `portable.flag`）。
+- `KeyLume-<version>-setup.exe`：Inno Setup 安装包（需要 Inno Setup 6）。
+- `KeyLume-<version>-portable.zip`：便携版（含 `portable.flag`）。
 
 ## 项目结构
 
@@ -72,7 +72,7 @@ docs/            需求规格说明书、技术方案设计
 
 - [需求规格说明书](docs/01-需求规格说明书.md)
 - [技术方案设计](docs/02-技术方案设计.md)
-- [视觉稿](原型/SmartKey-视觉稿.html)
+- [视觉稿](原型/KeyLume-视觉稿.html)
 
 ## 文档中的后续规划
 

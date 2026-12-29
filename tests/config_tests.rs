@@ -1,10 +1,10 @@
 use std::fs;
 
-use smartkey::config::{Config, ConfigStore};
+use keylume::config::{Config, ConfigStore};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "smartkey-test-{}-{}-{}",
+        "keylume-test-{}-{}-{}",
         name,
         std::process::id(),
         std::time::SystemTime::now()
@@ -74,7 +74,7 @@ fn missing_fields_keep_defaults_and_out_of_range_are_clamped() {
     // Missing fields filled from defaults.
     assert!(cfg.osd.keys.num_lock);
     assert_eq!(cfg.osd.blur_percent, 50);
-    assert_eq!(cfg.osd.theme, smartkey::config::ThemeMode::System);
+    assert_eq!(cfg.osd.theme, keylume::config::ThemeMode::System);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -88,7 +88,7 @@ fn update_persists_atomically_and_roundtrips() {
         .update(|cfg| {
             cfg.osd.duration_ms = 1500;
             cfg.osd.scale = 1.25;
-            cfg.osd.theme = smartkey::config::ThemeMode::Dark;
+            cfg.osd.theme = keylume::config::ThemeMode::Dark;
         })
         .expect("save succeeds");
     assert_eq!(updated.osd.duration_ms, 1500);
@@ -101,7 +101,7 @@ fn update_persists_atomically_and_roundtrips() {
     assert_eq!(reloaded.snapshot().osd.scale, 1.25);
     assert_eq!(
         reloaded.snapshot().osd.theme,
-        smartkey::config::ThemeMode::Dark
+        keylume::config::ThemeMode::Dark
     );
 
     let _ = fs::remove_dir_all(dir);

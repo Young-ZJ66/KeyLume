@@ -26,7 +26,15 @@ pub fn config_path() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("SmartKey").join("config.json")
+    let dir = base.join("KeyLume");
+    let path = dir.join("config.json");
+    // One-time migration from the old SmartKey config location.
+    let legacy = base.join("SmartKey").join("config.json");
+    if !path.exists() && legacy.exists() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::copy(&legacy, &path);
+    }
+    path
 }
 
 impl ConfigStore {

@@ -1265,7 +1265,7 @@ fn draw_app_mark(p: &Painter<'_>, x: f32, y: f32, size: f32, _radius: f32) {
 fn draw_titlebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
     draw_app_mark(p, 18.0, 10.0, 24.0, 7.0);
     p.text(
-        "SmartKey",
+        "KeyLume",
         50.0,
         10.0,
         120.0,
@@ -1277,7 +1277,7 @@ fn draw_titlebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     );
-    let name_w = p.text_width("SmartKey", 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    let name_w = p.text_width("KeyLume", 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     let sub_x = 50.0 + name_w + 10.0;
     p.fill_rect(sub_x, 15.0, 1.0, 14.0, p.p.divider);
     p.text(

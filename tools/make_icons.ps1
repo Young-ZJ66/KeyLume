@@ -92,7 +92,7 @@ function Draw-Icon {
 }
 
 $sizes = @(16, 20, 24, 32, 40, 48, 64, 256)
-$tmp = Join-Path $env:TEMP ("smartkey-icon-" + [Guid]::NewGuid().ToString("N"))
+$tmp = Join-Path $env:TEMP ("keylume-icon-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmp | Out-Null
 
 foreach ($mode in @("normal", "paused")) {

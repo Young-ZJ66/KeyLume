@@ -1,3 +1,3 @@
 fn main() {
-    let _ = embed_resource::compile("assets/smartkey.rc", embed_resource::NONE);
+    let _ = embed_resource::compile("assets/keylume.rc", embed_resource::NONE);
 }

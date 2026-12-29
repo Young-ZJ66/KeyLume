@@ -1,5 +1,5 @@
-use smartkey::config::{Config, ThemeMode};
-use smartkey::input::{LockKey, LockStateMachine, LockStates, VK_CAPITAL};
+use keylume::config::{Config, ThemeMode};
+use keylume::input::{LockKey, LockStateMachine, LockStates, VK_CAPITAL};
 
 #[test]
 fn lock_key_mapping_is_stable() {
