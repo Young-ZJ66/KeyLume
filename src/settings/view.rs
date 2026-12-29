@@ -4,7 +4,8 @@ use windows::core::{w, Interface, PCWSTR};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::{
     ID2D1SimplifiedGeometrySink, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_WINDING, D2D1_GRADIENT_STOP, D2D_RECT_F,
+    D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_ALTERNATE, D2D1_FILL_MODE_WINDING, D2D1_GRADIENT_STOP,
+    D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, ID2D1DeviceContext, ID2D1Geometry, ID2D1GradientStopCollection,
@@ -2092,12 +2093,20 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         radiusY: mr,
     };
 
-    // Apply the user opacity to the whole preview card through a D2D layer.
+    let stage_bounds = D2D_RECT_F {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    };
+
+    // Apply the user opacity to the whole preview card (including its outer
+    // shadow, matching the real OSD window where root opacity covers both).
     let card_layer_ready = unsafe {
         match p.ctx.CreateLayer(None).ok() {
             Some(layer) => {
                 let params = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: base_card.rect,
+                    contentBounds: stage_bounds,
                     geometricMask: ManuallyDrop::new(None),
                     maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                     maskTransform: Matrix3x2::identity(),
@@ -2113,6 +2122,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     };
 
     // Outer box-shadows approximating the CSS reference behind the mini card.
+    // Like the real OSD, clip them to the area *outside* the rounded card so
+    // the shadow never darkens the transparent glass interior.
     {
         let cs = card_scale;
         let pass = |blur: f32, offset_y: f32, spread: f32, alpha: f32, layers: usize| {
@@ -2135,8 +2146,51 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
                 );
             }
         };
-        pass(8.0 * cs, 3.0 * cs, -cs, 0.10, 12);
-        pass(4.0 * cs, 1.0 * cs, 0.0, 0.14, 10);
+        let factory = unsafe { p.ctx.GetFactory().ok() };
+        let shadow_layer = unsafe { p.ctx.CreateLayer(None).ok() };
+        let mut clipped = false;
+        if let (Some(factory), Some(shadow_layer)) = (factory, shadow_layer) {
+            let win_geom = unsafe { factory.CreateRectangleGeometry(&stage_bounds) }
+                .ok()
+                .and_then(|g| g.cast::<ID2D1Geometry>().ok());
+            let card_geom = unsafe { factory.CreateRoundedRectangleGeometry(&base_card) }
+                .ok()
+                .and_then(|g| g.cast::<ID2D1Geometry>().ok());
+            if let (Some(win_geom), Some(card_geom)) = (win_geom, card_geom) {
+                if let Some(group) = unsafe {
+                    factory.CreateGeometryGroup(
+                        D2D1_FILL_MODE_ALTERNATE,
+                        &[Some(win_geom), Some(card_geom)],
+                    )
+                }
+                .ok()
+                .and_then(|g| g.cast::<ID2D1Geometry>().ok())
+                {
+                    let params = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: stage_bounds,
+                        geometricMask: ManuallyDrop::new(Some(group)),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: Matrix3x2::identity(),
+                        opacity: 1.0,
+                        opacityBrush: ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                    };
+                    unsafe {
+                        p.ctx.PushLayer(&params, &shadow_layer);
+                    }
+                    pass(8.0 * cs, 3.0 * cs, -cs, 0.10, 18);
+                    pass(4.0 * cs, 1.0 * cs, 0.0, 0.14, 18);
+                    unsafe {
+                        p.ctx.PopLayer();
+                    }
+                    clipped = true;
+                }
+            }
+        }
+        if !clipped {
+            pass(8.0 * cs, 3.0 * cs, -cs, 0.10, 18);
+            pass(4.0 * cs, 1.0 * cs, 0.0, 0.14, 18);
+        }
     }
 
     // Card background layers.
