@@ -48,6 +48,38 @@ pub enum SliderKind {
     Offset,
 }
 
+pub const TOGGLE_COUNT: usize = 6;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ToggleAnim {
+    pub pos: f32,
+    pub vel: f32,
+    pub target: f32,
+}
+
+impl ToggleAnim {
+    pub fn at(on: bool) -> Self {
+        let v = if on { 1.0 } else { 0.0 };
+        Self {
+            pos: v,
+            vel: 0.0,
+            target: v,
+        }
+    }
+}
+
+pub fn toggle_slot(action: Action) -> Option<usize> {
+    match action {
+        Action::ToggleAutoStart => Some(0),
+        Action::ToggleReducedMotion => Some(1),
+        Action::ToggleKey(LockKey::Caps) => Some(2),
+        Action::ToggleKey(LockKey::Num) => Some(3),
+        Action::ToggleKey(LockKey::Scroll) => Some(4),
+        Action::ToggleRealGlass => Some(5),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Nav(Page),
@@ -98,6 +130,7 @@ pub struct ViewState<'a> {
     pub monitors: &'a [MonitorDescriptor],
     pub language_open: bool,
     pub monitor_open: bool,
+    pub toggles: [ToggleAnim; TOGGLE_COUNT],
 }
 
 fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -206,6 +239,7 @@ struct Painter<'a> {
     active: Option<SliderKind>,
     hotspots: Vec<Hotspot>,
     lang: Lang,
+    toggles: [ToggleAnim; TOGGLE_COUNT],
 }
 
 impl<'a> Painter<'a> {
@@ -594,16 +628,28 @@ impl<'a> Painter<'a> {
         if hovered {
             self.fill_round(x - 4.0, y - 4.0, w + 8.0, h + 8.0, 10.0, self.p.hover_bg);
         }
-        let bg = if on { self.p.accent } else { self.p.switch_off };
-        self.fill_round(x, y, w, h, 6.0, bg);
-        let thumb_size = if hovered { 17.0 } else { 16.0 };
-        let thumb_x = if on {
-            x + w - 4.0 - thumb_size
-        } else {
-            x + 4.0
+        let (pos, vel) = match toggle_slot(action) {
+            Some(i) => (self.toggles[i].pos, self.toggles[i].vel),
+            None => (if on { 1.0 } else { 0.0 }, 0.0),
         };
-        let thumb_y = y + (h - thumb_size) / 2.0;
-        self.fill_round(thumb_x, thumb_y, thumb_size, thumb_size, 4.5, self.p.thumb);
+        // Track colour follows the damped thumb so the state never snaps.
+        let t = if on {
+            pos.clamp(0.0, 1.0)
+        } else {
+            (1.0 - pos).clamp(0.0, 1.0)
+        };
+        let bg = mix(self.p.switch_off, self.p.accent, t);
+        self.fill_round(x, y, w, h, 6.0, bg);
+        // The knob slides on a spring and stretches with velocity, giving a
+        // physical resistance feel while it settles.
+        let stretch = (vel.abs() * 7.0).min(4.0);
+        let thumb_w = 16.0 + stretch;
+        let min_cx = x + 12.0;
+        let max_cx = x + w - 12.0;
+        let center_x = min_cx + (max_cx - min_cx) * pos;
+        let thumb_x = center_x - thumb_w / 2.0;
+        let thumb_y = y + 4.0;
+        self.fill_round(thumb_x, thumb_y, thumb_w, 16.0, 4.5, self.p.thumb);
         self.hotspots.push(Hotspot {
             x: x - 8.0,
             y: y - 6.0,
@@ -3607,6 +3653,7 @@ pub fn paint_settings(
         active: state.active,
         hotspots: Vec::new(),
         lang: state.lang,
+        toggles: state.toggles,
     };
     draw_titlebar(&mut p);
     draw_sidebar(&mut p, state);

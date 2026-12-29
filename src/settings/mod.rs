@@ -68,11 +68,13 @@ use crate::platform::{
     MonitorDescriptor,
 };
 use view::{
-    Action, Hotspot, Page, SliderKind, ViewState, CLOSE_BTN, MIN_BTN, TITLE_H, WINDOW_H, WINDOW_W,
+    Action, Hotspot, Page, SliderKind, ToggleAnim, ViewState, CLOSE_BTN, MIN_BTN, TITLE_H,
+    TOGGLE_COUNT, WINDOW_H, WINDOW_W,
 };
 
 const CLASS_NAME: PCWSTR = w!("SmartKey.Settings");
 const TOAST_TIMER_ID: usize = 1;
+const TOGGLE_TIMER_ID: usize = 2;
 const VK_ESCAPE: usize = 0x1B;
 
 fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
@@ -334,6 +336,8 @@ struct SettingsState {
     monitors: Vec<MonitorDescriptor>,
     language_open: bool,
     monitor_open: bool,
+    toggles: [ToggleAnim; TOGGLE_COUNT],
+    toggle_timer_active: bool,
 }
 
 impl SettingsState {
@@ -365,6 +369,7 @@ impl SettingsState {
         let monitors = &self.monitors;
         let language_open = self.language_open;
         let monitor_open = self.monitor_open;
+        let toggles = self.toggles;
         let state = ViewState {
             config: &cfg,
             page,
@@ -378,6 +383,7 @@ impl SettingsState {
             monitors,
             language_open,
             monitor_open,
+            toggles,
         };
         let (w, h) = {
             let s = self.dpi as f32 / 96.0;
@@ -457,6 +463,7 @@ impl SettingsState {
         self.hover = None;
         self.language_open = false;
         self.monitor_open = false;
+        self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
@@ -480,7 +487,84 @@ impl SettingsState {
             let _ = BringWindowToTop(self.hwnd);
         }
         self.monitors = list_monitors();
+        self.snap_toggle_targets();
         self.paint();
+    }
+
+    fn toggle_states(&self) -> [bool; TOGGLE_COUNT] {
+        let cfg = self.store.snapshot();
+        [
+            cfg.general.auto_start,
+            cfg.general.reduced_motion,
+            cfg.osd.keys.caps_lock,
+            cfg.osd.keys.num_lock,
+            cfg.osd.keys.scroll_lock,
+            cfg.osd.real_glass,
+        ]
+    }
+
+    fn sync_toggle_targets(&mut self) {
+        let states = self.toggle_states();
+        let mut changed = false;
+        for (i, on) in states.into_iter().enumerate() {
+            let target = if on { 1.0 } else { 0.0 };
+            if (self.toggles[i].target - target).abs() > 0.001 {
+                self.toggles[i].target = target;
+                changed = true;
+            }
+        }
+        if changed {
+            self.ensure_toggle_timer();
+        }
+    }
+
+    fn snap_toggle_targets(&mut self) {
+        let states = self.toggle_states();
+        for (i, on) in states.into_iter().enumerate() {
+            self.toggles[i] = ToggleAnim::at(on);
+        }
+        if self.toggle_timer_active {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TOGGLE_TIMER_ID);
+            }
+            self.toggle_timer_active = false;
+        }
+    }
+
+    fn ensure_toggle_timer(&mut self) {
+        if !self.toggle_timer_active {
+            unsafe {
+                SetTimer(Some(self.hwnd), TOGGLE_TIMER_ID, 16, None);
+            }
+            self.toggle_timer_active = true;
+        }
+    }
+
+    fn step_toggles(&mut self) {
+        // Damped spring: slight overshoot and velocity stretch give the switch
+        // a physical resistance feel while settling.
+        const DT: f32 = 1.0 / 60.0;
+        const STIFFNESS: f32 = 260.0;
+        const DAMPING: f32 = 22.0;
+        let mut settled = true;
+        for anim in &mut self.toggles {
+            let dx = anim.target - anim.pos;
+            if dx.abs() < 0.002 && anim.vel.abs() < 0.02 {
+                anim.pos = anim.target;
+                anim.vel = 0.0;
+                continue;
+            }
+            let accel = STIFFNESS * dx - DAMPING * anim.vel;
+            anim.vel += accel * DT;
+            anim.pos += anim.vel * DT;
+            settled = false;
+        }
+        if settled {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TOGGLE_TIMER_ID);
+            }
+            self.toggle_timer_active = false;
+        }
     }
 
     fn perform_action(&mut self, action: Action) {
@@ -507,11 +591,13 @@ impl SettingsState {
             Action::ToggleAutoStart => {
                 let next = !self.store.snapshot().general.auto_start;
                 let _ = self.apply_config(|cfg| cfg.general.auto_start = next);
+                self.sync_toggle_targets();
                 self.paint();
             }
             Action::ToggleReducedMotion => {
                 let _ = self
                     .apply_config(|cfg| cfg.general.reduced_motion = !cfg.general.reduced_motion);
+                self.sync_toggle_targets();
                 self.paint();
             }
             Action::ToggleLanguageMenu => {
@@ -560,10 +646,12 @@ impl SettingsState {
                     LockKey::Num => cfg.osd.keys.num_lock = !cfg.osd.keys.num_lock,
                     LockKey::Scroll => cfg.osd.keys.scroll_lock = !cfg.osd.keys.scroll_lock,
                 });
+                self.sync_toggle_targets();
                 self.paint();
             }
             Action::ToggleRealGlass => {
                 let _ = self.apply_config(|cfg| cfg.osd.real_glass = !cfg.osd.real_glass);
+                self.sync_toggle_targets();
                 self.paint();
             }
             Action::PreviewKey(key) => {
@@ -584,6 +672,7 @@ impl SettingsState {
                 let _ = self.apply_config(|cfg| *cfg = Config::default());
                 self.preview_key = LockKey::Caps;
                 self.preview_on = true;
+                self.sync_toggle_targets();
                 let text = t(self.current_lang(), "toast.defaults_restored").to_string();
                 self.show_toast(&text);
                 self.paint();
@@ -829,6 +918,10 @@ impl SettingsState {
                     self.toast = None;
                     self.paint();
                     LRESULT(0)
+                } else if wparam.0 == TOGGLE_TIMER_ID {
+                    self.step_toggles();
+                    self.paint();
+                    LRESULT(0)
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
@@ -926,6 +1019,15 @@ impl SettingsWindow {
             monitors: list_monitors(),
             language_open: false,
             monitor_open: false,
+            toggles: [
+                ToggleAnim::at(false),
+                ToggleAnim::at(false),
+                ToggleAnim::at(true),
+                ToggleAnim::at(true),
+                ToggleAnim::at(true),
+                ToggleAnim::at(false),
+            ],
+            toggle_timer_active: false,
         });
         unsafe {
             SetWindowLongPtrW(
