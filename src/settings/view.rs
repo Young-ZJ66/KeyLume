@@ -1475,24 +1475,30 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         y += h + 4.0;
     }
 
-    // Sidebar collapse/expand control: large, bottom-centered, borderless
-    // double-chevron icon with only a subtle hover wash.
-    let bw = 48.0;
-    let bh = 40.0;
+    // Sidebar collapse/expand control: compact borderless Fluent chevron
+    // centered at the bottom of the sidebar.
+    let bw = 32.0;
+    let bh = 28.0;
     let bx = (side - bw) / 2.0;
-    let by = state.view_h - bh - 12.0;
+    let by = state.view_h - bh - 16.0;
     let action = Action::ToggleSidebar;
     let hovered = p.hovered(action);
     let cc = if hovered { p.p.accent_text } else { p.p.text2 };
-    let cx = bx + bw / 2.0;
-    let cy = by + bh / 2.0;
-    let dir = if collapsed { 1.0 } else { -1.0 };
-    for ox in [-4.0f32, 3.0] {
-        let base_x = cx + ox - dir * 2.8;
-        let tip_x = cx + ox + dir * 3.4;
-        p.line(base_x, cy - 6.5, tip_x, cy, cc, 2.0);
-        p.line(tip_x, cy, base_x, cy + 6.5, cc, 2.0);
-    }
+    let glyph = if collapsed { "\u{E76C}" } else { "\u{E76B}" };
+    p.text_font(
+        glyph,
+        bx,
+        by,
+        bw,
+        bh,
+        13.0,
+        DWRITE_FONT_WEIGHT_REGULAR,
+        cc,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+        w!("Segoe Fluent Icons"),
+    );
     p.hotspots.push(Hotspot {
         x: bx,
         y: by,
