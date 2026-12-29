@@ -573,9 +573,11 @@ fn compute_target(cfg: &Config, foreground: HWND) -> TargetInfo {
     let width = (180.0 * px_scale).round().max(1.0) as i32;
     let height = (140.0 * px_scale).round().max(1.0) as i32;
     let work = metrics.work;
-    let x = work.left + (work.right - work.left - width) / 2;
-    let offset = (cfg.osd.offset_bottom_dp as f32 * dpi_scale).round() as i32;
-    let y = (work.bottom - offset - height).max(work.top);
+    let work_w_dp = (work.right - work.left) as f32 / dpi_scale;
+    let work_h_dp = (work.bottom - work.top) as f32 / dpi_scale;
+    let (pos_x, pos_y) = crate::config::osd_effective_position(&cfg.osd, work_w_dp, work_h_dp);
+    let x = work.left + (pos_x as f32 * dpi_scale).round() as i32;
+    let y = work.top + (pos_y as f32 * dpi_scale).round() as i32;
     TargetInfo {
         px_scale,
         width,

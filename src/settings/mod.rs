@@ -58,15 +58,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HCURSOR,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
     HTTOPRIGHT, IDC_ARROW, IDC_HAND, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_MAXIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    SW_MAXIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW,
+    WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_THICKFRAME,
 };
 
 use crate::app::App;
-use crate::config::{Config, ConfigStore};
+use crate::config::{osd_preset_coords, Config, ConfigStore, PositionPreset};
 use crate::i18n::{t, Lang};
 use crate::input::LockKey;
 use crate::platform::{
@@ -74,8 +75,9 @@ use crate::platform::{
     MonitorDescriptor,
 };
 use view::{
-    title_buttons, Action, Hotspot, Page, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT,
-    WINDOW_H, WINDOW_W,
+    active_position_preset, position_coords, preset_coords_for, title_buttons, Action, Hotspot,
+    Page, PositionAxis, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT, WINDOW_H,
+    WINDOW_W,
 };
 
 const CLASS_NAME: PCWSTR = w!("KeyLume.Settings");
@@ -83,6 +85,7 @@ const TOAST_TIMER_ID: usize = 1;
 const TOGGLE_TIMER_ID: usize = 2;
 const UPDATE_TIMER_ID: usize = 3;
 const VK_ESCAPE: usize = 0x1B;
+const VK_RETURN: usize = 0x0D;
 
 fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     let levels = [
@@ -377,6 +380,10 @@ struct SettingsState {
     monitors: Vec<MonitorDescriptor>,
     language_open: bool,
     monitor_open: bool,
+    position_open: bool,
+    editing_field: Option<PositionAxis>,
+    edit_buffer: String,
+    edit_select_all: bool,
     toggles: [ToggleAnim; TOGGLE_COUNT],
     toggle_timer_active: bool,
     checking_update: bool,
@@ -421,6 +428,9 @@ impl SettingsState {
         let monitors = &self.monitors;
         let language_open = self.language_open;
         let monitor_open = self.monitor_open;
+        let position_open = self.position_open;
+        let editing_field = self.editing_field;
+        let edit_buffer = self.edit_buffer.clone();
         let toggles = self.toggles;
         let state = ViewState {
             config: &cfg,
@@ -435,6 +445,9 @@ impl SettingsState {
             monitors,
             language_open,
             monitor_open,
+            position_open,
+            editing_field,
+            edit_buffer: &edit_buffer,
             toggles,
             checking_update: self.checking_update,
             update_phase: self.update_phase,
@@ -516,6 +529,80 @@ impl SettingsState {
         }
     }
 
+    fn begin_position_edit(&mut self, axis: PositionAxis) {
+        if self.editing_field != Some(axis) {
+            if self.editing_field.is_some() {
+                self.finish_position_edit(true);
+            }
+            let cfg = self.store.snapshot();
+            let (x, y) = position_coords(&cfg, &self.monitors);
+            self.editing_field = Some(axis);
+            self.edit_buffer = match axis {
+                PositionAxis::X => x,
+                PositionAxis::Y => y,
+            }
+            .to_string();
+        }
+        self.edit_select_all = true;
+        self.active_slider = None;
+        self.language_open = false;
+        self.monitor_open = false;
+        self.position_open = false;
+        self.paint();
+    }
+
+    fn finish_position_edit(&mut self, commit: bool) {
+        let Some(axis) = self.editing_field.take() else {
+            return;
+        };
+        self.edit_select_all = false;
+        let text = std::mem::take(&mut self.edit_buffer);
+        if commit && !text.is_empty() {
+            if let Ok(value) = text.trim().parse::<i32>() {
+                let cfg = self.store.snapshot();
+                let (ww, wh) = view::monitor_work_dp(&cfg, &self.monitors);
+                let max_x = ((ww - 180.0 * cfg.osd.scale).max(0.0)).round() as i32;
+                let max_y = ((wh - 140.0 * cfg.osd.scale).max(0.0)).round() as i32;
+                let (mut x, mut y) = position_coords(&cfg, &self.monitors);
+                match axis {
+                    PositionAxis::X => x = value.clamp(0, max_x),
+                    PositionAxis::Y => y = value.clamp(0, max_y),
+                }
+                let _ = self.apply_config(|c| {
+                    c.osd.pos_x_dp = Some(x);
+                    c.osd.pos_y_dp = Some(y);
+                });
+            }
+        }
+        self.paint();
+    }
+
+    fn on_char(&mut self, ch: u32) {
+        if self.editing_field.is_none() {
+            return;
+        }
+        if ch == 8 {
+            if self.edit_select_all {
+                self.edit_select_all = false;
+                self.edit_buffer.clear();
+            } else {
+                self.edit_buffer.pop();
+            }
+            self.paint();
+        } else if (b'0' as u32..=b'9' as u32).contains(&ch) {
+            if self.edit_select_all {
+                self.edit_buffer.clear();
+                self.edit_select_all = false;
+            }
+            if self.edit_buffer.len() < 5 {
+                if let Some(c) = char::from_u32(ch) {
+                    self.edit_buffer.push(c);
+                }
+            }
+            self.paint();
+        }
+    }
+
     fn cancel_update_check(&mut self) {
         if self.checking_update {
             self.checking_update = false;
@@ -529,8 +616,10 @@ impl SettingsState {
     fn hide(&mut self) {
         self.tracking_mouse = false;
         self.hover = None;
+        self.finish_position_edit(true);
         self.language_open = false;
         self.monitor_open = false;
+        self.position_open = false;
         self.cancel_update_check();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
@@ -555,6 +644,9 @@ impl SettingsState {
             let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(self.hwnd);
             let _ = BringWindowToTop(self.hwnd);
+        }
+        if self.editing_field.is_some() {
+            self.finish_position_edit(false);
         }
         self.monitors = list_monitors();
         self.snap_toggle_targets();
@@ -637,15 +729,21 @@ impl SettingsState {
     }
 
     fn perform_action(&mut self, action: Action) {
+        if self.editing_field.is_some() && !matches!(action, Action::FocusPosition(_)) {
+            self.finish_position_edit(true);
+        }
         if !matches!(
             action,
             Action::ToggleLanguageMenu
                 | Action::SelectLanguage(_)
                 | Action::ToggleMonitorMenu
                 | Action::SelectMonitor(_)
+                | Action::TogglePositionMenu
+                | Action::SelectPositionPreset(_)
         ) {
             self.language_open = false;
             self.monitor_open = false;
+            self.position_open = false;
         }
         match action {
             Action::Nav(page) => {
@@ -690,9 +788,11 @@ impl SettingsState {
                 self.paint();
             }
             Action::SelectMonitor(index) => {
-                let device = self
-                    .monitors
-                    .get(index)
+                let cfg = self.store.snapshot();
+                let preset = active_position_preset(&cfg, &self.monitors);
+                let target = self.monitors.get(index).cloned();
+                let device = target
+                    .as_ref()
                     .map(|m| {
                         if m.primary {
                             String::new()
@@ -701,9 +801,40 @@ impl SettingsState {
                         }
                     })
                     .unwrap_or_default();
-                let _ = self.apply_config(|cfg| cfg.osd.monitor = device);
+                let new_pos = preset.zip(target.as_ref()).map(|(p, m)| {
+                    osd_preset_coords(p, m.work_width_dp(), m.work_height_dp(), cfg.osd.scale)
+                });
+                let _ = self.apply_config(|cfg| {
+                    cfg.osd.monitor = device;
+                    if let Some((x, y)) = new_pos {
+                        cfg.osd.pos_x_dp = Some(x);
+                        cfg.osd.pos_y_dp = Some(y);
+                    }
+                });
                 self.monitor_open = false;
                 self.paint();
+            }
+            Action::TogglePositionMenu => {
+                self.position_open = !self.position_open;
+                self.language_open = false;
+                self.monitor_open = false;
+                self.monitors = list_monitors();
+                self.paint();
+            }
+            Action::SelectPositionPreset(index) => {
+                if let Some(preset) = PositionPreset::ALL.get(index).copied() {
+                    let cfg = self.store.snapshot();
+                    let (x, y) = preset_coords_for(preset, &cfg, &self.monitors);
+                    let _ = self.apply_config(|cfg| {
+                        cfg.osd.pos_x_dp = Some(x);
+                        cfg.osd.pos_y_dp = Some(y);
+                    });
+                }
+                self.position_open = false;
+                self.paint();
+            }
+            Action::FocusPosition(axis) => {
+                self.begin_position_edit(axis);
             }
             Action::Theme(mode) => {
                 let _ = self.apply_config(|cfg| cfg.osd.theme = mode);
@@ -782,9 +913,19 @@ impl SettingsState {
         let f = ((x_dp - tx) / tw.max(1.0)).clamp(0.0, 1.0);
         match kind {
             SliderKind::Scale => {
+                let cfg = self.store.snapshot();
+                let preset = active_position_preset(&cfg, &self.monitors);
+                let (ww, wh) = view::monitor_work_dp(&cfg, &self.monitors);
                 let idx = (f * 14.0).round() as i32;
                 let scale = (80 + 5 * idx) as f32 / 100.0;
-                self.apply_live(|cfg| cfg.osd.scale = scale);
+                self.apply_live(move |cfg| {
+                    cfg.osd.scale = scale;
+                    if let Some(preset) = preset {
+                        let (x, y) = osd_preset_coords(preset, ww, wh, scale);
+                        cfg.osd.pos_x_dp = Some(x);
+                        cfg.osd.pos_y_dp = Some(y);
+                    }
+                });
             }
             SliderKind::Opacity => {
                 let pct = ((0.3 + f * 0.7) * 100.0).round().clamp(30.0, 100.0) as u32;
@@ -799,11 +940,6 @@ impl SettingsState {
                 let ms = 400 + idx * 100;
                 self.apply_live(|cfg| cfg.osd.duration_ms = ms);
             }
-            SliderKind::Offset => {
-                let idx = (f * 100.0).round() as i32;
-                let offset = idx * 4;
-                self.apply_live(|cfg| cfg.osd.offset_bottom_dp = offset);
-            }
         }
         self.paint();
     }
@@ -813,18 +949,23 @@ impl SettingsState {
             let _ = SetFocus(Some(self.hwnd));
         }
         let (dx, dy) = self.to_dp(x, y);
-        self.hover = self.hit_test(dx, dy).map(|h| h.action);
-        let Some(hotspot) = self.hit_test(dx, dy) else {
+        let action = self.hit_test(dx, dy).map(|h| h.action);
+        self.hover = action;
+        let Some(action) = action else {
+            self.finish_position_edit(true);
             self.active_slider = None;
             self.language_open = false;
             self.monitor_open = false;
+            self.position_open = false;
             self.paint();
             return;
         };
-        match hotspot.action {
+        match action {
             Action::Slider(kind) => {
+                self.finish_position_edit(true);
                 self.language_open = false;
                 self.monitor_open = false;
+                self.position_open = false;
                 self.active_slider = Some(kind);
                 unsafe {
                     SetCapture(self.hwnd);
@@ -1076,11 +1217,22 @@ impl SettingsState {
             }
             WM_KEYDOWN => {
                 if wparam.0 == VK_ESCAPE {
-                    self.hide();
+                    if self.editing_field.is_some() {
+                        self.finish_position_edit(false);
+                    } else {
+                        self.hide();
+                    }
+                    LRESULT(0)
+                } else if wparam.0 == VK_RETURN && self.editing_field.is_some() {
+                    self.finish_position_edit(true);
                     LRESULT(0)
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
+            }
+            WM_CHAR => {
+                self.on_char(wparam.0 as u32);
+                LRESULT(0)
             }
             WM_TIMER => {
                 if wparam.0 == TOAST_TIMER_ID {
@@ -1213,6 +1365,10 @@ impl SettingsWindow {
             monitors: list_monitors(),
             language_open: false,
             monitor_open: false,
+            position_open: false,
+            editing_field: None,
+            edit_buffer: String::new(),
+            edit_select_all: false,
             toggles: [
                 ToggleAnim::at(false),
                 ToggleAnim::at(true),

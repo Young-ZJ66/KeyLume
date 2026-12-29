@@ -23,7 +23,10 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 
-use crate::config::{Config, ThemeMode};
+use crate::config::{
+    osd_effective_position, osd_matching_preset, osd_preset_coords, Config, PositionPreset,
+    ThemeMode,
+};
 use crate::i18n::{t, tf, Lang};
 use crate::input::LockKey;
 use crate::platform::{windows_version_string, MonitorDescriptor};
@@ -61,7 +64,12 @@ pub enum SliderKind {
     Opacity,
     Blur,
     Duration,
-    Offset,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PositionAxis {
+    X,
+    Y,
 }
 
 pub const TOGGLE_COUNT: usize = 5;
@@ -110,6 +118,9 @@ pub enum Action {
     Slider(SliderKind),
     ToggleMonitorMenu,
     SelectMonitor(usize),
+    TogglePositionMenu,
+    SelectPositionPreset(usize),
+    FocusPosition(PositionAxis),
     PreviewKey(LockKey),
     DesktopPreview,
     OpenGithub,
@@ -146,6 +157,9 @@ pub struct ViewState<'a> {
     pub monitors: &'a [MonitorDescriptor],
     pub language_open: bool,
     pub monitor_open: bool,
+    pub position_open: bool,
+    pub editing_field: Option<PositionAxis>,
+    pub edit_buffer: &'a str,
     pub toggles: [ToggleAnim; TOGGLE_COUNT],
     pub checking_update: bool,
     pub update_phase: u32,
@@ -158,7 +172,7 @@ pub struct ViewState<'a> {
 pub fn page_content_bottom(page: Page) -> f32 {
     match page {
         Page::General => 188.0,
-        Page::Osd => 976.0,
+        Page::Osd => 1052.0,
         Page::About => 500.0,
     }
 }
@@ -1162,7 +1176,6 @@ fn preview_fraction(kind: SliderKind, cfg: &OsdView) -> f32 {
         SliderKind::Duration => {
             ((cfg.duration_ms.saturating_sub(400) as f32) / 2600.0).clamp(0.0, 1.0)
         }
-        SliderKind::Offset => (cfg.offset_bottom_dp as f32 / 400.0).clamp(0.0, 1.0),
     }
 }
 
@@ -1171,7 +1184,6 @@ struct OsdView {
     opacity: f32,
     blur_percent: u32,
     duration_ms: u32,
-    offset_bottom_dp: i32,
 }
 
 impl OsdView {
@@ -1181,7 +1193,6 @@ impl OsdView {
             opacity: config.osd.opacity,
             blur_percent: config.osd.blur_percent,
             duration_ms: config.osd.duration_ms,
-            offset_bottom_dp: config.osd.offset_bottom_dp,
         }
     }
 }
@@ -1468,34 +1479,6 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         });
         y += h + 4.0;
     }
-
-    let sx = 12.0;
-    let sy = state.view_h - 52.0;
-    let sw = 166.0;
-    let sh = 38.0;
-    p.fill_round(sx, sy, sw, sh, 12.0, p.p.card_bg);
-    p.stroke_round(sx, sy, sw, sh, 12.0, p.p.card_border, 1.0);
-    p.fill_ellipse(
-        sx + 16.0,
-        sy + sh / 2.0,
-        5.5,
-        5.5,
-        scale_alpha(p.p.success, 0.16),
-    );
-    p.fill_ellipse(sx + 16.0, sy + sh / 2.0, 3.2, 3.2, p.p.success);
-    p.text(
-        t(p.lang, "status.running"),
-        sx + 28.0,
-        sy,
-        sw - 36.0,
-        sh,
-        10.5,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        p.p.text,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
 }
 
 #[allow(dead_code)]
@@ -3162,6 +3145,36 @@ fn selected_monitor_index(cfg: &Config, monitors: &[MonitorDescriptor]) -> Optio
     }
 }
 
+pub fn monitor_work_dp(cfg: &Config, monitors: &[MonitorDescriptor]) -> (f32, f32) {
+    if let Some(m) = selected_monitor_index(cfg, monitors).and_then(|i| monitors.get(i)) {
+        (m.work_width_dp(), m.work_height_dp())
+    } else {
+        (1536.0, 816.0)
+    }
+}
+
+pub fn active_position_preset(
+    cfg: &Config,
+    monitors: &[MonitorDescriptor],
+) -> Option<PositionPreset> {
+    let (ww, wh) = monitor_work_dp(cfg, monitors);
+    osd_matching_preset(&cfg.osd, ww, wh)
+}
+
+pub fn position_coords(cfg: &Config, monitors: &[MonitorDescriptor]) -> (i32, i32) {
+    let (ww, wh) = monitor_work_dp(cfg, monitors);
+    osd_effective_position(&cfg.osd, ww, wh)
+}
+
+pub fn preset_coords_for(
+    preset: PositionPreset,
+    cfg: &Config,
+    monitors: &[MonitorDescriptor],
+) -> (i32, i32) {
+    let (ww, wh) = monitor_work_dp(cfg, monitors);
+    osd_preset_coords(preset, ww, wh, cfg.osd.scale)
+}
+
 fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let (cx, cw) = content_rect(state);
     let cfg = state.config;
@@ -3438,7 +3451,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
 
     // Card 3: behavior.
     let y = 792.0;
-    let h = 192.0;
+    let h = 240.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.behavior"));
     let duration_text = format!("{} ms", view.duration_ms);
@@ -3513,16 +3526,186 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         action: Action::ToggleMonitorMenu,
         track: None,
     });
-    let offset_text = format!("{} dp", view.offset_bottom_dp);
-    p.slider_row(
-        cx,
-        cw,
-        y + 146.0,
-        t(lang, "osd.offset"),
-        SliderKind::Offset,
-        &offset_text,
-        preview_fraction(SliderKind::Offset, &view),
+    // Position preset selector.
+    let pos_cy = y + 160.0;
+    p.row_label(cx + 16.0, pos_cy, t(lang, "osd.position"));
+    let pos_label = match active_position_preset(cfg, state.monitors) {
+        Some(preset) => t(lang, preset.key()).to_string(),
+        None => t(lang, "osd.position.custom").to_string(),
+    };
+    let pby = pos_cy - 16.0;
+    let p_open = state.position_open;
+    let p_hovered = p.hovered(Action::TogglePositionMenu);
+    let p_bg = if p_open || p_hovered {
+        scale_alpha(p.p.accent, 0.12)
+    } else {
+        p.p.chip_bg
+    };
+    let p_border = if p_open || p_hovered {
+        scale_alpha(p.p.accent, 0.50)
+    } else {
+        p.p.chip_border
+    };
+    p.fill_round(bx, pby, bw, 32.0, 8.0, p_bg);
+    p.stroke_round(bx, pby, bw, 32.0, 8.0, p_border, 1.0);
+    p.text(
+        &pos_label,
+        bx + 12.0,
+        pby,
+        bw - 18.0,
+        32.0,
+        10.6,
+        DWRITE_FONT_WEIGHT_MEDIUM,
+        if p_open || p_hovered {
+            p.p.accent_text
+        } else {
+            p.p.text
+        },
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
     );
+    let pcc = if p_open || p_hovered {
+        p.p.accent_text
+    } else {
+        p.p.text2
+    };
+    if p_open {
+        p.line(chx - 4.0, pby + 18.0, chx, pby + 13.8, pcc, 1.3);
+        p.line(chx, pby + 13.8, chx + 4.0, pby + 18.0, pcc, 1.3);
+    } else {
+        p.line(chx - 4.0, pby + 14.0, chx, pby + 18.2, pcc, 1.3);
+        p.line(chx, pby + 18.2, chx + 4.0, pby + 14.0, pcc, 1.3);
+    }
+    p.hotspots.push(Hotspot {
+        x: bx,
+        y: pby,
+        w: bw,
+        h: 32.0,
+        action: Action::TogglePositionMenu,
+        track: None,
+    });
+
+    // X / Y coordinates.
+    let field_y = y + 194.0;
+    let field_h = 34.0;
+    let field_gap = 12.0;
+    let field_w = ((cw - 32.0 - field_gap) / 2.0).max(80.0);
+    let (pos_x, pos_y) = position_coords(cfg, state.monitors);
+    draw_position_field(
+        p,
+        state,
+        PositionAxis::X,
+        "X",
+        cx + 16.0,
+        field_y,
+        field_w,
+        field_h,
+        pos_x,
+    );
+    draw_position_field(
+        p,
+        state,
+        PositionAxis::Y,
+        "Y",
+        cx + 16.0 + field_w + field_gap,
+        field_y,
+        field_w,
+        field_h,
+        pos_y,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_position_field(
+    p: &mut Painter<'_>,
+    state: &ViewState<'_>,
+    axis: PositionAxis,
+    label: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    value: i32,
+) {
+    let action = Action::FocusPosition(axis);
+    let focused = state.editing_field == Some(axis);
+    let hovered = p.hovered(action);
+    let bg = if focused {
+        scale_alpha(p.p.accent, 0.10)
+    } else if hovered {
+        p.p.hover_bg
+    } else {
+        p.p.chip_bg
+    };
+    let border = if focused {
+        scale_alpha(p.p.accent, 0.60)
+    } else if hovered {
+        scale_alpha(p.p.accent, 0.35)
+    } else {
+        p.p.chip_border
+    };
+    p.fill_round(x, y, w, h, 8.0, bg);
+    p.stroke_round(x, y, w, h, 8.0, border, 1.0);
+    p.text(
+        label,
+        x + 12.0,
+        y,
+        18.0,
+        h,
+        10.5,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        if focused { p.p.accent_text } else { p.p.text2 },
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    let text = if focused {
+        state.edit_buffer.to_string()
+    } else {
+        value.to_string()
+    };
+    let tx = x + 34.0;
+    let max_w = (w - 34.0 - 32.0).max(24.0);
+    p.text(
+        &text,
+        tx,
+        y,
+        max_w,
+        h,
+        11.5,
+        DWRITE_FONT_WEIGHT_MEDIUM,
+        if focused { p.p.accent_text } else { p.p.text },
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    if focused {
+        let tw = p.text_width(&text, 11.5, DWRITE_FONT_WEIGHT_MEDIUM);
+        let caret_x = tx + tw.min(max_w - 1.0) + 1.5;
+        p.fill_rect(caret_x, y + 9.0, 1.4, h - 18.0, p.p.accent_text);
+    }
+    p.text(
+        "dp",
+        x + w - 34.0,
+        y,
+        24.0,
+        h,
+        9.0,
+        DWRITE_FONT_WEIGHT_REGULAR,
+        p.p.text2,
+        DWRITE_TEXT_ALIGNMENT_TRAILING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    p.hotspots.push(Hotspot {
+        x,
+        y,
+        w,
+        h,
+        action,
+        track: None,
+    });
 }
 
 fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
@@ -3661,6 +3844,93 @@ fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
         );
+        p.hotspots.push(Hotspot {
+            x: ix,
+            y: iy,
+            w: iw,
+            h: item_h,
+            action,
+            track: None,
+        });
+    }
+}
+
+fn draw_position_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
+    let (cx, cw) = content_rect(state);
+    let lang = p.lang;
+    let item_h = 34.0;
+    let pad = 8.0;
+    let count = PositionPreset::ALL.len();
+    let panel_w = 220.0;
+    let panel_x = cx + cw - 14.0 - panel_w;
+    let panel_h = pad * 2.0 + count as f32 * item_h;
+    let panel_y = (792.0 + 160.0 - 16.0 - 8.0 - panel_h).max(50.0);
+
+    p.fill_round(
+        panel_x,
+        panel_y + 4.0,
+        panel_w,
+        panel_h,
+        12.0,
+        rgba(0, 0, 0, 0.18),
+    );
+    p.fill_round(panel_x, panel_y, panel_w, panel_h, 12.0, p.p.panel_bg);
+    p.stroke_round(
+        panel_x,
+        panel_y,
+        panel_w,
+        panel_h,
+        12.0,
+        p.p.chip_border,
+        1.0,
+    );
+
+    let selected = active_position_preset(state.config, state.monitors);
+    for (i, preset) in PositionPreset::ALL.iter().enumerate() {
+        let ix = panel_x + pad;
+        let iy = panel_y + pad + i as f32 * item_h;
+        let iw = panel_w - pad * 2.0;
+        let action = Action::SelectPositionPreset(i);
+        let is_selected = selected == Some(*preset);
+        if is_selected {
+            p.fill_round(
+                ix,
+                iy + 1.0,
+                iw,
+                item_h - 2.0,
+                8.0,
+                scale_alpha(p.p.accent, 0.14),
+            );
+        } else if p.hovered(action) {
+            p.fill_round(ix, iy + 1.0, iw, item_h - 2.0, 8.0, p.p.hover_bg);
+        }
+        p.text(
+            t(lang, preset.key()),
+            ix + 12.0,
+            iy,
+            iw - 36.0,
+            item_h,
+            10.6,
+            if is_selected {
+                DWRITE_FONT_WEIGHT_SEMI_BOLD
+            } else {
+                DWRITE_FONT_WEIGHT_MEDIUM
+            },
+            if is_selected {
+                p.p.accent_text
+            } else {
+                p.p.text
+            },
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        if is_selected {
+            let ckx = ix + iw - 18.0;
+            let cky = iy + item_h / 2.0;
+            p.line(ckx - 4.0, cky, ckx - 1.0, cky + 3.0, p.p.accent, 1.6);
+            p.line(ckx - 1.0, cky + 3.0, ckx + 4.5, cky - 3.4, p.p.accent, 1.6);
+        }
         p.hotspots.push(Hotspot {
             x: ix,
             y: iy,
@@ -4113,6 +4383,9 @@ pub fn paint_settings(
     }
     if state.monitor_open && state.page == Page::Osd {
         draw_monitor_dropdown(&mut p, state);
+    }
+    if state.position_open && state.page == Page::Osd {
+        draw_position_dropdown(&mut p, state);
     }
     unsafe {
         p.ctx.PopAxisAlignedClip();

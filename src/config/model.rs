@@ -8,6 +8,112 @@ pub const OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.3..=1.0;
 pub const BLUR_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 0..=100;
 pub const OFFSET_BOTTOM_DP_RANGE: std::ops::RangeInclusive<i32> = 0..=400;
 
+pub const POSITION_DP_RANGE: std::ops::RangeInclusive<i32> = 0..=10000;
+pub const POSITION_MARGIN_DP: f32 = 72.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionPreset {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    MiddleLeft,
+    Center,
+    MiddleRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl PositionPreset {
+    pub const ALL: [PositionPreset; 9] = [
+        PositionPreset::TopLeft,
+        PositionPreset::TopCenter,
+        PositionPreset::TopRight,
+        PositionPreset::MiddleLeft,
+        PositionPreset::Center,
+        PositionPreset::MiddleRight,
+        PositionPreset::BottomLeft,
+        PositionPreset::BottomCenter,
+        PositionPreset::BottomRight,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            PositionPreset::TopLeft => "osd.position.top_left",
+            PositionPreset::TopCenter => "osd.position.top_center",
+            PositionPreset::TopRight => "osd.position.top_right",
+            PositionPreset::MiddleLeft => "osd.position.middle_left",
+            PositionPreset::Center => "osd.position.center",
+            PositionPreset::MiddleRight => "osd.position.middle_right",
+            PositionPreset::BottomLeft => "osd.position.bottom_left",
+            PositionPreset::BottomCenter => "osd.position.bottom_center",
+            PositionPreset::BottomRight => "osd.position.bottom_right",
+        }
+    }
+}
+
+fn position_bounds(work_w_dp: f32, work_h_dp: f32, scale: f32) -> (f32, f32) {
+    let card_w = 180.0 * scale;
+    let card_h = 140.0 * scale;
+    ((work_w_dp - card_w).max(0.0), (work_h_dp - card_h).max(0.0))
+}
+
+/// Top-left coordinate of the OSD card in logical dp within the monitor work area.
+pub fn osd_preset_coords(
+    preset: PositionPreset,
+    work_w_dp: f32,
+    work_h_dp: f32,
+    scale: f32,
+) -> (i32, i32) {
+    let (max_x, max_y) = position_bounds(work_w_dp, work_h_dp, scale);
+    let left = POSITION_MARGIN_DP.min(max_x);
+    let top = POSITION_MARGIN_DP.min(max_y);
+    let center_x = max_x * 0.5;
+    let center_y = max_y * 0.5;
+    let right = (max_x - POSITION_MARGIN_DP).max(0.0);
+    let bottom = (max_y - POSITION_MARGIN_DP).max(0.0);
+    let (x, y) = match preset {
+        PositionPreset::TopLeft => (left, top),
+        PositionPreset::TopCenter => (center_x, top),
+        PositionPreset::TopRight => (right, top),
+        PositionPreset::MiddleLeft => (left, center_y),
+        PositionPreset::Center => (center_x, center_y),
+        PositionPreset::MiddleRight => (right, center_y),
+        PositionPreset::BottomLeft => (left, bottom),
+        PositionPreset::BottomCenter => (center_x, bottom),
+        PositionPreset::BottomRight => (right, bottom),
+    };
+    (
+        x.round().clamp(0.0, max_x) as i32,
+        y.round().clamp(0.0, max_y) as i32,
+    )
+}
+
+/// Effective top-left coordinate, preserving the legacy bottom-center placement
+/// when explicit X/Y coordinates have not been set yet.
+pub fn osd_effective_position(cfg: &OsdConfig, work_w_dp: f32, work_h_dp: f32) -> (i32, i32) {
+    let (max_x, max_y) = position_bounds(work_w_dp, work_h_dp, cfg.scale);
+    let (x, y) = match (cfg.pos_x_dp, cfg.pos_y_dp) {
+        (Some(x), Some(y)) => (x as f32, y as f32),
+        _ => (max_x * 0.5, max_y - cfg.offset_bottom_dp as f32),
+    };
+    (
+        x.clamp(0.0, max_x).round() as i32,
+        y.clamp(0.0, max_y).round() as i32,
+    )
+}
+
+pub fn osd_matching_preset(
+    cfg: &OsdConfig,
+    work_w_dp: f32,
+    work_h_dp: f32,
+) -> Option<PositionPreset> {
+    let pos = osd_effective_position(cfg, work_w_dp, work_h_dp);
+    PositionPreset::ALL
+        .into_iter()
+        .find(|&preset| osd_preset_coords(preset, work_w_dp, work_h_dp, cfg.scale) == pos)
+}
+
 fn default_version() -> u32 {
     CONFIG_VERSION
 }
@@ -104,6 +210,12 @@ pub struct OsdConfig {
     /// Monitor device name such as `\\.\DISPLAY1`; empty means the primary display.
     pub monitor: String,
     pub offset_bottom_dp: i32,
+    /// Top-left position in logical dp within the monitor work area. `None`
+    /// falls back to the legacy bottom-center placement using `offset_bottom_dp`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pos_x_dp: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pos_y_dp: Option<i32>,
 }
 
 impl Default for OsdConfig {
@@ -119,6 +231,8 @@ impl Default for OsdConfig {
             theme: ThemeMode::System,
             monitor: String::new(),
             offset_bottom_dp: 72,
+            pos_x_dp: None,
+            pos_y_dp: None,
         }
     }
 }
@@ -194,6 +308,21 @@ impl Config {
                 "osd.offsetBottomDp {} -> {}",
                 old, self.osd.offset_bottom_dp
             ));
+        }
+
+        if let Some(x) = self.osd.pos_x_dp {
+            if !POSITION_DP_RANGE.contains(&x) {
+                self.osd.pos_x_dp =
+                    Some(x.clamp(*POSITION_DP_RANGE.start(), *POSITION_DP_RANGE.end()));
+                fixed.push(format!("osd.posXDp {x} clamped"));
+            }
+        }
+        if let Some(y) = self.osd.pos_y_dp {
+            if !POSITION_DP_RANGE.contains(&y) {
+                self.osd.pos_y_dp =
+                    Some(y.clamp(*POSITION_DP_RANGE.start(), *POSITION_DP_RANGE.end()));
+                fixed.push(format!("osd.posYDp {y} clamped"));
+            }
         }
 
         let canonical_lang = crate::i18n::Lang::from_code(&self.general.language).code();

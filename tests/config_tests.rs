@@ -158,3 +158,42 @@ fn new_fields_normalize_language_and_monitor() {
     assert_eq!(reloaded.snapshot().osd.monitor, "");
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn position_presets_and_legacy_fallback() {
+    use keylume::config::{
+        osd_effective_position, osd_matching_preset, osd_preset_coords, Config, PositionPreset,
+    };
+    let mut cfg = Config::default().osd;
+    let (ww, wh) = (1536.0, 816.0);
+    assert_eq!(
+        osd_matching_preset(&cfg, ww, wh),
+        Some(PositionPreset::BottomCenter)
+    );
+    let pos = osd_effective_position(&cfg, ww, wh);
+    assert_eq!(
+        osd_preset_coords(PositionPreset::BottomCenter, ww, wh, cfg.scale),
+        pos
+    );
+    assert_eq!(
+        osd_preset_coords(PositionPreset::TopLeft, ww, wh, 1.0),
+        (72, 72)
+    );
+    assert_eq!(
+        osd_preset_coords(PositionPreset::Center, ww, wh, 1.0),
+        (678, 338)
+    );
+    cfg.pos_x_dp = Some(100);
+    cfg.pos_y_dp = Some(120);
+    assert_eq!(osd_matching_preset(&cfg, ww, wh), None);
+    cfg.pos_x_dp = Some(-5);
+    cfg.pos_y_dp = Some(99999);
+    let mut full = Config {
+        osd: cfg,
+        ..Config::default()
+    };
+    let fixed = full.sanitize();
+    assert!(!fixed.is_empty());
+    assert_eq!(full.osd.pos_x_dp, Some(0));
+    assert_eq!(full.osd.pos_y_dp, Some(10000));
+}

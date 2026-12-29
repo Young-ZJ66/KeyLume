@@ -122,7 +122,20 @@ pub struct MonitorDescriptor {
     pub device: String,
     pub width: u32,
     pub height: u32,
+    pub work_width: u32,
+    pub work_height: u32,
+    pub dpi: u32,
     pub primary: bool,
+}
+
+impl MonitorDescriptor {
+    pub fn work_width_dp(&self) -> f32 {
+        self.work_width as f32 * 96.0 / self.dpi.max(1) as f32
+    }
+
+    pub fn work_height_dp(&self) -> f32 {
+        self.work_height as f32 * 96.0 / self.dpi.max(1) as f32
+    }
 }
 
 unsafe extern "system" fn enum_monitor_proc(
@@ -142,10 +155,17 @@ unsafe extern "system" fn enum_monitor_proc(
             .unwrap_or(info.szDevice.len());
         let device = String::from_utf16_lossy(&info.szDevice[..len]);
         let rect = info.monitorInfo.rcMonitor;
+        let work = info.monitorInfo.rcWork;
+        let mut dx = 96u32;
+        let mut dy = 96u32;
+        let _ = GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         list.push(MonitorDescriptor {
             device,
             width: (rect.right - rect.left).max(0) as u32,
             height: (rect.bottom - rect.top).max(0) as u32,
+            work_width: (work.right - work.left).max(0) as u32,
+            work_height: (work.bottom - work.top).max(0) as u32,
+            dpi: if dx == 0 { 96 } else { dx },
             primary: (info.monitorInfo.dwFlags & 1) != 0,
         });
     }
