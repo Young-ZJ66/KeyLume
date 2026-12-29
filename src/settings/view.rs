@@ -633,11 +633,7 @@ impl<'a> Painter<'a> {
             None => (if on { 1.0 } else { 0.0 }, 0.0),
         };
         // Track colour follows the damped thumb so the state never snaps.
-        let t = if on {
-            pos.clamp(0.0, 1.0)
-        } else {
-            (1.0 - pos).clamp(0.0, 1.0)
-        };
+        let t = pos.clamp(0.0, 1.0);
         let bg = mix(self.p.switch_off, self.p.accent, t);
         self.fill_round(x, y, w, h, 6.0, bg);
         // The knob slides on a spring and stretches with velocity, giving a
