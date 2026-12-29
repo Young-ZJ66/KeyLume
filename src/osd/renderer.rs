@@ -1070,7 +1070,9 @@ impl RenderThread {
         }
         unsafe {
             let due: i64 = -1;
-            match SetWaitableTimer(self.timer, &due, 16, None, None, false) {
+            // 6 ms matches a 165 Hz display frame; the timer is only armed
+            // while the OSD is visible and disarmed when idle.
+            match SetWaitableTimer(self.timer, &due, 6, None, None, false) {
                 Ok(()) => self.timer_armed = true,
                 Err(e) => log_error(&format!("SetWaitableTimer 失败: {e}")),
             }
