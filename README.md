@@ -129,7 +129,7 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 | `osd.theme` | `system` / `dark` / `light` |
 | `osd.monitor` | 实际显示器设备名，空字符串表示主屏 |
 | `osd.offsetBottomDp` | 距屏幕底部偏移，`0 ~ 400` dp，默认 `72` |
-| `osd.realGlass` | 「真实玻璃」开关（默认关闭）：开启基于 Windows Magnification API 的局部放大镜实时背景层（排除 OSD 自身窗口，对 OSD 区域做约 1.06× 放大形变，全局生效、实时更新、不依赖前台窗口大小），失败时回退 WGC 前台窗口捕获 + D3D11 位移着色器；不影响系统截图/录屏 |
+| `osd.realGlass` | 「真实玻璃」开关（默认关闭）：开启后通过 Windows Magnification API 的透明镜像窗口实时捕获 OSD 后方桌面（排除 OSD 自身，不依赖前台窗口大小），再经 WGC 送入 D3D11 位移/色散着色器实现全局 SVG 液态折射；Magnification 不可用时回退 WGC 窗口捕获，再回退默认实时玻璃；不影响系统截图/录屏 |
 
 > **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
 

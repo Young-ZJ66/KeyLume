@@ -870,8 +870,6 @@ impl RenderThread {
                 target.y,
                 target.width,
                 target.height,
-                1.06,
-                (40.0 * target.px_scale).round() as i32,
                 self.hwnd,
                 self.glass_hwnd,
             );
@@ -1205,15 +1203,12 @@ impl RenderThread {
             } else {
                 foreground
             };
-            if self.prepare_magnifier(&target).is_some() {
-                // Magnification API mirror renders live desktop globally;
-                // no WGC capture/shader layer needed.
-                self.clear_refraction_layer();
-            } else {
-                let capture_window = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
-                self.ensure_refraction_capture(&target, capture_window);
-                self.poll_refraction(&target, blur);
-            }
+            let capture_window = match self.prepare_magnifier(&target) {
+                Some(mag) => mag,
+                None => pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd),
+            };
+            self.ensure_refraction_capture(&target, capture_window);
+            self.poll_refraction(&target, blur);
         } else {
             self.stop_refraction();
         }
@@ -1314,15 +1309,12 @@ impl RenderThread {
             } else {
                 self.last_foreground
             };
-            if self.prepare_magnifier(&target).is_some() {
-                // Magnification API mirror renders live desktop globally;
-                // no WGC capture/shader layer needed.
-                self.clear_refraction_layer();
-            } else {
-                let capture_window = pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd);
-                self.ensure_refraction_capture(&target, capture_window);
-                self.poll_refraction(&target, blur);
-            }
+            let capture_window = match self.prepare_magnifier(&target) {
+                Some(mag) => mag,
+                None => pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd),
+            };
+            self.ensure_refraction_capture(&target, capture_window);
+            self.poll_refraction(&target, blur);
         } else {
             self.stop_refraction();
         }
