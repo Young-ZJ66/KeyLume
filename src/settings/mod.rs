@@ -84,6 +84,8 @@ const CLASS_NAME: PCWSTR = w!("KeyLume.Settings");
 const TOAST_TIMER_ID: usize = 1;
 const TOGGLE_TIMER_ID: usize = 2;
 const UPDATE_TIMER_ID: usize = 3;
+const SIDEBAR_TIMER_ID: usize = 4;
+const SIDEBAR_ANIM_MS: f32 = 200.0;
 const VK_ESCAPE: usize = 0x1B;
 
 fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
@@ -364,6 +366,10 @@ struct SettingsState {
     view_h: f32,
     maximized: bool,
     sidebar_collapsed: bool,
+    sidebar_progress: f32,
+    sidebar_anim_from: f32,
+    sidebar_anim_to: f32,
+    sidebar_anim_start: Option<Instant>,
     scroll_y: f32,
 }
 
@@ -412,6 +418,7 @@ impl SettingsState {
             system_light,
             ui_light: light,
             sidebar_collapsed: self.sidebar_collapsed,
+            sidebar_progress: self.sidebar_progress,
             toast: toast.as_deref(),
             lang,
             monitors,
@@ -509,6 +516,15 @@ impl SettingsState {
         }
     }
 
+    fn finish_sidebar_anim(&mut self) {
+        if self.sidebar_anim_start.take().is_some() {
+            self.sidebar_progress = if self.sidebar_collapsed { 1.0 } else { 0.0 };
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), SIDEBAR_TIMER_ID);
+            }
+        }
+    }
+
     fn hide(&mut self) {
         self.tracking_mouse = false;
         self.hover = None;
@@ -516,6 +532,7 @@ impl SettingsState {
         self.monitor_open = false;
         self.position_open = false;
         self.cancel_update_check();
+        self.finish_sidebar_anim();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
             unsafe {
@@ -536,6 +553,7 @@ impl SettingsState {
         self.monitor_open = false;
         self.position_open = false;
         self.cancel_update_check();
+        self.finish_sidebar_anim();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
             unsafe {
@@ -760,6 +778,12 @@ impl SettingsState {
             }
             Action::ToggleSidebar => {
                 self.sidebar_collapsed = !self.sidebar_collapsed;
+                self.sidebar_anim_from = self.sidebar_progress;
+                self.sidebar_anim_to = if self.sidebar_collapsed { 1.0 } else { 0.0 };
+                self.sidebar_anim_start = Some(Instant::now());
+                unsafe {
+                    SetTimer(Some(self.hwnd), SIDEBAR_TIMER_ID, 16, None);
+                }
                 self.language_open = false;
                 self.monitor_open = false;
                 self.position_open = false;
@@ -1156,13 +1180,32 @@ impl SettingsState {
                             unsafe {
                                 let _ = KillTimer(Some(hwnd), UPDATE_TIMER_ID);
                             }
-                            let text = t(self.current_lang(), "toast.up_to_date").to_string();
-                            self.show_toast(&text);
                         }
                         self.paint();
                     } else {
                         unsafe {
                             let _ = KillTimer(Some(hwnd), UPDATE_TIMER_ID);
+                        }
+                    }
+                    LRESULT(0)
+                } else if wparam.0 == SIDEBAR_TIMER_ID {
+                    if let Some(start) = self.sidebar_anim_start {
+                        let t = (start.elapsed().as_secs_f32() * 1000.0 / SIDEBAR_ANIM_MS)
+                            .clamp(0.0, 1.0);
+                        let eased = 1.0 - (1.0 - t).powi(3);
+                        self.sidebar_progress = self.sidebar_anim_from
+                            + (self.sidebar_anim_to - self.sidebar_anim_from) * eased;
+                        if t >= 1.0 {
+                            self.sidebar_progress = self.sidebar_anim_to;
+                            self.sidebar_anim_start = None;
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), SIDEBAR_TIMER_ID);
+                            }
+                        }
+                        self.paint();
+                    } else {
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), SIDEBAR_TIMER_ID);
                         }
                     }
                     LRESULT(0)
@@ -1282,6 +1325,10 @@ impl SettingsWindow {
             view_h: WINDOW_H,
             maximized: false,
             sidebar_collapsed: false,
+            sidebar_progress: 0.0,
+            sidebar_anim_from: 0.0,
+            sidebar_anim_to: 0.0,
+            sidebar_anim_start: None,
             scroll_y: 0.0,
         });
         unsafe {

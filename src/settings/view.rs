@@ -152,6 +152,7 @@ pub struct ViewState<'a> {
     pub system_light: bool,
     pub ui_light: bool,
     pub sidebar_collapsed: bool,
+    pub sidebar_progress: f32,
     pub toast: Option<&'a str>,
     pub lang: Lang,
     pub monitors: &'a [MonitorDescriptor],
@@ -175,16 +176,13 @@ pub fn page_content_bottom(page: Page) -> f32 {
     }
 }
 
-pub fn sidebar_width(collapsed: bool) -> f32 {
-    if collapsed {
-        64.0
-    } else {
-        SIDEBAR_W
-    }
+pub fn sidebar_width(progress: f32) -> f32 {
+    let p = progress.clamp(0.0, 1.0);
+    SIDEBAR_W + (64.0 - SIDEBAR_W) * p
 }
 
 fn content_rect(state: &ViewState<'_>) -> (f32, f32) {
-    let side = sidebar_width(state.sidebar_collapsed);
+    let side = sidebar_width(state.sidebar_progress);
     let avail = (state.view_w - side - 32.0).max(526.0);
     let cx = side + (state.view_w - side - avail) / 2.0;
     (cx, avail)
@@ -1409,8 +1407,8 @@ fn draw_nav_icon(p: &Painter<'_>, icon: Page, x: f32, cy: f32, color: D2D1_COLOR
 }
 
 fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
-    let side = sidebar_width(state.sidebar_collapsed);
-    let collapsed = state.sidebar_collapsed;
+    let prog = state.sidebar_progress.clamp(0.0, 1.0);
+    let side = sidebar_width(prog);
     p.fill_rect(0.0, TITLE_H, side, state.view_h - TITLE_H, p.p.sidebar_bg);
     p.fill_rect(
         side - 0.5,
@@ -1425,32 +1423,34 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         (Page::Osd, t(p.lang, "nav.osd")),
         (Page::About, t(p.lang, "nav.about")),
     ];
+    let item_x = 12.0 - 4.0 * prog;
+    let item_w = 166.0 - 118.0 * prog;
     let mut y = TITLE_H + 18.0;
     for (page, label) in items {
-        let x = if collapsed { 8.0 } else { 12.0 };
-        let w = if collapsed { 48.0 } else { 166.0 };
         let h = 36.0;
         let active = state.page == page;
         let action = Action::Nav(page);
         if active {
-            p.fill_round(x, y, w, h, 10.0, p.p.nav_active_bg);
+            p.fill_round(item_x, y, item_w, h, 10.0, p.p.nav_active_bg);
             p.fill_round(0.0, y + 10.0, 3.0, 16.0, 1.5, p.p.accent);
         } else if p.hovered(action) {
-            p.fill_round(x, y, w, h, 10.0, p.p.hover_bg);
+            p.fill_round(item_x, y, item_w, h, 10.0, p.p.hover_bg);
         }
         let fg = if active { p.p.accent_text } else { p.p.text2 };
-        let icon_x = if collapsed {
-            x + (w - 14.0) / 2.0
-        } else {
-            x + 12.0
-        };
+        let icon_x = 24.0 + prog;
         draw_nav_icon(p, page, icon_x, y + h / 2.0, fg);
-        if !collapsed {
+        let label_alpha = (1.0 - prog / 0.65).clamp(0.0, 1.0);
+        if label_alpha > 0.01 && item_w > 80.0 {
+            let base = if active { p.p.accent_text } else { p.p.text };
+            let color = D2D1_COLOR_F {
+                a: base.a * label_alpha,
+                ..base
+            };
             p.text(
                 label,
-                x + 34.0,
+                item_x + 34.0 - prog * 10.0,
                 y,
-                w - 44.0,
+                (item_w - 40.0).max(0.0),
                 h,
                 12.0,
                 if active {
@@ -1458,16 +1458,16 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
                 } else {
                     DWRITE_FONT_WEIGHT_REGULAR
                 },
-                if active { p.p.accent_text } else { p.p.text },
+                color,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 false,
             );
         }
         p.hotspots.push(Hotspot {
-            x,
+            x: item_x,
             y,
-            w,
+            w: item_w,
             h,
             action,
             track: None,
@@ -1475,35 +1475,34 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         y += h + 4.0;
     }
 
-    // Sidebar collapse/expand control: compact borderless panel icon
-    // (rounded panel outline, vertical divider and a chevron in the content area).
-    let bw = 32.0;
-    let bh = 28.0;
-    let bx = (side - bw) / 2.0;
-    let by = state.view_h - bh - 16.0;
+    // Sidebar collapse/expand control, styled like a nav item without a label.
+    let h = 36.0;
+    let by = state.view_h - h - 16.0;
     let action = Action::ToggleSidebar;
     let hovered = p.hovered(action);
+    if hovered {
+        p.fill_round(item_x, by, item_w, h, 10.0, p.p.hover_bg);
+    }
     let cc = if hovered { p.p.accent_text } else { p.p.text2 };
-    let cx = bx + bw / 2.0;
-    let cy = by + bh / 2.0;
     let iw = 19.0;
     let ih = 17.0;
-    let ix = cx - iw / 2.0;
-    let iy = cy - ih / 2.0;
+    let ix = 24.0 - 1.5 * prog;
+    let iy = by + (h - ih) / 2.0;
     p.stroke_round(ix, iy, iw, ih, 2.4, cc, 1.3);
     let divider_x = ix + 6.4;
     p.line(divider_x, iy + 1.0, divider_x, iy + ih - 1.0, cc, 1.2);
-    let dir = if collapsed { 1.0 } else { -1.0 };
+    let dir = if state.sidebar_collapsed { 1.0 } else { -1.0 };
+    let cy = iy + ih / 2.0;
     let chx = ix + 13.0;
     let chw = 2.0;
     let chh = 3.3;
     p.line(chx - dir * chw, cy - chh, chx + dir * chw, cy, cc, 1.45);
     p.line(chx + dir * chw, cy, chx - dir * chw, cy + chh, cc, 1.45);
     p.hotspots.push(Hotspot {
-        x: bx,
+        x: item_x,
         y: by,
-        w: bw,
-        h: bh,
+        w: item_w,
+        h,
         action,
         track: None,
     });
@@ -4314,7 +4313,7 @@ pub fn paint_settings(
         };
         p.ctx.SetTransform(&scrolled);
         let clip = D2D_RECT_F {
-            left: sidebar_width(state.sidebar_collapsed),
+            left: sidebar_width(state.sidebar_progress),
             top: TITLE_H + scroll,
             right: state.view_w,
             bottom: state.view_h + scroll,
