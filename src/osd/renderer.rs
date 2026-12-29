@@ -825,7 +825,7 @@ impl RenderThread {
             if let Err(e) = glass.resize(
                 target.width as f32,
                 target.height as f32,
-                40.0 * target.px_scale,
+                30.0 * target.px_scale,
             ) {
                 log_error(&format!("实时玻璃尺寸更新失败: {e}"));
             }

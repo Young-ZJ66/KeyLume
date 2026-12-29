@@ -552,7 +552,7 @@ impl RefractionPipeline {
 
             let params = ShaderParams {
                 size: [width as f32, height as f32],
-                radius: 40.0 * px_scale,
+                radius: 30.0 * px_scale,
                 px_scale,
                 blur_px: (blur_percent.min(100) as f32 / 100.0) * 14.0 * px_scale,
                 edge_px: 24.0 * px_scale,

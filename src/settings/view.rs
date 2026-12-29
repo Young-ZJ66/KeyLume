@@ -2077,7 +2077,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     let mh = 140.0 * card_scale;
     let mx = x + (w - mw) / 2.0;
     let my = y + (h - mh) / 2.0;
-    let mr = 40.0 * card_scale;
+    let mr = 30.0 * card_scale;
     let op = state.config.osd.opacity.clamp(0.0, 1.0);
     let blur_p = state.config.osd.blur_percent.clamp(0, 100) as f32 / 100.0;
     let mini_light = preview_light;

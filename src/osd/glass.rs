@@ -23,7 +23,7 @@ pub fn render_backdrop(
     if radius > 0 {
         blur_bgra(&mut pixels, w, h, radius);
     }
-    apply_round_mask(&mut pixels, w, h, 24.0 * px_scale);
+    apply_round_mask(&mut pixels, w, h, 30.0 * px_scale);
     Ok(pixels)
 }
 

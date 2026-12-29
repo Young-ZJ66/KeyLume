@@ -305,7 +305,7 @@ unsafe fn draw_card(
     let s = params.scale;
     let w = 180.0 * s;
     let h = 140.0 * s;
-    let radius = 40.0 * s;
+    let radius = 30.0 * s;
     let light = params.light;
     let locale_w = crate::platform::wide_null(params.lang.code());
     let locale = PCWSTR(locale_w.as_ptr());
