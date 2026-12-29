@@ -6,13 +6,14 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH as GdiHBRUSH;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadCursorW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, TrackPopupMenuEx, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
-    HICON, HMENU, IDC_ARROW, MF_CHECKED, MF_STRING, MSG, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_INPUT,
-    WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenuEx, TranslateMessage, CS_HREDRAW,
+    CS_VREDRAW, GWLP_USERDATA, HICON, HMENU, IDC_ARROW, MF_CHECKED, MF_STRING, MSG, MSGFLT_ALLOW,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_ENDSESSION, WM_INPUT, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_OVERLAPPEDWINDOW,
 };
 
 use crate::config::{config_path, Config, ConfigStore};
@@ -112,6 +113,10 @@ impl App {
         tray.set_visible(!cfg.general.hide_tray_icon);
 
         let show_settings_message = unsafe { RegisterWindowMessageW(SHOW_SETTINGS_MESSAGE) };
+        unsafe {
+            let _ =
+                ChangeWindowMessageFilterEx(hidden_hwnd, show_settings_message, MSGFLT_ALLOW, None);
+        }
         let taskbar_created_message = unsafe { RegisterWindowMessageW(TASKBAR_CREATED_MESSAGE) };
 
         let render = match spawn_render_thread(store.clone()) {
@@ -205,7 +210,7 @@ impl App {
         }
     }
 
-    fn open_settings(&mut self) {
+    pub fn open_settings(&mut self) {
         if let Some(settings) = self.settings.as_mut() {
             settings.show();
             return;
@@ -287,6 +292,16 @@ impl App {
         }
         log_line("配置已更新");
         Ok(updated)
+    }
+
+    /// Spawns an elevated copy of KeyLume (UAC) and schedules this instance to
+    /// exit so the new process can take over the single-instance mutex.
+    pub fn restart_elevated(&mut self) -> Result<(), String> {
+        crate::platform::launch_elevated_self()?;
+        unsafe {
+            let _ = PostMessageW(Some(self.hidden_hwnd), WM_APP_QUIT, WPARAM(0), LPARAM(0));
+        }
+        Ok(())
     }
 
     pub fn preview_osd(&mut self, key: LockKey, state: bool) {

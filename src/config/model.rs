@@ -113,6 +113,7 @@ pub struct GeneralConfig {
     pub language: String,
     pub theme: ThemeMode,
     pub hide_tray_icon: bool,
+    pub run_as_admin: bool,
 }
 
 impl Default for GeneralConfig {
@@ -122,6 +123,7 @@ impl Default for GeneralConfig {
             language: "zh-CN".to_string(),
             theme: ThemeMode::System,
             hide_tray_icon: false,
+            run_as_admin: false,
         }
     }
 }

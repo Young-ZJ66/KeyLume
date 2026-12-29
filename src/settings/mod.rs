@@ -72,8 +72,8 @@ use crate::config::{osd_effective_percent, Config, ConfigStore, PositionPreset, 
 use crate::i18n::{t, Lang};
 use crate::input::LockKey;
 use crate::platform::{
-    list_monitors, log_line, module_instance, open_url, system_theme_is_light, trim_working_set,
-    MonitorDescriptor,
+    is_process_elevated, list_monitors, log_line, module_instance, open_url, system_theme_is_light,
+    trim_working_set, MonitorDescriptor,
 };
 use view::{
     title_buttons, Action, Hotspot, Page, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT,
@@ -595,6 +595,7 @@ impl SettingsState {
             cfg.osd.keys.scroll_lock,
             cfg.osd.real_glass,
             cfg.general.hide_tray_icon,
+            cfg.general.run_as_admin,
         ]
     }
 
@@ -773,6 +774,25 @@ impl SettingsState {
             Action::ToggleHideTray => {
                 let next = !self.store.snapshot().general.hide_tray_icon;
                 let _ = self.apply_config(|cfg| cfg.general.hide_tray_icon = next);
+                self.sync_toggle_targets();
+                self.paint();
+            }
+            Action::ToggleRunAsAdmin => {
+                let currently = self.store.snapshot().general.run_as_admin;
+                if currently {
+                    let _ = self.apply_config(|cfg| cfg.general.run_as_admin = false);
+                } else {
+                    let _ = self.apply_config(|cfg| cfg.general.run_as_admin = true);
+                    if !is_process_elevated() {
+                        let restarted = unsafe { App::settings(self.app_ptr) }
+                            .is_some_and(|app| app.restart_elevated().is_ok());
+                        if !restarted {
+                            let _ = self.apply_config(|cfg| cfg.general.run_as_admin = false);
+                            let text = t(self.current_lang(), "toast.elevation_failed").to_string();
+                            self.show_toast(&text);
+                        }
+                    }
+                }
                 self.sync_toggle_targets();
                 self.paint();
             }
@@ -1314,6 +1334,7 @@ impl SettingsWindow {
                 ToggleAnim::at(true),
                 ToggleAnim::at(true),
                 ToggleAnim::at(true),
+                ToggleAnim::at(false),
                 ToggleAnim::at(false),
                 ToggleAnim::at(false),
             ],

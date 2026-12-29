@@ -67,7 +67,7 @@ pub enum SliderKind {
     PosY,
 }
 
-pub const TOGGLE_COUNT: usize = 6;
+pub const TOGGLE_COUNT: usize = 7;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ToggleAnim {
@@ -95,6 +95,7 @@ pub fn toggle_slot(action: Action) -> Option<usize> {
         Action::ToggleKey(LockKey::Scroll) => Some(3),
         Action::ToggleRealGlass => Some(4),
         Action::ToggleHideTray => Some(5),
+        Action::ToggleRunAsAdmin => Some(6),
         _ => None,
     }
 }
@@ -106,6 +107,7 @@ pub enum Action {
     Maximize,
     Close,
     ToggleAutoStart,
+    ToggleRunAsAdmin,
     ToggleHideTray,
     ToggleLanguageMenu,
     SelectLanguage(usize),
@@ -170,7 +172,7 @@ pub struct ViewState<'a> {
 
 pub fn page_content_bottom(page: Page) -> f32 {
     match page {
-        Page::General => 308.0,
+        Page::General => 356.0,
         Page::Osd => 1072.0,
         Page::About => 500.0,
     }
@@ -1537,7 +1539,7 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let cfg = state.config;
     let lang = p.lang;
     let y = 52.0;
-    let h = 240.0;
+    let h = 288.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "nav.general"));
 
@@ -1552,12 +1554,23 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
     p.fill_rect(cx + 16.0, y + 88.0, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 2: language.
-    let cy2 = y + 112.0;
-    p.row_label(cx + 16.0, cy2, t(lang, "general.language"));
+    // Row 2: run as administrator.
+    let cy_admin = y + 112.0;
+    p.row_label(cx + 16.0, cy_admin, t(lang, "general.run_as_admin"));
+    p.toggle(
+        cx + cw - 16.0 - 42.0,
+        cy_admin - 12.0,
+        cfg.general.run_as_admin,
+        Action::ToggleRunAsAdmin,
+    );
+    p.fill_rect(cx + 16.0, y + 136.0, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 3: language.
+    let cy_lang = y + 160.0;
+    p.row_label(cx + 16.0, cy_lang, t(lang, "general.language"));
     let bw = 176.0;
     let bx = cx + cw - 16.0 - bw;
-    let by = cy2 - 16.0;
+    let by = cy_lang - 16.0;
     let open = state.language_open;
     let hovered = p.hovered(Action::ToggleLanguageMenu);
     let bg = if open || hovered {
@@ -1611,14 +1624,14 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         action: Action::ToggleLanguageMenu,
         track: None,
     });
-    p.fill_rect(cx + 16.0, y + 136.0, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 184.0, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 3: application theme.
-    let cy3 = y + 160.0;
-    p.row_label(cx + 16.0, cy3, t(lang, "general.theme"));
+    // Row 4: application theme.
+    let cy_theme = y + 208.0;
+    p.row_label(cx + 16.0, cy_theme, t(lang, "general.theme"));
     p.segmented(
         cx + cw - 16.0 - 216.0,
-        cy3 - 14.0,
+        cy_theme - 14.0,
         216.0,
         28.0,
         &[
@@ -1639,14 +1652,14 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             ),
         ],
     );
-    p.fill_rect(cx + 16.0, y + 184.0, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 232.0, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 4: hide tray icon.
-    let cy4 = y + 208.0;
-    p.row_label(cx + 16.0, cy4, t(lang, "general.hide_tray"));
+    // Row 5: hide tray icon.
+    let cy_hide = y + 256.0;
+    p.row_label(cx + 16.0, cy_hide, t(lang, "general.hide_tray"));
     p.toggle(
         cx + cw - 16.0 - 42.0,
-        cy4 - 12.0,
+        cy_hide - 12.0,
         cfg.general.hide_tray_icon,
         Action::ToggleHideTray,
     );
@@ -4158,7 +4171,7 @@ fn draw_language_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let (cx, cw) = content_rect(state);
     let panel_w = 252.0;
     let panel_x = cx + cw - 14.0 - panel_w;
-    let panel_y = 202.0;
+    let panel_y = 182.0;
     let cols = 2usize;
     let rows = Lang::ALL.len().div_ceil(cols);
     let item_h = 32.0;

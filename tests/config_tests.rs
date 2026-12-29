@@ -197,16 +197,19 @@ fn general_theme_and_hide_tray_roundtrip() {
     let defaults = store.snapshot();
     assert_eq!(defaults.general.theme, ThemeMode::System);
     assert!(!defaults.general.hide_tray_icon);
+    assert!(!defaults.general.run_as_admin);
 
     store
         .update(|cfg| {
             cfg.general.theme = ThemeMode::Light;
             cfg.general.hide_tray_icon = true;
+            cfg.general.run_as_admin = true;
         })
         .unwrap();
     let reloaded = ConfigStore::load(&path);
     assert!(reloaded.load_warning().is_none());
     assert_eq!(reloaded.snapshot().general.theme, ThemeMode::Light);
     assert!(reloaded.snapshot().general.hide_tray_icon);
+    assert!(reloaded.snapshot().general.run_as_admin);
     let _ = fs::remove_dir_all(dir);
 }

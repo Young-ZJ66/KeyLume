@@ -14,6 +14,15 @@ pub struct ConfigStore {
     load_warning: Option<String>,
 }
 
+/// Lightweight startup check used before the app creates its single-instance
+/// mutex: returns whether the config asks for elevated startup.
+pub fn run_as_admin_requested() -> bool {
+    fs::read_to_string(config_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Config>(&text).ok())
+        .is_some_and(|cfg| cfg.general.run_as_admin)
+}
+
 pub fn config_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
