@@ -58,10 +58,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
     HTTOPRIGHT, IDC_ARROW, IDC_HAND, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
     SW_MAXIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
 use crate::app::App;
@@ -197,14 +197,48 @@ impl SettingsGfx {
             self.root
                 .SetContent(&surface)
                 .map_err(|e| format!("设置窗口 SetContent 失败: {e}"))?;
-            self.dcomp
-                .Commit()
-                .map_err(|e| format!("DComp Commit 失败: {e}"))?;
             self.surface = Some(surface);
             self.surface_w = w;
             self.surface_h = h;
         }
         Ok(())
+    }
+
+    fn stretch_to(&self, w: u32, h: u32) {
+        let sx = if self.surface_w > 0 {
+            w as f32 / self.surface_w as f32
+        } else {
+            1.0
+        };
+        let sy = if self.surface_h > 0 {
+            h as f32 / self.surface_h as f32
+        } else {
+            1.0
+        };
+        let matrix = Matrix3x2 {
+            m11: sx,
+            m12: 0.0,
+            m21: 0.0,
+            m22: sy,
+            m31: 0.0,
+            m32: 0.0,
+        };
+        unsafe {
+            if let Ok(transform) = self.dcomp.CreateMatrixTransform() {
+                let _ = transform.SetMatrix(&matrix);
+                let _ = self.root.SetTransform(&transform);
+                let _ = self.dcomp.Commit();
+            }
+        }
+    }
+
+    fn reset_stretch(&self) {
+        unsafe {
+            if let Ok(transform) = self.dcomp.CreateMatrixTransform() {
+                let _ = transform.SetMatrix(&Matrix3x2::identity());
+                let _ = self.root.SetTransform(&transform);
+            }
+        }
     }
 
     fn paint(
@@ -346,6 +380,7 @@ struct SettingsState {
     view_w: f32,
     view_h: f32,
     maximized: bool,
+    resizing: bool,
     scroll_y: f32,
 }
 
@@ -897,6 +932,18 @@ impl SettingsState {
                 self.paint();
                 LRESULT(0)
             }
+            WM_ENTERSIZEMOVE => {
+                self.resizing = true;
+                LRESULT(0)
+            }
+            WM_EXITSIZEMOVE => {
+                self.resizing = false;
+                if let Some(gfx) = self.gfx.as_ref() {
+                    gfx.reset_stretch();
+                }
+                self.paint();
+                LRESULT(0)
+            }
             WM_SIZE => {
                 let wpx = (lparam.0 & 0xFFFF) as i32;
                 let hpx = ((lparam.0 >> 16) & 0xFFFF) as i32;
@@ -905,7 +952,15 @@ impl SettingsState {
                     self.view_w = wpx as f32 / s;
                     self.view_h = hpx as f32 / s;
                     self.maximized = unsafe { IsZoomed(hwnd).as_bool() };
-                    self.paint();
+                    if self.resizing {
+                        // Stretch the current frame while the user drags a border,
+                        // then rebuild the surface once sizing finishes.
+                        if let Some(gfx) = self.gfx.as_ref() {
+                            gfx.stretch_to(wpx as u32, hpx as u32);
+                        }
+                    } else {
+                        self.paint();
+                    }
                 }
                 LRESULT(0)
             }
@@ -1122,6 +1177,7 @@ impl SettingsWindow {
             view_w: WINDOW_W,
             view_h: WINDOW_H,
             maximized: false,
+            resizing: false,
             scroll_y: 0.0,
         });
         unsafe {
