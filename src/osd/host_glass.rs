@@ -258,9 +258,10 @@ impl HostBackdrop {
         // The host backdrop provides one fixed system blur level. Fade it in
         // over the first 40% of the slider, then keep full blur so common
         // settings (e.g. the 50% default) never leak crisp text through.
-        let strength = if self.win2d_active {
-            1.0
-        } else if blur_percent == 0 {
+        // Fade the backdrop layer in over the sharp desktop visible through
+        // the transparent window; applies to both plain HostBackdrop and the
+        // Win2D effect chain so low blur settings stay transparent.
+        let strength = if blur_percent == 0 {
             0.0
         } else {
             (blur_percent as f32 / 40.0).clamp(0.0, 1.0)

@@ -118,8 +118,9 @@ pub fn build_brush(
             .map_err(|e| format!("转换效果源参数失败: {e}"))?;
 
         let blur = activate(BLUR_CLASS)?;
-        // Blur radius mapping: 0..100% -> 1..24px extra Win2D Gaussian blur.
-        let amount = 1.0 + (blur_percent.min(100) as f32 / 100.0) * 23.0;
+        // Keep the extra Win2D blur gentle so the layer stays transparent at
+        // low blur settings: 0..100% -> 0.3..8px additional Gaussian blur.
+        let amount = 0.3 + (blur_percent.min(100) as f32 / 100.0) * 7.7;
         put_f32(&blur, 7, amount)?; // IGaussianBlurEffect::put_BlurAmount
         put_source(&blur, 13, &source)?; // IGaussianBlurEffect::put_Source
         let blur_source: IGraphicsEffectSource = blur
