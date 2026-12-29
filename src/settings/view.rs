@@ -2,10 +2,13 @@ use std::mem::ManuallyDrop;
 
 use windows::core::{w, Interface, PCWSTR};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::{
+    ID2D1SimplifiedGeometrySink, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_WINDING, D2D1_GRADIENT_STOP, D2D_RECT_F,
+};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1Geometry, ID2D1GradientStopCollection, ID2D1LinearGradientBrush,
-    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1Brush, ID2D1DeviceContext, ID2D1Geometry, ID2D1GradientStopCollection,
+    ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
@@ -143,6 +146,8 @@ pub struct ViewState<'a> {
     pub language_open: bool,
     pub monitor_open: bool,
     pub toggles: [ToggleAnim; TOGGLE_COUNT],
+    pub checking_update: bool,
+    pub update_phase: u32,
     pub view_w: f32,
     pub view_h: f32,
     pub maximized: bool,
@@ -161,6 +166,145 @@ fn content_rect(state: &ViewState<'_>) -> (f32, f32) {
     let avail = (state.view_w - SIDEBAR_W - 32.0).max(526.0);
     let cx = SIDEBAR_W + (state.view_w - SIDEBAR_W - avail) / 2.0;
     (cx, avail)
+}
+
+enum PathTok {
+    Cmd(char),
+    Num(f32),
+}
+
+fn tokenize_svg_path(d: &str) -> Vec<PathTok> {
+    let chars: Vec<char> = d.chars().collect();
+    let mut i = 0usize;
+    let mut out = Vec::new();
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_ascii_alphabetic() {
+            out.push(PathTok::Cmd(c));
+            i += 1;
+        } else if c == ',' || c.is_whitespace() {
+            i += 1;
+        } else {
+            let start = i;
+            if c == '-' || c == '+' {
+                i += 1;
+            }
+            let mut dot = false;
+            while i < chars.len() {
+                let ch = chars[i];
+                if ch.is_ascii_digit() {
+                    i += 1;
+                } else if ch == '.' && !dot {
+                    dot = true;
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if let Ok(v) = chars[start..i].iter().collect::<String>().parse::<f32>() {
+                out.push(PathTok::Num(v));
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn take_path_num(tokens: &[PathTok], i: &mut usize) -> Option<f32> {
+    match tokens.get(*i) {
+        Some(PathTok::Num(v)) => {
+            *i += 1;
+            Some(*v)
+        }
+        _ => None,
+    }
+}
+
+/// Official GitHub mark path (Simple Icons, 24×24) converted to scaled Béziers.
+fn github_path_segments(
+    ox: f32,
+    oy: f32,
+    scale: f32,
+) -> Option<(Vector2, Vec<D2D1_BEZIER_SEGMENT>)> {
+    const PATH: &str = "M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12";
+    let tokens = tokenize_svg_path(PATH);
+    let map = |px: f32, py: f32| Vector2 {
+        x: ox + px * scale,
+        y: oy + py * scale,
+    };
+    let mut idx = 0usize;
+    let mut cmd = ' ';
+    let (mut x, mut y) = (0.0f32, 0.0f32);
+    let mut start: Option<Vector2> = None;
+    let mut segments = Vec::new();
+    while idx < tokens.len() {
+        if let Some(PathTok::Cmd(c)) = tokens.get(idx) {
+            cmd = *c;
+            idx += 1;
+            if cmd == 'Z' || cmd == 'z' {
+                continue;
+            }
+        }
+        match cmd {
+            'M' => {
+                x = take_path_num(&tokens, &mut idx)?;
+                y = take_path_num(&tokens, &mut idx)?;
+                if start.is_none() {
+                    start = Some(map(x, y));
+                }
+                cmd = 'L';
+            }
+            'm' => {
+                x += take_path_num(&tokens, &mut idx)?;
+                y += take_path_num(&tokens, &mut idx)?;
+                if start.is_none() {
+                    start = Some(map(x, y));
+                }
+                cmd = 'l';
+            }
+            'C' => {
+                let x1 = take_path_num(&tokens, &mut idx)?;
+                let y1 = take_path_num(&tokens, &mut idx)?;
+                let x2 = take_path_num(&tokens, &mut idx)?;
+                let y2 = take_path_num(&tokens, &mut idx)?;
+                let x3 = take_path_num(&tokens, &mut idx)?;
+                let y3 = take_path_num(&tokens, &mut idx)?;
+                segments.push(D2D1_BEZIER_SEGMENT {
+                    point1: map(x1, y1),
+                    point2: map(x2, y2),
+                    point3: map(x3, y3),
+                });
+                x = x3;
+                y = y3;
+            }
+            'c' => {
+                let dx1 = take_path_num(&tokens, &mut idx)?;
+                let dy1 = take_path_num(&tokens, &mut idx)?;
+                let dx2 = take_path_num(&tokens, &mut idx)?;
+                let dy2 = take_path_num(&tokens, &mut idx)?;
+                let dx3 = take_path_num(&tokens, &mut idx)?;
+                let dy3 = take_path_num(&tokens, &mut idx)?;
+                segments.push(D2D1_BEZIER_SEGMENT {
+                    point1: map(x + dx1, y + dy1),
+                    point2: map(x + dx2, y + dy2),
+                    point3: map(x + dx3, y + dy3),
+                });
+                x += dx3;
+                y += dy3;
+            }
+            'L' => {
+                x = take_path_num(&tokens, &mut idx)?;
+                y = take_path_num(&tokens, &mut idx)?;
+            }
+            'l' => {
+                x += take_path_num(&tokens, &mut idx)?;
+                y += take_path_num(&tokens, &mut idx)?;
+            }
+            _ => break,
+        }
+    }
+    Some((start?, segments))
 }
 
 fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -396,6 +540,40 @@ impl<'a> Painter<'a> {
                     width,
                     None::<&windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle>,
                 );
+            }
+        }
+    }
+
+    /// Fills the official GitHub mark (Simple Icons 24×24 path, octocat in a circle).
+    fn fill_github_mark(&self, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F) {
+        let Some(brush) = self.brush(color) else {
+            return;
+        };
+        let scale = size / 24.0;
+        let Some((start, segments)) = github_path_segments(cx - size * 0.5, cy - size * 0.5, scale)
+        else {
+            return;
+        };
+        unsafe {
+            let Ok(factory) = self.ctx.GetFactory() else {
+                return;
+            };
+            let Ok(geometry) = factory.CreatePathGeometry() else {
+                return;
+            };
+            let Ok(sink) = geometry.Open() else {
+                return;
+            };
+            let Ok(simplified) = sink.cast::<ID2D1SimplifiedGeometrySink>() else {
+                return;
+            };
+            simplified.SetFillMode(D2D1_FILL_MODE_WINDING);
+            simplified.BeginFigure(start, D2D1_FIGURE_BEGIN_FILLED);
+            simplified.AddBeziers(&segments);
+            simplified.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if simplified.Close().is_ok() {
+                self.ctx
+                    .FillGeometry(&geometry, &brush, None::<&ID2D1Brush>);
             }
         }
     }
@@ -3513,91 +3691,127 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Update status card.
-    let card_w = cw - 40.0;
+    let card_w = (cw - 40.0).min(520.0);
     let card_x = cx + (cw - card_w) / 2.0;
     let card_y = 282.0;
     let card_h = 62.0;
     p.card(card_x, card_y, card_w, card_h);
     let cy = card_y + card_h / 2.0;
     let check_x = card_x + 26.0;
-    p.fill_ellipse(check_x, cy, 9.5, 9.5, scale_alpha(p.p.success, 0.16));
-    p.line(check_x - 4.0, cy, check_x - 1.2, cy + 3.2, p.p.success, 1.7);
-    p.line(
-        check_x - 1.2,
-        cy + 3.2,
-        check_x + 4.2,
-        cy - 3.4,
-        p.p.success,
-        1.7,
-    );
-    p.text(
-        t(lang, "toast.up_to_date"),
-        card_x + 46.0,
-        card_y,
-        (card_w - 46.0 - 130.0).max(80.0),
-        card_h,
-        11.5,
-        DWRITE_FONT_WEIGHT_MEDIUM,
-        p.p.text,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
+    if state.checking_update {
+        // Rotating four-dot spinner.
+        let phase = state.update_phase as f32 * 0.28;
+        let head = ((state.update_phase / 3) % 4) as usize;
+        for i in 0..4usize {
+            let angle = phase + i as f32 * std::f32::consts::FRAC_PI_2;
+            let alpha = if i == head {
+                1.0
+            } else if i == (head + 3) % 4 {
+                0.62
+            } else {
+                0.34
+            };
+            p.fill_ellipse(
+                check_x + 6.2 * angle.cos(),
+                cy + 6.2 * angle.sin(),
+                2.2,
+                2.2,
+                scale_alpha(p.p.accent, alpha),
+            );
+        }
+        p.text(
+            t(lang, "about.checking_updates"),
+            card_x + 46.0,
+            card_y,
+            (card_w - 62.0).max(80.0),
+            card_h,
+            11.5,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            p.p.text,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+    } else {
+        p.fill_ellipse(check_x, cy, 9.5, 9.5, scale_alpha(p.p.success, 0.16));
+        p.line(check_x - 4.0, cy, check_x - 1.2, cy + 3.2, p.p.success, 1.7);
+        p.line(
+            check_x - 1.2,
+            cy + 3.2,
+            check_x + 4.2,
+            cy - 3.4,
+            p.p.success,
+            1.7,
+        );
+        p.text(
+            t(lang, "toast.up_to_date"),
+            card_x + 46.0,
+            card_y,
+            (card_w - 46.0 - 130.0).max(80.0),
+            card_h,
+            11.5,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            p.p.text,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
 
-    let check_label = t(lang, "action.check_updates");
-    let btn_w = (p.text_width(check_label, 10.5, DWRITE_FONT_WEIGHT_MEDIUM) + 62.0).max(108.0);
-    let btn_h = 32.0;
-    let bx = card_x + card_w - 16.0 - btn_w;
-    let by = cy - btn_h / 2.0;
-    let hovered = p.hovered(Action::CheckUpdates);
-    let bg = if hovered {
-        scale_alpha(p.p.accent, 0.12)
-    } else {
-        p.p.chip_bg
-    };
-    let border = if hovered {
-        scale_alpha(p.p.accent, 0.50)
-    } else {
-        p.p.chip_border
-    };
-    p.fill_round(bx, by, btn_w, btn_h, 8.0, bg);
-    p.stroke_round(bx, by, btn_w, btn_h, 8.0, border, 1.0);
-    let ic = if hovered { p.p.accent_text } else { p.p.text };
-    p.text_font(
-        "\u{E72C}",
-        bx + 10.0,
-        by,
-        20.0,
-        btn_h,
-        12.0,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        ic,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-        w!("Segoe Fluent Icons"),
-    );
-    p.text(
-        check_label,
-        bx + 34.0,
-        by,
-        btn_w - 40.0,
-        btn_h,
-        10.5,
-        DWRITE_FONT_WEIGHT_MEDIUM,
-        ic,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    p.hotspots.push(Hotspot {
-        x: bx,
-        y: by,
-        w: btn_w,
-        h: btn_h,
-        action: Action::CheckUpdates,
-        track: None,
-    });
+        let check_label = t(lang, "action.check_updates");
+        let btn_w = (p.text_width(check_label, 10.5, DWRITE_FONT_WEIGHT_MEDIUM) + 62.0).max(108.0);
+        let btn_h = 32.0;
+        let bx = card_x + card_w - 16.0 - btn_w;
+        let by = cy - btn_h / 2.0;
+        let hovered = p.hovered(Action::CheckUpdates);
+        let bg = if hovered {
+            scale_alpha(p.p.accent, 0.12)
+        } else {
+            p.p.chip_bg
+        };
+        let border = if hovered {
+            scale_alpha(p.p.accent, 0.50)
+        } else {
+            p.p.chip_border
+        };
+        p.fill_round(bx, by, btn_w, btn_h, 8.0, bg);
+        p.stroke_round(bx, by, btn_w, btn_h, 8.0, border, 1.0);
+        let ic = if hovered { p.p.accent_text } else { p.p.text };
+        p.text_font(
+            "\u{E72C}",
+            bx + 10.0,
+            by,
+            20.0,
+            btn_h,
+            12.0,
+            DWRITE_FONT_WEIGHT_REGULAR,
+            ic,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            w!("Segoe Fluent Icons"),
+        );
+        p.text(
+            check_label,
+            bx + 34.0,
+            by,
+            btn_w - 40.0,
+            btn_h,
+            10.5,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            ic,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        p.hotspots.push(Hotspot {
+            x: bx,
+            y: by,
+            w: btn_w,
+            h: btn_h,
+            action: Action::CheckUpdates,
+            track: None,
+        });
+    }
 
     // Link row: GitHub and feedback.
     let items: [(Action, &str, bool); 2] = [
@@ -3622,16 +3836,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         let color = if hovered { p.p.accent_text } else { p.p.text };
         let icy = link_y + link_h / 2.0;
         if *is_git {
-            // Octocat-style mark: ears, head, body, legs and tail.
-            let ix = lx + 10.0;
-            p.fill_ellipse(ix - 3.6, icy - 4.8, 1.8, 1.8, color);
-            p.fill_ellipse(ix + 3.6, icy - 4.8, 1.8, 1.8, color);
-            p.fill_ellipse(ix, icy - 2.2, 4.8, 4.0, color);
-            p.fill_ellipse(ix, icy + 3.0, 4.8, 3.6, color);
-            p.fill_round(ix - 4.4, icy + 4.4, 2.6, 3.2, 1.0, color);
-            p.fill_round(ix + 1.8, icy + 4.4, 2.6, 3.2, 1.0, color);
-            p.line(ix + 4.2, icy + 3.2, ix + 6.2, icy + 2.0, color, 1.5);
-            p.line(ix + 6.2, icy + 2.0, ix + 6.2, icy - 0.4, color, 1.5);
+            p.fill_github_mark(lx + icon_w * 0.5, icy, 18.0, color);
         } else {
             let ix = lx + 2.0;
             p.stroke_round(ix, icy - 6.0, 15.0, 10.5, 3.5, color, 1.3);

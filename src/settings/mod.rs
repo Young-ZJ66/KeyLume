@@ -3,6 +3,7 @@ mod view;
 use std::ffi::c_void;
 use std::mem::{size_of, ManuallyDrop};
 use std::sync::Arc;
+use std::time::Instant;
 
 use windows::core::{w, Interface, BOOL, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
@@ -80,6 +81,7 @@ use view::{
 const CLASS_NAME: PCWSTR = w!("SmartKey.Settings");
 const TOAST_TIMER_ID: usize = 1;
 const TOGGLE_TIMER_ID: usize = 2;
+const UPDATE_TIMER_ID: usize = 3;
 const VK_ESCAPE: usize = 0x1B;
 
 fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
@@ -377,6 +379,9 @@ struct SettingsState {
     monitor_open: bool,
     toggles: [ToggleAnim; TOGGLE_COUNT],
     toggle_timer_active: bool,
+    checking_update: bool,
+    update_started: Option<Instant>,
+    update_phase: u32,
     view_w: f32,
     view_h: f32,
     maximized: bool,
@@ -431,6 +436,8 @@ impl SettingsState {
             language_open,
             monitor_open,
             toggles,
+            checking_update: self.checking_update,
+            update_phase: self.update_phase,
             view_w: self.view_w,
             view_h: self.view_h,
             maximized: self.maximized,
@@ -509,11 +516,22 @@ impl SettingsState {
         }
     }
 
+    fn cancel_update_check(&mut self) {
+        if self.checking_update {
+            self.checking_update = false;
+            self.update_started = None;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), UPDATE_TIMER_ID);
+            }
+        }
+    }
+
     fn hide(&mut self) {
         self.tracking_mouse = false;
         self.hover = None;
         self.language_open = false;
         self.monitor_open = false;
+        self.cancel_update_check();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
             unsafe {
@@ -528,6 +546,7 @@ impl SettingsState {
     }
 
     fn show(&mut self) {
+        self.cancel_update_check();
         unsafe {
             let dpi = GetDpiForWindow(self.hwnd);
             if dpi >= 48 && dpi != self.dpi {
@@ -725,9 +744,15 @@ impl SettingsState {
                 open_url("https://github.com/Young-ZJ66/SmartKey/issues");
             }
             Action::CheckUpdates => {
-                let text = t(self.current_lang(), "toast.up_to_date").to_string();
-                self.show_toast(&text);
-                self.paint();
+                if !self.checking_update {
+                    self.checking_update = true;
+                    self.update_phase = 0;
+                    self.update_started = Some(Instant::now());
+                    unsafe {
+                        SetTimer(Some(self.hwnd), UPDATE_TIMER_ID, 16, None);
+                    }
+                    self.paint();
+                }
             }
             Action::Slider(_) => {}
         }
@@ -1069,6 +1094,28 @@ impl SettingsState {
                     self.step_toggles();
                     self.paint();
                     LRESULT(0)
+                } else if wparam.0 == UPDATE_TIMER_ID {
+                    if self.checking_update {
+                        self.update_phase = self.update_phase.wrapping_add(1);
+                        let done = self
+                            .update_started
+                            .is_some_and(|t| t.elapsed().as_millis() >= 1300);
+                        if done {
+                            self.checking_update = false;
+                            self.update_started = None;
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), UPDATE_TIMER_ID);
+                            }
+                            let text = t(self.current_lang(), "toast.up_to_date").to_string();
+                            self.show_toast(&text);
+                        }
+                        self.paint();
+                    } else {
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), UPDATE_TIMER_ID);
+                        }
+                    }
+                    LRESULT(0)
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
@@ -1174,6 +1221,9 @@ impl SettingsWindow {
                 ToggleAnim::at(false),
             ],
             toggle_timer_active: false,
+            checking_update: false,
+            update_started: None,
+            update_phase: 0,
             view_w: WINDOW_W,
             view_h: WINDOW_H,
             maximized: false,
