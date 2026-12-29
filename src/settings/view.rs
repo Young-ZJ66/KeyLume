@@ -1484,20 +1484,20 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         p.fill_round(item_x, by, item_w, h, 10.0, p.p.hover_bg);
     }
     let cc = if hovered { p.p.accent_text } else { p.p.text2 };
-    let iw = 19.0;
-    let ih = 17.0;
-    let ix = 24.0 - 1.5 * prog;
+    let iw = 14.0;
+    let ih = 13.0;
+    let ix = 24.0 + prog;
     let iy = by + (h - ih) / 2.0;
-    p.stroke_round(ix, iy, iw, ih, 2.4, cc, 1.3);
-    let divider_x = ix + 6.4;
-    p.line(divider_x, iy + 1.0, divider_x, iy + ih - 1.0, cc, 1.2);
+    p.stroke_round(ix, iy, iw, ih, 1.8, cc, 1.1);
+    let divider_x = ix + 4.6;
+    p.line(divider_x, iy + 0.8, divider_x, iy + ih - 0.8, cc, 1.0);
     let dir = if state.sidebar_collapsed { 1.0 } else { -1.0 };
     let cy = iy + ih / 2.0;
-    let chx = ix + 13.0;
-    let chw = 2.0;
-    let chh = 3.3;
-    p.line(chx - dir * chw, cy - chh, chx + dir * chw, cy, cc, 1.45);
-    p.line(chx + dir * chw, cy, chx - dir * chw, cy + chh, cc, 1.45);
+    let chx = ix + 9.1;
+    let chw = 1.35;
+    let chh = 2.3;
+    p.line(chx - dir * chw, cy - chh, chx + dir * chw, cy, cc, 1.15);
+    p.line(chx + dir * chw, cy, chx - dir * chw, cy + chh, cc, 1.15);
     p.hotspots.push(Hotspot {
         x: item_x,
         y: by,
