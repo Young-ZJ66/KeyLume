@@ -53,15 +53,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, IsZoomed,
-    KillTimer, LoadCursorW, LoadIconW, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HCURSOR,
-    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, IDC_ARROW, IDC_HAND, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_MAXIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, IsIconic,
+    IsZoomed, KillTimer, LoadCursorW, LoadIconW, RegisterClassExW, SetCursor, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
+    HCURSOR, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, MINMAXINFO, SC_MAXIMIZE, SC_RESTORE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
     WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
@@ -549,6 +550,25 @@ impl SettingsState {
         trim_working_set();
     }
 
+    fn minimize(&mut self) {
+        self.tracking_mouse = false;
+        self.hover = None;
+        self.language_open = false;
+        self.monitor_open = false;
+        self.position_open = false;
+        self.cancel_update_check();
+        self.snap_toggle_targets();
+        if self.active_slider.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.persist();
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+        }
+    }
+
     fn show(&mut self) {
         self.cancel_update_check();
         unsafe {
@@ -556,7 +576,11 @@ impl SettingsState {
             if dpi >= 48 && dpi != self.dpi {
                 self.dpi = dpi;
             }
-            let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
+            if IsIconic(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
+            }
             let _ = SetForegroundWindow(self.hwnd);
             let _ = BringWindowToTop(self.hwnd);
         }
@@ -670,7 +694,10 @@ impl SettingsState {
                 self.active_slider = None;
                 self.paint();
             }
-            Action::Minimize | Action::Close => {
+            Action::Minimize => {
+                self.minimize();
+            }
+            Action::Close => {
                 self.hide();
             }
             Action::Maximize => {
@@ -792,11 +819,17 @@ impl SettingsState {
 
     fn toggle_maximize(&self) {
         unsafe {
-            if IsZoomed(self.hwnd).as_bool() {
-                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            let command = if IsZoomed(self.hwnd).as_bool() {
+                SC_RESTORE
             } else {
-                let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
-            }
+                SC_MAXIMIZE
+            };
+            let _ = DefWindowProcW(
+                self.hwnd,
+                WM_SYSCOMMAND,
+                WPARAM(command as usize),
+                LPARAM(0),
+            );
         }
     }
 
