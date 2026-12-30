@@ -24,8 +24,8 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use crate::config::{
-    osd_effective_percent, osd_matching_preset, Config, PositionPreset, ThemeMode,
-    FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN,
+    osd_effective_percent, osd_matching_preset, Config, PositionPreset, ThemeMode, FONT_SIZE_MAX,
+    FONT_SIZE_MIN,
 };
 use crate::i18n::{t, tf, Lang};
 use crate::input::LockKey;
@@ -38,6 +38,10 @@ pub const TITLE_H: f32 = 44.0;
 pub const SIDEBAR_W: f32 = 190.0;
 pub const BTN_W: f32 = 36.0;
 pub const BTN_H: f32 = 28.0;
+/// The row-label text (e.g. "Start with Windows / 开机自动启动") is designed at
+/// 11.5 logical px at the original 100% scale. `general.fontSize` sets that
+/// body text size directly in logical px (96 DPI): 13 px means 13 logical px.
+const BODY_FONT_BASE_DP: f32 = 11.5;
 
 pub type ButtonRect = (f32, f32, f32, f32);
 
@@ -127,6 +131,7 @@ pub enum Action {
     PreviewKey(LockKey),
     DesktopPreview,
     OpenGithub,
+    OpenChangelog,
     OpenFeedback,
     CheckUpdates,
     OpenRelease,
@@ -828,6 +833,34 @@ impl<'a> Painter<'a> {
                 metrics.widthIncludingTrailingWhitespace
             } else {
                 metrics.width
+            }
+        }
+    }
+
+    fn text_height_raw(&self, text: &str, size: f32, weight: DWRITE_FONT_WEIGHT) -> f32 {
+        let family = crate::platform::wide_null(self.lang.font_family());
+        let Some(format) = self.make_format(
+            size,
+            weight,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            PCWSTR(family.as_ptr()),
+        ) else {
+            return size * 1.32;
+        };
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            let Ok(layout): Result<IDWriteTextLayout, _> =
+                self.dwrite.CreateTextLayout(&wide, &format, 1000.0, 1000.0)
+            else {
+                return size * 1.32;
+            };
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut metrics).is_ok() && metrics.height > 0.0 {
+                metrics.height
+            } else {
+                size * 1.32
             }
         }
     }
@@ -3967,31 +4000,35 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     draw_app_mark(p, center_x - icon / 2.0, 86.0, icon, 17.0);
 
     // Two-tone app name.
-    let name_size = 30.0;
-    let key_w = p.text_width("Key", name_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    let lume_w = p.text_width("Lume", name_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    let fs = p.font_scale;
+    let name_raw = 30.0 * fs;
+    let key_w = p.text_width_raw("Key", name_raw, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    let lume_w = p.text_width_raw("Lume", name_raw, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     let nx = center_x - (key_w + lume_w) / 2.0;
-    let name_shift = -6.0 * (p.font_scale - 1.0).max(0.0);
-    p.text(
+    let name_h = p
+        .text_height_raw("KeyLume", name_raw, DWRITE_FONT_WEIGHT_SEMI_BOLD)
+        .max(name_raw * 1.15);
+    let name_top = 197.0 - name_h / 2.0;
+    p.text_raw(
         "Key",
         nx,
-        176.0 + name_shift,
+        name_top,
         key_w + 6.0,
-        42.0,
-        name_size,
+        name_h,
+        name_raw,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         p.p.accent_text,
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     );
-    p.text(
+    p.text_raw(
         "Lume",
         nx + key_w,
-        176.0 + name_shift,
+        name_top,
         lume_w + 6.0,
-        42.0,
-        name_size,
+        name_h,
+        name_raw,
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
         p.p.text,
         DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -3999,19 +4036,25 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         false,
     );
 
-    // Version lines.
+    // Version lines. Lay them out sequentially from measured line heights so
+    // larger UI font sizes keep a clear gap instead of touching.
     let ver_line = format!(
         "{}  v{}",
         t(lang, "about.version"),
         env!("CARGO_PKG_VERSION")
     );
-    p.text(
+    let ver_raw = 11.5 * fs;
+    let ver_h = p
+        .text_height_raw(&ver_line, ver_raw, DWRITE_FONT_WEIGHT_MEDIUM)
+        .max(ver_raw * 1.2);
+    let ver_top = name_top + name_h + 4.0 * fs;
+    p.text_raw(
         &ver_line,
         cx,
-        220.0,
+        ver_top,
         cw,
-        20.0,
-        11.5,
+        ver_h,
+        ver_raw,
         DWRITE_FONT_WEIGHT_MEDIUM,
         p.p.text2,
         DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -4019,13 +4062,18 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         false,
     );
     let sys_line = format!("{}  {}", t(lang, "about.os"), windows_version_string());
-    p.text(
+    let sys_raw = 9.8 * fs;
+    let sys_h = p
+        .text_height_raw(&sys_line, sys_raw, DWRITE_FONT_WEIGHT_REGULAR)
+        .max(sys_raw * 1.2);
+    let sys_top = ver_top + ver_h + 2.0 * fs;
+    p.text_raw(
         &sys_line,
         cx,
-        242.0,
+        sys_top,
         cw,
-        18.0,
-        9.8,
+        sys_h,
+        sys_raw,
         DWRITE_FONT_WEIGHT_REGULAR,
         p.p.text2,
         DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -4036,7 +4084,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     // Update status card.
     let card_w = (cw - 40.0).min(520.0);
     let card_x = cx + (cw - card_w) / 2.0;
-    let card_y = 282.0;
+    let card_y = (sys_top + sys_h + 30.0 * fs).max(250.0);
     let card_h = 62.0;
     draw_liquid_glass_status_card(p, card_x, card_y, card_w, card_h);
     let cy = card_y + card_h / 2.0;
@@ -4084,17 +4132,10 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
                     t(lang, "action.download"),
                     Action::OpenRelease,
                 ),
-                UpdateStatus::UpToDate { .. } => (
+                UpdateStatus::UpToDate { .. } | UpdateStatus::NoRelease => (
                     t(lang, "toast.up_to_date").to_string(),
                     p.p.success,
                     "check",
-                    t(lang, "action.check_updates"),
-                    Action::CheckUpdates,
-                ),
-                UpdateStatus::NoRelease => (
-                    t(lang, "about.no_release").to_string(),
-                    p.p.accent,
-                    "info",
                     t(lang, "action.check_updates"),
                     Action::CheckUpdates,
                 ),
@@ -4230,14 +4271,14 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             track: None,
         });
     }
-    // Link row: GitHub and feedback.
-    let items: [(Action, &str, bool); 2] = [
-        (Action::OpenGithub, "GitHub", true),
-        (Action::OpenFeedback, t(lang, "about.feedback"), false),
+    // Link row: GitHub, changelog and feedback.
+    let items: [(Action, &str, u8); 3] = [
+        (Action::OpenGithub, "GitHub", 0),
+        (Action::OpenChangelog, t(lang, "about.changelog"), 1),
+        (Action::OpenFeedback, t(lang, "about.feedback"), 2),
     ];
-    let link_y = 386.0;
+    let link_y = (card_y + card_h + 24.0).max(386.0);
     let link_h = 32.0;
-    let gap = 48.0;
     let icon_w = 20.0;
     let text_gap = 8.0;
     let widths: Vec<f32> = items
@@ -4246,26 +4287,49 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             icon_w + text_gap + p.text_width(label, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)
         })
         .collect();
-    let total: f32 = widths.iter().sum::<f32>() + gap * (items.len() as f32 - 1.0);
+    let sum_w: f32 = widths.iter().sum();
+    let max_gap = ((cw - 24.0 - sum_w) / (items.len() as f32 - 1.0)).max(8.0);
+    let gap = (48.0 * p.font_scale.max(1.0)).min(max_gap);
+    let total: f32 = sum_w + gap * (items.len() as f32 - 1.0);
     let mut lx = center_x - total / 2.0;
-    for (i, (action, label, is_git)) in items.iter().enumerate() {
+    for (i, (action, label, icon_kind)) in items.iter().enumerate() {
         let hovered = p.hovered(*action);
         let color = if hovered { p.p.accent_text } else { p.p.text };
         let icy = link_y + link_h / 2.0;
-        if *is_git {
-            p.fill_github_mark(lx + icon_w * 0.5, icy, 18.0, color);
-        } else {
-            // Two overlapping speech bubbles: outlined back bubble and solid
-            // front bubble, representing discussion/feedback.
-            let ox = lx + 0.9;
-            let oy = icy - 6.8;
-            // Back bubble (outline) with lower-left tail.
-            p.line(ox + 3.0, oy + 7.8, ox + 1.8, oy + 10.6, color, 1.25);
-            p.line(ox + 1.8, oy + 10.6, ox + 5.6, oy + 7.8, color, 1.25);
-            p.stroke_round(ox + 0.4, oy + 0.4, 10.8, 8.0, 2.3, color, 1.25);
-            // Front bubble (solid) with lower-right tail.
-            p.line(ox + 13.6, oy + 10.2, ox + 15.2, oy + 13.2, color, 2.3);
-            p.fill_round(ox + 7.2, oy + 4.4, 10.6, 7.8, 2.3, color);
+        match icon_kind {
+            0 => {
+                p.fill_github_mark(lx + icon_w * 0.5, icy, 18.0, color);
+            }
+            1 => {
+                let glyph_size = 16.0 * p.font_scale.clamp(1.0, 1.25);
+                p.text_font(
+                    "\u{E81C}",
+                    lx,
+                    icy - icon_w * 0.5,
+                    icon_w,
+                    icon_w,
+                    glyph_size,
+                    DWRITE_FONT_WEIGHT_REGULAR,
+                    color,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                    false,
+                    w!("Segoe Fluent Icons"),
+                );
+            }
+            _ => {
+                // Two overlapping speech bubbles: outlined back bubble and solid
+                // front bubble, representing discussion/feedback.
+                let ox = lx + 0.9;
+                let oy = icy - 6.8;
+                // Back bubble (outline) with lower-left tail.
+                p.line(ox + 3.0, oy + 7.8, ox + 1.8, oy + 10.6, color, 1.25);
+                p.line(ox + 1.8, oy + 10.6, ox + 5.6, oy + 7.8, color, 1.25);
+                p.stroke_round(ox + 0.4, oy + 0.4, 10.8, 8.0, 2.3, color, 1.25);
+                // Front bubble (solid) with lower-right tail.
+                p.line(ox + 13.6, oy + 10.2, ox + 15.2, oy + 13.2, color, 2.3);
+                p.fill_round(ox + 7.2, oy + 4.4, 10.6, 7.8, 2.3, color);
+            }
         }
         p.text(
             label,
@@ -4446,7 +4510,7 @@ pub fn paint_settings(
             .general
             .font_size
             .clamp(FONT_SIZE_MIN, FONT_SIZE_MAX) as f32
-            / FONT_SIZE_DEFAULT as f32,
+            / BODY_FONT_BASE_DP,
     };
     draw_titlebar(&mut p, state);
     draw_sidebar(&mut p, state);

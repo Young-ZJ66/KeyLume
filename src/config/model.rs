@@ -8,7 +8,7 @@ pub const OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.3..=1.0;
 pub const BLUR_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 0..=100;
 pub const POSITION_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 0..=100;
 pub const FONT_SIZE_MIN: u32 = 10;
-pub const FONT_SIZE_MAX: u32 = 20;
+pub const FONT_SIZE_MAX: u32 = 18;
 pub const FONT_SIZE_DEFAULT: u32 = 13;
 pub const FONT_SIZE_RANGE: std::ops::RangeInclusive<u32> = FONT_SIZE_MIN..=FONT_SIZE_MAX;
 

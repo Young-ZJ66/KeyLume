@@ -787,6 +787,10 @@ impl SettingsState {
             Action::ToggleHideTray => {
                 let next = !self.store.snapshot().general.hide_tray_icon;
                 let _ = self.apply_config(|cfg| cfg.general.hide_tray_icon = next);
+                if next {
+                    let text = t(self.current_lang(), "toast.tray_hidden").to_string();
+                    self.show_toast(&text);
+                }
                 self.sync_toggle_targets();
                 self.paint();
             }
@@ -852,6 +856,9 @@ impl SettingsState {
             }
             Action::OpenGithub => {
                 open_url("https://github.com/Young-ZJ66/KeyLume");
+            }
+            Action::OpenChangelog => {
+                open_url(crate::update::RELEASES_PAGE_URL);
             }
             Action::OpenFeedback => {
                 open_url("https://github.com/Young-ZJ66/KeyLume/issues");

@@ -31,10 +31,19 @@ CloseApplications=yes
 RestartApplications=no
 
 [Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
+[CustomMessages]
+english.CreateDesktopIcon=Create a desktop shortcut
+english.AdditionalTasks=Additional tasks:
+english.LaunchKeyLume=Launch KeyLume
+chinesesimplified.CreateDesktopIcon=创建桌面快捷方式
+chinesesimplified.AdditionalTasks=附加任务：
+chinesesimplified.LaunchKeyLume=启动 KeyLume
+
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalTasks}"; Flags: unchecked
 
 [Files]
 Source: "..\target\release\keylume.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -43,7 +52,7 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\KeyLume"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\卸载 KeyLume"; Filename: "{uninstallexe}"
+Name: "{group}\{cm:UninstallProgram,KeyLume}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\KeyLume"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [UninstallRun]
@@ -52,4 +61,4 @@ Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows
 Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v SmartKey /f"; Flags: runhidden; RunOnceId: "KeyLumeRemoveLegacyRun"
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "启动 KeyLume"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchKeyLume}"; Flags: nowait postinstall skipifsilent

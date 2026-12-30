@@ -31,10 +31,10 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 | 🪶 **原生轻量** | Rust + Win32 + Direct2D / DirectWrite / DirectComposition 全原生实现，静态链接 CRT，单文件约 **1.0 MB**，无 VC++ 运行库依赖。 |
 | 🎨 **为细节而生** | 自绘玻璃卡片、预乘 alpha 圆角、淡入淡出与交叉过渡、弹簧阻尼开关；支持 OSD 颜色模式（跟随系统 / 深色 / 浅色）、尺寸、透明度、模糊度（0~100% 连续）、停留时长、显示器选择，以及 9 种贴边位置预设 + X/Y 百分比滑块自定义（0% 起始贴边，非预设自动显示“自定义”）。 |
 | 🌍 **12 种语言** | 简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español、Português、Italiano、Русский、Tiếng Việt，界面 / OSD / 托盘即时切换。 |
-| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、界面字体大小（10~20 px，默认 13 px，实时生效）、实时预览舞台与“在桌面预览”。 |
-| 🧩 **安静地待命** | 系统托盘常驻（可隐藏）、单实例运行、可选开机自启；空闲 CPU 约 **0.00 ms / 5 s**，空闲 Working Set 约 **1~3 MB**。 |
+| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、界面字体大小（10~18 px，默认 13 px，实时生效，布局随字号自适应）、实时预览舞台与“在桌面预览”；关于页提供 GitHub、更新日志与意见反馈入口。 |
+| 🧩 **安静地待命** | 系统托盘常驻（可隐藏，隐藏时会提示如何重新打开设置）、单实例运行、可选开机自启；空闲 CPU 约 **0.00 ms / 5 s**，空闲 Working Set 约 **1~3 MB**。 |
 | 🛡️ **管理员启动 + 自启组合** | 可选“以管理员身份启动”（UAC 提权重启）；开启后开机自启自动改用任务计划程序 `KeyLume AutoStart`（登录时以最高权限运行），避免注册表 Run 与 UAC 冲突。卸载时自动清理计划任务与注册表自启项。 |
-| 🔄 **真实检查更新** | 通过 WinHTTP 请求 GitHub Releases API 检查新版本，区分已是最新、检测到新版本（可跳转下载页）、暂无 Release、网络失败等状态；不自动下载安装。 |
+| 🔄 **真实检查更新** | 通过 WinHTTP 请求 GitHub Releases API 检查新版本：未检查时显示“当前版本”，检查中、已是最新、发现新版本（可跳转下载页）与检查失败均有明确状态；尚无 Release 时按已是最新处理；不自动下载安装。 |
 
 ## 🎛 界面预览
 
@@ -65,7 +65,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 
 | 版本 | 说明 |
 | :--- | :--- |
-| **安装版** `KeyLume-<version>-setup.exe` | Inno Setup 安装包，自动创建开始菜单与桌面快捷方式，按用户安装，无需管理员权限（“以管理员身份启动”通过 UAC 按需提权）。卸载时清理自启项与计划任务。 |
+| **安装版** `KeyLume-<version>-setup.exe` | Inno Setup 安装包（安装向导支持简体中文 / English），自动创建开始菜单与桌面快捷方式，按用户安装，无需管理员权限（“以管理员身份启动”通过 UAC 按需提权）。卸载时清理自启项与计划任务。 |
 | **便携版** `KeyLume-<version>-portable.zip` | 解压即用，目录内含 `portable.flag`，配置保存在同目录 `config.json`，不写入系统。 |
 
 **系统要求**：Windows 11 22H2（Build 22621）及以上（x64）。Windows 10 不支持（缺少 Mica / HostBackdrop / 圆角与 Fluent 图标等能力）。
@@ -165,7 +165,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 | `general.autoStart` | 是否开机自启，默认 `false`。未启用管理员启动时写入 HKCU Run；启用管理员启动时改用任务计划程序 `KeyLume AutoStart`（登录时最高权限运行） |
 | `general.language` | 界面语言，默认 `zh-CN`，支持 12 种语言 |
 | `general.theme` | 软件界面主题：`system`（跟随系统）/ `dark` / `light`，默认 `system` |
-| `general.fontSize` | 设置界面字体大小，`10 ~ 20` px，默认 `13` px；拖动“字体大小”滑块时界面实时缩放，松手自动保存 |
+| `general.fontSize` | 设置界面正文（行标签）字体大小，`10 ~ 18` px，默认 `13` px；拖动“字体大小”滑块时界面实时缩放，松手自动保存 |
 | `general.hideTrayIcon` | 是否隐藏托盘图标，默认 `false`（隐藏后可通过再次启动或开始菜单快捷方式打开设置） |
 | `general.runAsAdmin` | 是否以管理员身份启动；切换时请求 UAC 重启提权，取消则回滚并提示，默认 `false` |
 | `osd.enabled` | OSD 总开关，默认 `true` |
@@ -179,6 +179,8 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 | `osd.posXPercent` / `osd.posYPercent` | OSD 位置百分比 `0 ~ 100`，原点为显示器工作区左下角（X 向右增大、Y 向上增大；默认 `50, 0` 即底部居中贴边）。`0%`/`100%` 为贴边；设置页提供 9 种预设（左上/顶部居中/右上/左侧居中/居中/右侧居中/左下/底部居中/右下）与 X/Y 滑块拖动，手动调整成非预设组合时自动显示为“自定义”；调整坐标或切换预设时会在目标位置实时预览 OSD |
 | `osd.realGlass` | 「液态玻璃」开关（默认关闭）：开启后通过 Windows Magnification API 的透明镜像窗口实时采样 OSD 后方整个桌面（排除 OSD 自身），再经 WGC 送入 D3D11 位移/色散着色器实现全局 SVG 液态折射；Magnification 不可用时回退 WGC 窗口捕获，再回退默认实时玻璃；不会让 OSD 从系统截图/录屏中消失 |
 | `advanced.logLevel` | 日志级别，默认 `info` |
+
+> **关于字体大小**：`general.fontSize` 直接对应界面行标签（正文）的逻辑像素字号（按 96 DPI 的逻辑 px 计，实际物理像素会再乘 Windows 缩放，例如 125% 下 13 px 显示为约 16.3 个物理像素）。卡片标题、按钮、页面标题、关于页大标题等按各自相对比例同步缩放；各页面布局随字号自适应，包括关于页的标题、版本信息、状态卡与链接行（按实测行高动态排布）。
 
 > **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。便携版压缩包内含 `LICENSE` 与 `README.md`。
 
