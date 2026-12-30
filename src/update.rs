@@ -758,7 +758,10 @@ fn extract_portable_zip(zip_path: &Path, staging: &Path) -> Result<(), String> {
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("读取便携包条目失败: {e}"))?;
-        let raw = entry.name().replace('\\', "/");
+        let raw = entry
+            .name()
+            .map_err(|e| format!("读取便携包条目名失败: {e}"))?
+            .replace('\\', "/");
         if entry.is_dir() {
             continue;
         }
