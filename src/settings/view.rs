@@ -4181,7 +4181,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
                     t(lang, "action.download"),
                     Action::OpenRelease,
                 ),
-                UpdateStatus::UpToDate { .. } | UpdateStatus::NoRelease => (
+                UpdateStatus::Idle | UpdateStatus::UpToDate { .. } | UpdateStatus::NoRelease => (
                     t(lang, "toast.up_to_date").to_string(),
                     p.p.success,
                     "check",
@@ -4192,17 +4192,6 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
                     t(lang, "about.update_failed").to_string(),
                     p.p.accent,
                     "warn",
-                    t(lang, "action.check_updates"),
-                    Action::CheckUpdates,
-                ),
-                UpdateStatus::Idle => (
-                    format!(
-                        "{}  v{}",
-                        t(lang, "about.not_checked"),
-                        env!("CARGO_PKG_VERSION")
-                    ),
-                    p.p.text2,
-                    "info",
                     t(lang, "action.check_updates"),
                     Action::CheckUpdates,
                 ),
