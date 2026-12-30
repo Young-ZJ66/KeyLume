@@ -1,3 +1,4 @@
+use std::cmp::Ordering as CmpOrdering;
 use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -9,6 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use windows::core::{w, PCWSTR};
+
+use crate::config::UpdateChannel;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
@@ -20,7 +23,8 @@ use windows::Win32::Networking::WinHttp::{
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_PAGE_URL: &str = "https://github.com/Young-ZJ66/KeyLume/releases";
-const LATEST_API_URL: &str = "https://api.github.com/repos/Young-ZJ66/KeyLume/releases/latest";
+const RELEASES_API_URL: &str =
+    "https://api.github.com/repos/Young-ZJ66/KeyLume/releases?per_page=30";
 const LATEST_API_HOST: &str = "api.github.com";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
@@ -104,6 +108,7 @@ pub struct ReleaseAsset {
 #[derive(Debug, Clone)]
 pub struct ReleaseInfo {
     pub version: String,
+    pub is_prerelease: bool,
     pub setup: Option<ReleaseAsset>,
     pub portable: Option<ReleaseAsset>,
     pub checksum: Option<ReleaseAsset>,
@@ -314,22 +319,93 @@ fn normalize_version(tag: &str) -> String {
     tag.trim().trim_start_matches(['v', 'V']).trim().to_string()
 }
 
-fn parse_version(version: &str) -> Option<[u32; 3]> {
-    let core = version
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .split(['-', '+'])
-        .next()?;
-    let mut out = [0u32; 3];
-    let mut parts = core.split('.');
-    for slot in &mut out {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedVersion {
+    core: [u32; 3],
+    pre: Vec<String>,
+}
+
+impl ParsedVersion {
+    fn is_prerelease(&self) -> bool {
+        !self.pre.is_empty()
+    }
+}
+
+fn compare_prerelease_id(a: &str, b: &str) -> CmpOrdering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x.cmp(&y),
+        (Ok(_), Err(_)) => CmpOrdering::Less,
+        (Err(_), Ok(_)) => CmpOrdering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
+}
+
+impl Ord for ParsedVersion {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        let core = self.core.cmp(&other.core);
+        if core != CmpOrdering::Equal {
+            return core;
+        }
+        match (self.pre.is_empty(), other.pre.is_empty()) {
+            (true, true) => CmpOrdering::Equal,
+            (true, false) => CmpOrdering::Greater,
+            (false, true) => CmpOrdering::Less,
+            (false, false) => {
+                for (a, b) in self.pre.iter().zip(other.pre.iter()) {
+                    let ord = compare_prerelease_id(a, b);
+                    if ord != CmpOrdering::Equal {
+                        return ord;
+                    }
+                }
+                self.pre.len().cmp(&other.pre.len())
+            }
+        }
+    }
+}
+
+impl PartialOrd for ParsedVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_version(version: &str) -> Option<ParsedVersion> {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    let without_build = trimmed.split('+').next()?;
+    let (core_str, pre_str) = match without_build.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (without_build, None),
+    };
+    let mut core = [0u32; 3];
+    let mut parts = core_str.split('.');
+    for slot in &mut core {
         match parts.next() {
             Some(part) if !part.is_empty() => *slot = part.parse().ok()?,
             Some(_) => return None,
             None => break,
         }
     }
-    Some(out)
+    if parts.next().is_some() {
+        return None;
+    }
+    let pre = match pre_str {
+        Some(pre) => {
+            let identifiers: Vec<&str> = pre.split('.').collect();
+            if identifiers.is_empty() || identifiers.iter().any(|part| part.is_empty()) {
+                return None;
+            }
+            identifiers.into_iter().map(str::to_string).collect()
+        }
+        None => Vec::new(),
+    };
+    Some(ParsedVersion { core, pre })
+}
+
+pub fn is_prerelease_version(version: &str) -> bool {
+    match parse_version(version) {
+        Some(parsed) => parsed.is_prerelease(),
+        None => version.trim().trim_start_matches(['v', 'V']).contains('-'),
+    }
 }
 
 pub fn is_newer_version(latest: &str, current: &str) -> bool {
@@ -337,6 +413,41 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
         (Some(latest), Some(current)) => latest > current,
         _ => false,
     }
+}
+
+/// Selects the best release for the chosen channel that is newer than
+/// `current`. Stable ignores prereleases; preview considers every published
+/// release (including rc/alpha/beta versions) and picks the highest version.
+pub fn select_release<'a>(
+    releases: &'a [ReleaseInfo],
+    channel: UpdateChannel,
+    current: &str,
+) -> Option<&'a ReleaseInfo> {
+    let mut best: Option<&ReleaseInfo> = None;
+    for release in releases {
+        if channel == UpdateChannel::Stable && release.is_prerelease {
+            continue;
+        }
+        if !is_newer_version(&release.version, current) {
+            continue;
+        }
+        match best {
+            None => best = Some(release),
+            Some(current_best) => {
+                let newer = match (
+                    parse_version(&release.version),
+                    parse_version(&current_best.version),
+                ) {
+                    (Some(a), Some(b)) => a > b,
+                    _ => false,
+                };
+                if newer {
+                    best = Some(release);
+                }
+            }
+        }
+    }
+    best
 }
 
 struct WinHttpHandle(*mut c_void);
@@ -351,8 +462,8 @@ impl Drop for WinHttpHandle {
     }
 }
 
-fn read_latest_release() -> Result<Option<ReleaseInfo>, String> {
-    validate_api_url(LATEST_API_URL)?;
+fn read_releases() -> Result<Vec<ReleaseInfo>, String> {
+    validate_api_url(RELEASES_API_URL)?;
 
     unsafe {
         let session = WinHttpOpen(
@@ -382,7 +493,7 @@ fn read_latest_release() -> Result<Option<ReleaseInfo>, String> {
         let request = WinHttpOpenRequest(
             connect.0,
             w!("GET"),
-            w!("/repos/Young-ZJ66/KeyLume/releases/latest"),
+            w!("/repos/Young-ZJ66/KeyLume/releases?per_page=30"),
             PCWSTR::null(),
             PCWSTR::null(),
             ptr::null(),
@@ -426,7 +537,7 @@ fn read_latest_release() -> Result<Option<ReleaseInfo>, String> {
         .map_err(|e| format!("读取更新状态码失败: {e}"))?;
 
         if status == 404 {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         if status == 403 || status == 429 {
             return Err("GitHub API 请求过于频繁".to_string());
@@ -464,85 +575,88 @@ fn read_latest_release() -> Result<Option<ReleaseInfo>, String> {
 
         let value: serde_json::Value =
             serde_json::from_slice(&body).map_err(|e| format!("解析更新响应失败: {e}"))?;
-        if value
-            .get("draft")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || value
-                .get("prerelease")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        {
-            return Ok(None);
-        }
-        let Some(tag) = value
-            .get("tag_name")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|tag| !tag.is_empty())
-        else {
-            return Err("发布信息缺少版本号".to_string());
-        };
-        let version = normalize_version(tag);
-        let assets: Vec<ReleaseAsset> = value
-            .get("assets")
-            .and_then(|v| v.as_array())
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        let name = item.get("name")?.as_str()?.trim().to_string();
-                        let url = item
-                            .get("browser_download_url")?
-                            .as_str()?
-                            .trim()
-                            .to_string();
-                        let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-                        if validate_download_url(&url) {
-                            Some(ReleaseAsset { name, url, size })
-                        } else {
-                            None
-                        }
+        let mut releases = Vec::new();
+        if let Some(items) = value.as_array() {
+            for item in items {
+                if item.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    continue;
+                }
+                let Some(tag) = item
+                    .get("tag_name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                else {
+                    continue;
+                };
+                let version = normalize_version(tag);
+                let prerelease_flag = item
+                    .get("prerelease")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let is_prerelease = prerelease_flag || is_prerelease_version(&version);
+                let assets: Vec<ReleaseAsset> = item
+                    .get("assets")
+                    .and_then(|v| v.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| {
+                                let name = item.get("name")?.as_str()?.trim().to_string();
+                                let url = item
+                                    .get("browser_download_url")?
+                                    .as_str()?
+                                    .trim()
+                                    .to_string();
+                                let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                                if validate_download_url(&url) {
+                                    Some(ReleaseAsset { name, url, size })
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect()
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let find = |name: String| {
-            assets
-                .iter()
-                .find(|asset| asset.name.eq_ignore_ascii_case(&name))
-                .cloned()
-        };
-        let setup = find(UpdateKind::Installer.asset_name(&version));
-        let portable = find(UpdateKind::Portable.asset_name(&version));
-        let checksum = find("SHA256SUMS.txt".to_string());
-        Ok(Some(ReleaseInfo {
-            version,
-            setup,
-            portable,
-            checksum,
-        }))
+                    .unwrap_or_default();
+                let find = |name: String| {
+                    assets
+                        .iter()
+                        .find(|asset| asset.name.eq_ignore_ascii_case(&name))
+                        .cloned()
+                };
+                let setup = find(UpdateKind::Installer.asset_name(&version));
+                let portable = find(UpdateKind::Portable.asset_name(&version));
+                let checksum = find("SHA256SUMS.txt".to_string());
+                releases.push(ReleaseInfo {
+                    version,
+                    is_prerelease,
+                    setup,
+                    portable,
+                    checksum,
+                });
+            }
+        }
+        Ok(releases)
     }
 }
 
-/// Checks the latest release for an update for `kind`. Unavailable assets or
-/// network/host problems are treated as up to date by the caller.
-pub fn check_for_update(kind: UpdateKind) -> Result<CheckOutcome, String> {
-    let Some(info) = read_latest_release()? else {
+/// Checks published releases for an update matching `kind` and `channel`.
+/// Unavailable assets or network/host problems are treated as up to date by
+/// the caller.
+pub fn check_for_update(kind: UpdateKind, channel: UpdateChannel) -> Result<CheckOutcome, String> {
+    let releases = read_releases()?;
+    let Some(info) = select_release(&releases, channel, CURRENT_VERSION) else {
         return Ok(CheckOutcome::UpToDate);
     };
-    if !is_newer_version(&info.version, CURRENT_VERSION) {
-        return Ok(CheckOutcome::UpToDate);
-    }
     let asset = match kind {
-        UpdateKind::Installer => info.setup,
-        UpdateKind::Portable => info.portable,
+        UpdateKind::Installer => info.setup.clone(),
+        UpdateKind::Portable => info.portable.clone(),
     };
-    let (Some(asset), Some(checksum)) = (asset, info.checksum) else {
+    let (Some(asset), Some(checksum)) = (asset, info.checksum.clone()) else {
         return Ok(CheckOutcome::UpToDate);
     };
     Ok(CheckOutcome::Available(UpdateOffer {
-        version: info.version,
+        version: info.version.clone(),
         kind,
         asset,
         checksum,
@@ -1223,12 +1337,78 @@ mod tests {
         assert!(!is_newer_version("v0.1.0", "0.1.0"));
         assert!(!is_newer_version("v0.0.9", "0.1.0"));
         assert!(is_newer_version("0.1.1", "0.1.0"));
+        assert!(is_newer_version("0.1.0-rc.2", "0.1.0-rc.1"));
+        assert!(is_newer_version("0.1.0-rc.10", "0.1.0-rc.2"));
+        assert!(is_newer_version("0.1.0-beta.2", "0.1.0-alpha.9"));
+        assert!(is_newer_version("0.1.0-rc.1", "0.1.0-beta.2"));
+        assert!(is_newer_version("0.1.0", "0.1.0-rc.1"));
+        assert!(!is_newer_version("0.1.0-rc.1", "0.1.0"));
+        assert!(!is_newer_version("0.1.0-rc.1", "0.1.0-rc.1"));
+    }
+
+    #[test]
+    fn release_channel_selection() {
+        fn release(version: &str, is_prerelease: bool) -> ReleaseInfo {
+            let asset = ReleaseAsset {
+                name: UpdateKind::Installer.asset_name(version),
+                url: format!(
+                    "https://github.com/Young-ZJ66/KeyLume/releases/download/v{version}/KeyLume-{version}-setup.exe"
+                ),
+                size: 1,
+            };
+            let checksum = ReleaseAsset {
+                name: "SHA256SUMS.txt".to_string(),
+                url:
+                    "https://github.com/Young-ZJ66/KeyLume/releases/download/v0.1.0/SHA256SUMS.txt"
+                        .to_string(),
+                size: 1,
+            };
+            ReleaseInfo {
+                version: version.to_string(),
+                is_prerelease,
+                setup: Some(asset),
+                portable: None,
+                checksum: Some(checksum),
+            }
+        }
+        let releases = vec![
+            release("0.1.0-rc.2", true),
+            release("0.1.0", false),
+            release("0.2.0-beta.1", true),
+        ];
+        assert_eq!(
+            select_release(&releases, UpdateChannel::Stable, "0.1.0-rc.1")
+                .unwrap()
+                .version,
+            "0.1.0"
+        );
+        assert_eq!(
+            select_release(&releases, UpdateChannel::Preview, "0.1.0-rc.1")
+                .unwrap()
+                .version,
+            "0.2.0-beta.1"
+        );
+        assert_eq!(
+            select_release(&releases, UpdateChannel::Stable, "0.0.9")
+                .unwrap()
+                .version,
+            "0.1.0"
+        );
+        assert!(select_release(&releases, UpdateChannel::Stable, "0.1.0").is_none());
+        let previews_only = vec![release("0.1.0-rc.1", true)];
+        assert!(select_release(&previews_only, UpdateChannel::Stable, "0.0.9").is_none());
+        assert!(select_release(&previews_only, UpdateChannel::Preview, "0.0.9").is_some());
+        assert!(select_release(&previews_only, UpdateChannel::Preview, "0.1.0-rc.1").is_none());
+        assert!(is_prerelease_version("0.1.0-rc.1"));
+        assert!(is_prerelease_version("v0.1.0-alpha.2"));
+        assert!(is_prerelease_version("0.1.0-beta.1"));
+        assert!(!is_prerelease_version("0.1.0"));
     }
 
     #[test]
     fn update_host_validation() {
         assert!(validate_api_url(
-            "https://api.github.com/repos/Young-ZJ66/KeyLume/releases/latest"
+            "https://api.github.com/repos/Young-ZJ66/KeyLume/releases?per_page=30"
         )
         .is_ok());
         assert!(validate_api_url("http://api.github.com/x").is_err());
@@ -1410,8 +1590,9 @@ mod tests {
     #[test]
     #[ignore = "requires network access to GitHub API"]
     fn live_github_release_lookup() {
-        let outcome = check_for_update(UpdateKind::Installer);
+        let outcome = check_for_update(UpdateKind::Installer, UpdateChannel::Preview);
         println!("live update outcome: {outcome:?}");
         assert!(outcome.is_ok());
+        assert!(check_for_update(UpdateKind::Installer, UpdateChannel::Stable).is_ok());
     }
 }

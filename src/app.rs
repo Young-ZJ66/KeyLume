@@ -317,14 +317,35 @@ impl App {
         self.notify_settings_update();
         let tx = self.update_tx.clone();
         let kind = self.update_kind();
+        let channel = self.store.snapshot().general.update_channel;
         std::thread::spawn(move || {
-            let outcome = update::check_for_update(kind);
+            let outcome = update::check_for_update(kind, channel);
             let _ = tx.send(UpdateEvent::Checked {
                 generation,
                 manual,
                 outcome,
             });
         });
+    }
+
+    fn on_update_channel_changed(&mut self) {
+        if let Some(cancel) = self.update_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        // Invalidate any in-flight check/download and drop artifacts from the
+        // previous channel before checking the newly selected channel.
+        self.update_generation = self.update_generation.wrapping_add(1);
+        self.update_busy = false;
+        self.update_check_started = None;
+        self.deferred_check = None;
+        self.update_offer = None;
+        self.update_state.pending = None;
+        update::save_state(&self.update_state);
+        update::cleanup_update_artifacts();
+        self.set_update_status(UpdateStatus::UpToDate);
+        self.schedule_update_timer();
+        self.notify_settings_update();
+        self.request_update_check(false);
     }
 
     pub fn start_update_download(&mut self) {
@@ -768,6 +789,9 @@ impl App {
         }
         if previous.general.hide_tray_icon != updated.general.hide_tray_icon {
             self.tray.set_visible(!updated.general.hide_tray_icon);
+        }
+        if previous.general.update_channel != updated.general.update_channel {
+            self.on_update_channel_changed();
         }
         if previous.general.auto_check_updates != updated.general.auto_check_updates {
             self.schedule_update_timer();

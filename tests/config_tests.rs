@@ -190,7 +190,7 @@ fn position_presets_and_legacy_fallback() {
 }
 #[test]
 fn general_theme_and_hide_tray_roundtrip() {
-    use keylume::config::{ThemeMode, FONT_SIZE_DEFAULT};
+    use keylume::config::{ThemeMode, UpdateChannel, FONT_SIZE_DEFAULT};
     let dir = temp_dir("general-ui");
     let path = dir.join("config.json");
     let store = ConfigStore::load(&path);
@@ -202,6 +202,7 @@ fn general_theme_and_hide_tray_roundtrip() {
     assert!(!defaults.general.run_as_admin);
     assert!(defaults.general.auto_check_updates);
     assert!(defaults.general.auto_download_updates);
+    assert_eq!(defaults.general.update_channel, UpdateChannel::Stable);
 
     store
         .update(|cfg| {
@@ -211,6 +212,7 @@ fn general_theme_and_hide_tray_roundtrip() {
             cfg.general.run_as_admin = true;
             cfg.general.auto_check_updates = false;
             cfg.general.auto_download_updates = false;
+            cfg.general.update_channel = UpdateChannel::Preview;
         })
         .unwrap();
     let reloaded = ConfigStore::load(&path);
@@ -221,9 +223,14 @@ fn general_theme_and_hide_tray_roundtrip() {
     assert!(reloaded.snapshot().general.run_as_admin);
     assert!(!reloaded.snapshot().general.auto_check_updates);
     assert!(!reloaded.snapshot().general.auto_download_updates);
+    assert_eq!(
+        reloaded.snapshot().general.update_channel,
+        UpdateChannel::Preview
+    );
     let raw = fs::read_to_string(&path).unwrap();
     assert!(raw.contains("autoCheckUpdates"));
     assert!(raw.contains("autoDownloadUpdates"));
+    assert!(raw.contains("\"updateChannel\": \"preview\""));
     let _ = fs::remove_dir_all(dir);
 }
 

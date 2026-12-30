@@ -71,8 +71,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::app::App;
 use crate::config::{
-    osd_effective_percent, Config, ConfigStore, PositionPreset, ThemeMode, FONT_SIZE_MAX,
-    FONT_SIZE_MIN,
+    osd_effective_percent, Config, ConfigStore, PositionPreset, ThemeMode, UpdateChannel,
+    FONT_SIZE_MAX, FONT_SIZE_MIN,
 };
 use crate::i18n::{t, Lang};
 use crate::input::LockKey;
@@ -363,6 +363,7 @@ struct SettingsState {
     language_open: bool,
     monitor_open: bool,
     position_open: bool,
+    channel_open: bool,
     toggles: [ToggleAnim; TOGGLE_COUNT],
     toggle_timer_active: bool,
     update_phase: u32,
@@ -418,6 +419,7 @@ impl SettingsState {
         let language_open = self.language_open;
         let monitor_open = self.monitor_open;
         let position_open = self.position_open;
+        let channel_open = self.channel_open;
         let toggles = self.toggles;
         let state = ViewState {
             config: &cfg,
@@ -436,6 +438,7 @@ impl SettingsState {
             language_open,
             monitor_open,
             position_open,
+            channel_open,
             toggles,
             checking_update: matches!(self.update_status, UpdateStatus::Checking),
             update_phase: self.update_phase,
@@ -560,6 +563,7 @@ impl SettingsState {
         self.language_open = false;
         self.monitor_open = false;
         self.position_open = false;
+        self.channel_open = false;
         self.finish_sidebar_anim();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
@@ -580,6 +584,7 @@ impl SettingsState {
         self.language_open = false;
         self.monitor_open = false;
         self.position_open = false;
+        self.channel_open = false;
         self.finish_sidebar_anim();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
@@ -706,10 +711,13 @@ impl SettingsState {
                 | Action::SelectMonitor(_)
                 | Action::TogglePositionMenu
                 | Action::SelectPositionPreset(_)
+                | Action::ToggleChannelMenu
+                | Action::SelectChannel(_)
         ) {
             self.language_open = false;
             self.monitor_open = false;
             self.position_open = false;
+            self.channel_open = false;
         }
         match action {
             Action::Nav(page) => {
@@ -739,6 +747,7 @@ impl SettingsState {
             Action::ToggleLanguageMenu => {
                 self.language_open = !self.language_open;
                 self.monitor_open = false;
+                self.channel_open = false;
                 self.paint();
             }
             Action::SelectLanguage(index) => {
@@ -748,11 +757,13 @@ impl SettingsState {
                     });
                 }
                 self.language_open = false;
+                self.channel_open = false;
                 self.paint();
             }
             Action::ToggleMonitorMenu => {
                 self.monitor_open = !self.monitor_open;
                 self.language_open = false;
+                self.channel_open = false;
                 self.monitors = list_monitors();
                 self.paint();
             }
@@ -776,6 +787,7 @@ impl SettingsState {
                 self.position_open = !self.position_open;
                 self.language_open = false;
                 self.monitor_open = false;
+                self.channel_open = false;
                 self.monitors = list_monitors();
                 self.paint();
             }
@@ -797,6 +809,25 @@ impl SettingsState {
             }
             Action::GeneralTheme(mode) => {
                 let _ = self.apply_config(|cfg| cfg.general.theme = mode);
+                self.paint();
+            }
+            Action::ToggleChannelMenu => {
+                self.channel_open = !self.channel_open;
+                self.language_open = false;
+                self.monitor_open = false;
+                self.position_open = false;
+                self.paint();
+            }
+            Action::SelectChannel(index) => {
+                let channel = match index {
+                    0 => UpdateChannel::Stable,
+                    _ => UpdateChannel::Preview,
+                };
+                if self.store.snapshot().general.update_channel != channel {
+                    let _ = self.apply_config(|cfg| cfg.general.update_channel = channel);
+                    self.refresh_update();
+                }
+                self.channel_open = false;
                 self.paint();
             }
             Action::ToggleHideTray => {
@@ -851,6 +882,7 @@ impl SettingsState {
                 self.language_open = false;
                 self.monitor_open = false;
                 self.position_open = false;
+                self.channel_open = false;
                 self.paint();
             }
             Action::ToggleKey(key) => {
@@ -1013,6 +1045,7 @@ impl SettingsState {
             self.language_open = false;
             self.monitor_open = false;
             self.position_open = false;
+            self.channel_open = false;
             self.paint();
             return;
         };
@@ -1021,6 +1054,7 @@ impl SettingsState {
                 self.language_open = false;
                 self.monitor_open = false;
                 self.position_open = false;
+                self.channel_open = false;
                 self.active_slider = Some(kind);
                 unsafe {
                     SetCapture(self.hwnd);
@@ -1395,6 +1429,7 @@ impl SettingsWindow {
             language_open: false,
             monitor_open: false,
             position_open: false,
+            channel_open: false,
             toggles: [
                 ToggleAnim::at(false),
                 ToggleAnim::at(true),

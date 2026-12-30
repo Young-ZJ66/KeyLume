@@ -108,6 +108,14 @@ impl Default for Config {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Preview,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralConfig {
@@ -119,6 +127,7 @@ pub struct GeneralConfig {
     pub run_as_admin: bool,
     pub auto_check_updates: bool,
     pub auto_download_updates: bool,
+    pub update_channel: UpdateChannel,
 }
 
 impl Default for GeneralConfig {
@@ -132,6 +141,7 @@ impl Default for GeneralConfig {
             run_as_admin: false,
             auto_check_updates: true,
             auto_download_updates: true,
+            update_channel: UpdateChannel::Stable,
         }
     }
 }

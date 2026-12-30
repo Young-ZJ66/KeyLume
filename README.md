@@ -7,7 +7,7 @@
 [![CI](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml/badge.svg)](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml)
 [![Windows 11](https://img.shields.io/badge/Windows-11%2022H2%2B-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Young-ZJ66/KeyLume)
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-0.1.0-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
+[![Version](https://img.shields.io/badge/version-0.1.0--rc.1-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue?style=flat-square)](LICENSE)
 [![Size](https://img.shields.io/badge/binary-~1.0%20MB-7c5cff?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![Languages](https://img.shields.io/badge/languages-12-0ea5e9?style=flat-square)](#-为什么选择-keylume)
@@ -34,7 +34,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 | 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、界面字体大小（10~18 px，默认 13 px，实时生效，布局随字号自适应）、实时预览舞台与“在桌面预览”；关于页提供 GitHub、更新日志与意见反馈入口。 |
 | 🧩 **安静地待命** | 系统托盘常驻（可隐藏，隐藏时会提示如何重新打开设置）、单实例运行、可选开机自启；空闲 CPU 约 **0.00 ms / 5 s**，空闲 Working Set 约 **1~3 MB**。 |
 | 🛡️ **管理员启动 + 自启组合** | 可选“以管理员身份启动”（UAC 提权重启）；开启后开机自启自动改用任务计划程序 `KeyLume AutoStart`（登录时以最高权限运行），避免注册表 Run 与 UAC 冲突。卸载时自动清理计划任务与注册表自启项。 |
-| 🔄 **自动更新** | 通过 WinHTTP 请求 GitHub Releases API 检查新版本：默认启动后 8 秒自动检查、之后每 24 小时一次，也可在关于页手动检查（检查动画至少显示约 2 秒，避免缓存命中时一闪而过）；发现新版本后在软件内下载并校验 `SHA256SUMS.txt`，显示进度、支持取消与失败重试。便携版下载校验后自动解压，点击“立即重启更新”或下次退出时自动替换程序文件（保留配置与用户文件）；安装版下载校验后在软件内提示“重启并安装”。权限模式遵循 `runAsAdmin`，检查更新异常静默按已是最新版本处理。 |
+| 🔄 **自动更新** | 通过 WinHTTP 请求 GitHub Releases API 检查新版本：默认启动后 8 秒自动检查、之后每 24 小时一次，也可在关于页手动检查（检查动画至少显示约 2 秒，避免缓存命中时一闪而过）；常规页可选择更新通道：**正式版**只接收正式版本，**预览版**同时包含 `rc`、`alpha`、`beta` 等带预发布后缀的版本（以及正式版）。发现新版本后在软件内下载并校验 `SHA256SUMS.txt`，显示进度、支持取消与失败重试。便携版下载校验后自动解压，点击“立即重启更新”或下次退出时自动替换程序文件（保留配置与用户文件）；安装版下载校验后在软件内提示“重启并安装”。权限模式遵循 `runAsAdmin`，检查更新异常静默按已是最新版本处理。 |
 
 ## 🎛 界面预览
 
@@ -77,7 +77,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 - 每个 Release 均附带 `SHA256SUMS.txt`，下载后可用 PowerShell 校验：
 
 ```powershell
-Get-FileHash .\KeyLume-0.1.0-setup.exe -Algorithm SHA256
+Get-FileHash .\KeyLume-0.1.0-rc.1-setup.exe -Algorithm SHA256
 # 与 SHA256SUMS.txt 中对应行比对（忽略大小写）
 ```
 
@@ -126,7 +126,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 **CI / 发布自动化**
 
 - `.github/workflows/ci.yml`：push 到 `main` 或 PR 时执行 fmt / clippy / test / release build / 打包并上传产物。
-- `.github/workflows/release.yml`：推送 `v*` 标签时校验标签与 `Cargo.toml` 版本一致，执行检查、构建、打包、生成 `SHA256SUMS.txt` 并创建 GitHub Release。
+- `.github/workflows/release.yml`：推送 `v*` 标签时校验标签与 `Cargo.toml` 版本一致，执行检查、构建、打包、生成 `SHA256SUMS.txt` 并创建 GitHub Release；带预发布后缀的标签（如 `v0.1.0-rc.1`）会自动标记为 Pre-release。
 
 ## ⚙️ 配置说明
 
@@ -143,7 +143,8 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
     "hideTrayIcon": false,
     "runAsAdmin": false,
     "autoCheckUpdates": true,
-    "autoDownloadUpdates": true
+    "autoDownloadUpdates": true,
+    "updateChannel": "stable"
   },
   "osd": {
     "enabled": true,
@@ -172,6 +173,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 | `general.runAsAdmin` | 是否以管理员身份启动；切换时请求 UAC 重启提权，取消则回滚并提示，默认 `false`；更新安装/重启后的新进程也遵循该设置 |
 | `general.autoCheckUpdates` | 是否自动检查更新，默认 `true`。启动约 8 秒后检查一次，之后每 24 小时最多一次；自动检查失败静默处理并在 6 小时后重试 |
 | `general.autoDownloadUpdates` | 是否自动下载更新，默认 `true`。仅在存在适用于当前安装方式（安装版/便携版）的更新包、校验文件与足够磁盘空间时自动下载；关闭后会显示“发现新版本”与“下载更新”按钮，由用户手动确认下载 |
+| `general.updateChannel` | 更新通道：`stable`（正式版，默认，只接受无预发布后缀的正式版本）/ `preview`（预览版，包含 `rc`、`alpha`、`beta` 等带非正式版后缀的版本以及正式版）。切换通道会取消进行中的检查/下载、清理旧通道的待安装更新并立即按新通道重新检查 |
 | `osd.enabled` | OSD 总开关，默认 `true` |
 | `osd.keys` | Caps Lock / Num Lock / Scroll Lock 分别监听开关，默认全开 |
 | `osd.scale` | OSD 尺寸，`0.8 ~ 1.5`，默认 `1.0` |
@@ -204,7 +206,8 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 
 ## 🗺️ 路线图
 
-- [x] **V1.0** — 锁键 OSD（Caps Lock / Num Lock / Scroll Lock）、HostBackdropBrush 实时玻璃、无色液态玻璃默认外观、液态玻璃实时折射（实验）、9 种位置预设 + X/Y 百分比自定义、Raw Input 监听、UIPI 状态同步、托盘与单实例、管理员启动 + 自启组合、界面主题/侧栏收起/隐藏托盘、自动检查/下载/安装更新（便携版自动解压替换）、原生设置窗口、12 种语言、安装包与便携版、AGPL-3.0 许可、CI 与 Release 自动化
+- [x] **V0.1.0-rc.1** — 首个公开预览版：锁键 OSD（Caps Lock / Num Lock / Scroll Lock）、HostBackdropBrush 实时玻璃、无色液态玻璃默认外观、液态玻璃实时折射（实验）、9 种位置预设 + X/Y 百分比自定义、Raw Input 监听、UIPI 状态同步、托盘与单实例、管理员启动 + 自启组合、界面主题/侧栏收起/隐藏托盘、自动检查/下载/安装更新（正式版/预览版通道，便携版自动解压替换）、原生设置窗口、12 种语言、安装包与便携版、AGPL-3.0 许可、CI 与 Release 自动化
+- [ ] **V1.0** — 根据预览版反馈修正问题后发布首个正式版
 - [ ] **V1.1** — 液态玻璃视觉增强、音量 OSD 评估
 - [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）
 

@@ -1497,6 +1497,9 @@ const VI: &[(&str, &str)] = &[
 ];
 
 const UPDATE_EN: &[(&str, &str)] = &[
+    ("general.update_channel", "Update channel"),
+    ("general.update_channel.stable", "Stable"),
+    ("general.update_channel.preview", "Preview"),
     (
         "general.auto_check_updates",
         "Automatically check for updates",
@@ -1527,6 +1530,9 @@ const UPDATE_EN: &[(&str, &str)] = &[
 ];
 
 const UPDATE_ZH_CN: &[(&str, &str)] = &[
+    ("general.update_channel", "更新通道"),
+    ("general.update_channel.stable", "正式版"),
+    ("general.update_channel.preview", "预览版"),
     ("general.auto_check_updates", "自动检查更新"),
     ("general.auto_download_updates", "自动下载更新"),
     ("about.downloading", "正在下载更新… {percent}%"),
@@ -1545,6 +1551,9 @@ const UPDATE_ZH_CN: &[(&str, &str)] = &[
 ];
 
 const UPDATE_ZH_TW: &[(&str, &str)] = &[
+    ("general.update_channel", "更新通道"),
+    ("general.update_channel.stable", "正式版"),
+    ("general.update_channel.preview", "預覽版"),
     ("general.auto_check_updates", "自動檢查更新"),
     ("general.auto_download_updates", "自動下載更新"),
     ("about.downloading", "正在下載更新… {percent}%"),
@@ -1563,6 +1572,9 @@ const UPDATE_ZH_TW: &[(&str, &str)] = &[
 ];
 
 const UPDATE_JA: &[(&str, &str)] = &[
+    ("general.update_channel", "更新チャネル"),
+    ("general.update_channel.stable", "安定版"),
+    ("general.update_channel.preview", "プレビュー版"),
     ("general.auto_check_updates", "アップデートを自動的に確認"),
     (
         "general.auto_download_updates",
@@ -1596,6 +1608,9 @@ const UPDATE_JA: &[(&str, &str)] = &[
 ];
 
 const UPDATE_KO: &[(&str, &str)] = &[
+    ("general.update_channel", "업데이트 채널"),
+    ("general.update_channel.stable", "정식 버전"),
+    ("general.update_channel.preview", "미리 보기"),
     ("general.auto_check_updates", "업데이트 자동 확인"),
     ("general.auto_download_updates", "업데이트 자동 다운로드"),
     ("about.downloading", "업데이트 다운로드 중… {percent}%"),
@@ -1617,6 +1632,9 @@ const UPDATE_KO: &[(&str, &str)] = &[
 ];
 
 const UPDATE_DE: &[(&str, &str)] = &[
+    ("general.update_channel", "Update-Kanal"),
+    ("general.update_channel.stable", "Stabil"),
+    ("general.update_channel.preview", "Vorschau"),
     (
         "general.auto_check_updates",
         "Automatisch nach Updates suchen",
@@ -1653,6 +1671,9 @@ const UPDATE_DE: &[(&str, &str)] = &[
 ];
 
 const UPDATE_FR: &[(&str, &str)] = &[
+    ("general.update_channel", "Canal de mise à jour"),
+    ("general.update_channel.stable", "Stable"),
+    ("general.update_channel.preview", "Aperçu"),
     (
         "general.auto_check_updates",
         "Rechercher automatiquement les mises à jour",
@@ -1692,6 +1713,9 @@ const UPDATE_FR: &[(&str, &str)] = &[
 ];
 
 const UPDATE_ES: &[(&str, &str)] = &[
+    ("general.update_channel", "Canal de actualizaciones"),
+    ("general.update_channel.stable", "Estable"),
+    ("general.update_channel.preview", "Vista previa"),
     (
         "general.auto_check_updates",
         "Buscar actualizaciones automáticamente",
@@ -1725,6 +1749,9 @@ const UPDATE_ES: &[(&str, &str)] = &[
 ];
 
 const UPDATE_PT_BR: &[(&str, &str)] = &[
+    ("general.update_channel", "Canal de atualização"),
+    ("general.update_channel.stable", "Estável"),
+    ("general.update_channel.preview", "Pré-visualização"),
     (
         "general.auto_check_updates",
         "Verificar atualizações automaticamente",
@@ -1755,6 +1782,9 @@ const UPDATE_PT_BR: &[(&str, &str)] = &[
 ];
 
 const UPDATE_IT: &[(&str, &str)] = &[
+    ("general.update_channel", "Canale di aggiornamento"),
+    ("general.update_channel.stable", "Stabile"),
+    ("general.update_channel.preview", "Anteprima"),
     (
         "general.auto_check_updates",
         "Controlla automaticamente gli aggiornamenti",
@@ -1791,6 +1821,9 @@ const UPDATE_IT: &[(&str, &str)] = &[
 ];
 
 const UPDATE_RU: &[(&str, &str)] = &[
+    ("general.update_channel", "Канал обновлений"),
+    ("general.update_channel.stable", "Стабильная"),
+    ("general.update_channel.preview", "Предпросмотр"),
     (
         "general.auto_check_updates",
         "Автоматически проверять обновления",
@@ -1821,6 +1854,9 @@ const UPDATE_RU: &[(&str, &str)] = &[
 ];
 
 const UPDATE_VI: &[(&str, &str)] = &[
+    ("general.update_channel", "Kênh cập nhật"),
+    ("general.update_channel.stable", "Ổn định"),
+    ("general.update_channel.preview", "Xem trước"),
     ("general.auto_check_updates", "Tự động kiểm tra cập nhật"),
     ("general.auto_download_updates", "Tự động tải cập nhật"),
     ("about.downloading", "Đang tải cập nhật… {percent}%"),

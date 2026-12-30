@@ -24,7 +24,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use crate::config::{
-    osd_effective_percent, osd_matching_preset, Config, PositionPreset, ThemeMode,
+    osd_effective_percent, osd_matching_preset, Config, PositionPreset, ThemeMode, UpdateChannel,
     FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN,
 };
 use crate::i18n::{t, tf, Lang};
@@ -124,6 +124,8 @@ pub enum Action {
     SelectLanguage(usize),
     Theme(ThemeMode),
     GeneralTheme(ThemeMode),
+    ToggleChannelMenu,
+    SelectChannel(usize),
     ToggleSidebar,
     ToggleKey(LockKey),
     ToggleRealGlass,
@@ -177,6 +179,7 @@ pub struct ViewState<'a> {
     pub language_open: bool,
     pub monitor_open: bool,
     pub position_open: bool,
+    pub channel_open: bool,
     pub toggles: [ToggleAnim; TOGGLE_COUNT],
     pub checking_update: bool,
     pub update_phase: u32,
@@ -212,7 +215,7 @@ fn osd_card_geometry(font_size: u32) -> (f32, f32, f32, f32, f32, f32) {
 pub fn page_content_bottom(page: Page, font_size: u32) -> f32 {
     let sp = spacing_scale(font_size);
     match page {
-        Page::General => 52.0 + 432.0 * sp + 16.0,
+        Page::General => 52.0 + 480.0 * sp + 16.0,
         Page::Osd => {
             let (_, _, _, _, y3, h3) = osd_card_geometry(font_size);
             y3 + h3
@@ -1670,7 +1673,7 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let lang = p.lang;
     let sp = spacing_scale(cfg.general.font_size);
     let y = 52.0;
-    let h = 432.0 * sp;
+    let h = 480.0 * sp;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "nav.general"));
 
@@ -1832,8 +1835,73 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
     p.fill_rect(cx + 16.0, y + 376.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 8: hide tray icon.
-    let cy_hide = y + 400.0 * sp;
+    // Row 8: update channel (dropdown).
+    let cy_channel = y + 400.0 * sp;
+    p.row_label(cx + 16.0, cy_channel, t(lang, "general.update_channel"));
+    let bw = 176.0 * p.font_scale.max(1.0);
+    let bx = cx + cw - 16.0 - bw;
+    let by = cy_channel - 16.0;
+    let open = state.channel_open;
+    let hovered = p.hovered(Action::ToggleChannelMenu);
+    let bg = if open || hovered {
+        scale_alpha(p.p.accent, 0.12)
+    } else {
+        p.p.chip_bg
+    };
+    let border = if open || hovered {
+        scale_alpha(p.p.accent, 0.50)
+    } else {
+        p.p.chip_border
+    };
+    p.fill_round(bx, by, bw, 32.0, 8.0, bg);
+    p.stroke_round(bx, by, bw, 32.0, 8.0, border, 1.0);
+    let channel_label = match cfg.general.update_channel {
+        UpdateChannel::Stable => t(lang, "general.update_channel.stable"),
+        UpdateChannel::Preview => t(lang, "general.update_channel.preview"),
+    };
+    p.text(
+        channel_label,
+        bx + 14.0,
+        by,
+        bw - 44.0,
+        32.0,
+        10.8,
+        DWRITE_FONT_WEIGHT_MEDIUM,
+        if open || hovered {
+            p.p.accent_text
+        } else {
+            p.p.text
+        },
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    let chx = bx + bw - 19.0;
+    let chy = by + 16.0;
+    let cc = if open || hovered {
+        p.p.accent_text
+    } else {
+        p.p.text2
+    };
+    if open {
+        p.line(chx - 4.5, chy + 2.0, chx, chy - 2.5, cc, 1.3);
+        p.line(chx, chy - 2.5, chx + 4.5, chy + 2.0, cc, 1.3);
+    } else {
+        p.line(chx - 4.5, chy - 2.0, chx, chy + 2.5, cc, 1.3);
+        p.line(chx, chy + 2.5, chx + 4.5, chy - 2.0, cc, 1.3);
+    }
+    p.hotspots.push(Hotspot {
+        x: bx,
+        y: by,
+        w: bw,
+        h: 32.0,
+        action: Action::ToggleChannelMenu,
+        track: None,
+    });
+    p.fill_rect(cx + 16.0, y + 424.0 * sp, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 9: hide tray icon.
+    let cy_hide = y + 448.0 * sp;
     p.row_label(cx + 16.0, cy_hide, t(lang, "general.hide_tray"));
     p.toggle(
         cx + cw - 16.0 - 42.0,
@@ -4638,6 +4706,92 @@ fn draw_language_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     }
 }
 
+fn draw_channel_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
+    let (cx, cw) = content_rect(state);
+    let sp = spacing_scale(state.config.general.font_size);
+    let panel_w = (176.0 * p.font_scale.max(1.0)).min((cw - 28.0).max(160.0));
+    let panel_x = cx + cw - 16.0 - panel_w;
+    let panel_y = 52.0 + 416.0 * sp;
+    let item_h = 34.0;
+    let pad = 6.0;
+    let panel_h = pad * 2.0 + item_h * 2.0;
+
+    p.fill_round(
+        panel_x,
+        panel_y + 4.0,
+        panel_w,
+        panel_h,
+        12.0,
+        rgba(0, 0, 0, 0.18),
+    );
+    p.fill_round(panel_x, panel_y, panel_w, panel_h, 12.0, p.p.panel_bg);
+    p.stroke_round(
+        panel_x,
+        panel_y,
+        panel_w,
+        panel_h,
+        12.0,
+        p.p.chip_border,
+        1.0,
+    );
+
+    let item_w = panel_w - pad * 2.0;
+    let entries = [
+        ("general.update_channel.stable", UpdateChannel::Stable),
+        ("general.update_channel.preview", UpdateChannel::Preview),
+    ];
+    for (i, (key, channel)) in entries.iter().enumerate() {
+        let ix = panel_x + pad;
+        let iy = panel_y + pad + i as f32 * item_h;
+        let action = Action::SelectChannel(i);
+        let selected = state.config.general.update_channel == *channel;
+        let hovered = p.hovered(action);
+        if selected {
+            p.fill_round(
+                ix,
+                iy + 1.0,
+                item_w,
+                item_h - 2.0,
+                8.0,
+                scale_alpha(p.p.accent, 0.14),
+            );
+        } else if hovered {
+            p.fill_round(ix, iy + 1.0, item_w, item_h - 2.0, 8.0, p.p.hover_bg);
+        }
+        p.text(
+            t(p.lang, key),
+            ix + 10.0,
+            iy,
+            item_w - 26.0,
+            item_h,
+            10.4,
+            if selected {
+                DWRITE_FONT_WEIGHT_SEMI_BOLD
+            } else {
+                DWRITE_FONT_WEIGHT_REGULAR
+            },
+            if selected { p.p.accent_text } else { p.p.text },
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        if selected {
+            let tx = ix + item_w - 17.0;
+            let ty = iy + item_h / 2.0;
+            p.line(tx - 4.0, ty, tx - 1.0, ty + 3.0, p.p.accent, 1.5);
+            p.line(tx - 1.0, ty + 3.0, tx + 4.5, ty - 3.5, p.p.accent, 1.5);
+        }
+        p.hotspots.push(Hotspot {
+            x: ix,
+            y: iy,
+            w: item_w,
+            h: item_h,
+            action,
+            track: None,
+        });
+    }
+}
+
 fn draw_toast(p: &Painter<'_>, state: &ViewState<'_>) {
     let Some(toast) = state.toast else {
         return;
@@ -4717,6 +4871,9 @@ pub fn paint_settings(
         Page::General => draw_general_page(&mut p, state),
         Page::Osd => draw_osd_page(&mut p, state),
         Page::About => draw_about_page(&mut p, state),
+    }
+    if state.channel_open && state.page == Page::General {
+        draw_channel_dropdown(&mut p, state);
     }
     if state.language_open && state.page == Page::General {
         draw_language_dropdown(&mut p, state);
