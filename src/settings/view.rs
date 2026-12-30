@@ -25,6 +25,7 @@ use windows::Win32::Graphics::DirectWrite::{
 
 use crate::config::{
     osd_effective_percent, osd_matching_preset, Config, PositionPreset, ThemeMode,
+    FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN,
 };
 use crate::i18n::{t, tf, Lang};
 use crate::input::LockKey;
@@ -66,6 +67,7 @@ pub enum SliderKind {
     Duration,
     PosX,
     PosY,
+    FontSize,
 }
 
 pub const TOGGLE_COUNT: usize = 7;
@@ -175,7 +177,7 @@ pub struct ViewState<'a> {
 
 pub fn page_content_bottom(page: Page) -> f32 {
     match page {
-        Page::General => 356.0,
+        Page::General => 404.0,
         Page::Osd => 1072.0,
         Page::About => 500.0,
     }
@@ -436,6 +438,7 @@ struct Painter<'a> {
     hotspots: Vec<Hotspot>,
     lang: Lang,
     toggles: [ToggleAnim; TOGGLE_COUNT],
+    font_scale: f32,
 }
 
 impl<'a> Painter<'a> {
@@ -711,6 +714,40 @@ impl<'a> Painter<'a> {
         valign: DWRITE_PARAGRAPH_ALIGNMENT,
         wrap: bool,
     ) {
+        let scaled_h = h * self.font_scale;
+        let scaled_y = y - (scaled_h - h) * 0.5;
+        let family = crate::platform::wide_null(self.lang.font_family());
+        self.text_font(
+            text,
+            x,
+            scaled_y,
+            w,
+            scaled_h,
+            size * self.font_scale,
+            weight,
+            color,
+            halign,
+            valign,
+            wrap,
+            PCWSTR(family.as_ptr()),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_raw(
+        &self,
+        text: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        color: D2D1_COLOR_F,
+        halign: DWRITE_TEXT_ALIGNMENT,
+        valign: DWRITE_PARAGRAPH_ALIGNMENT,
+        wrap: bool,
+    ) {
         let family = crate::platform::wide_null(self.lang.font_family());
         self.text_font(
             text,
@@ -764,6 +801,10 @@ impl<'a> Painter<'a> {
     }
 
     fn text_width(&self, text: &str, size: f32, weight: DWRITE_FONT_WEIGHT) -> f32 {
+        self.text_width_raw(text, size * self.font_scale, weight)
+    }
+
+    fn text_width_raw(&self, text: &str, size: f32, weight: DWRITE_FONT_WEIGHT) -> f32 {
         let family = crate::platform::wide_null(self.lang.font_family());
         let Some(format) = self.make_format(
             size,
@@ -946,8 +987,11 @@ impl<'a> Painter<'a> {
         fraction: f32,
     ) {
         let center_y = y + 14.0;
-        let track_x = card_x + 106.0;
-        let value_x = card_x + card_w - 16.0 - 42.0;
+        let fs = self.font_scale.max(1.0);
+        let fixed_geometry = kind == SliderKind::FontSize;
+        let track_x = card_x + if fixed_geometry { 160.0 } else { 106.0 * fs };
+        let value_w = if fixed_geometry { 52.0 } else { 42.0 * fs };
+        let value_x = card_x + card_w - 16.0 - value_w;
         let track_w = (value_x - 10.0 - track_x).max(24.0);
         let frac = fraction.clamp(0.0, 1.0);
         let thumb_x = track_x + track_w * frac;
@@ -979,7 +1023,7 @@ impl<'a> Painter<'a> {
             value_text,
             value_x,
             y,
-            42.0,
+            value_w,
             28.0,
             10.5,
             DWRITE_FONT_WEIGHT_REGULAR,
@@ -1183,7 +1227,7 @@ fn preview_fraction(kind: SliderKind, cfg: &OsdView) -> f32 {
         SliderKind::Duration => {
             ((cfg.duration_ms.saturating_sub(400) as f32) / 2600.0).clamp(0.0, 1.0)
         }
-        SliderKind::PosX | SliderKind::PosY => 0.0,
+        SliderKind::PosX | SliderKind::PosY | SliderKind::FontSize => 0.0,
     }
 }
 
@@ -1542,7 +1586,7 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let cfg = state.config;
     let lang = p.lang;
     let y = 52.0;
-    let h = 288.0;
+    let h = 336.0;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "nav.general"));
 
@@ -1571,7 +1615,7 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     // Row 3: language.
     let cy_lang = y + 160.0;
     p.row_label(cx + 16.0, cy_lang, t(lang, "general.language"));
-    let bw = 176.0;
+    let bw = 176.0 * p.font_scale.max(1.0);
     let bx = cx + cw - 16.0 - bw;
     let by = cy_lang - 16.0;
     let open = state.language_open;
@@ -1632,10 +1676,11 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     // Row 4: application theme.
     let cy_theme = y + 208.0;
     p.row_label(cx + 16.0, cy_theme, t(lang, "general.theme"));
+    let seg_w = 216.0 * p.font_scale.max(1.0);
     p.segmented(
-        cx + cw - 16.0 - 216.0,
+        cx + cw - 16.0 - seg_w,
         cy_theme - 14.0,
-        216.0,
+        seg_w,
         28.0,
         &[
             (
@@ -1657,8 +1702,24 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
     p.fill_rect(cx + 16.0, y + 232.0, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 5: hide tray icon.
-    let cy_hide = y + 256.0;
+    // Row 5: UI font size.
+    let cy_font = y + 256.0;
+    let font_size = cfg.general.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+    let font_text = format!("{font_size} px");
+    let font_frac = (font_size - FONT_SIZE_MIN) as f32 / (FONT_SIZE_MAX - FONT_SIZE_MIN) as f32;
+    p.slider_row(
+        cx,
+        cw,
+        cy_font - 14.0,
+        t(lang, "general.font_size"),
+        SliderKind::FontSize,
+        &font_text,
+        font_frac,
+    );
+    p.fill_rect(cx + 16.0, y + 280.0, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 6: hide tray icon.
+    let cy_hide = y + 304.0;
     p.row_label(cx + 16.0, cy_hide, t(lang, "general.hide_tray"));
     p.toggle(
         cx + cw - 16.0 - 42.0,
@@ -2086,7 +2147,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
             t(p.lang, "osd.real_glass"),
             t(p.lang, "osd.experimental")
         );
-        let tw = p.text_width(&label, 8.4, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        let tw = p.text_width_raw(&label, 8.4, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         let cw = tw + 30.0;
         p.fill_round(
             x + 10.0,
@@ -2110,7 +2171,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
             1.0,
         );
         p.fill_ellipse(x + 19.0, y + 19.0, 2.0, 2.0, p.p.accent);
-        p.text(
+        p.text_raw(
             &label,
             x + 25.0,
             y + 9.0,
@@ -2715,8 +2776,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         t(p.lang, "osd.state.off")
     };
     let meta_size = 12.0 * card_scale;
-    let title_w = p.text_width(title, meta_size, DWRITE_FONT_WEIGHT_REGULAR);
-    let state_w = p.text_width(state_text, meta_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    let title_w = p.text_width_raw(title, meta_size, DWRITE_FONT_WEIGHT_REGULAR);
+    let state_w = p.text_width_raw(state_text, meta_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     let gap = 7.0 * card_scale;
     let meta_x = mx + (mw - (title_w + gap + state_w)) / 2.0;
     let meta_y = my + 94.0 * card_scale;
@@ -2737,7 +2798,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     } else {
         rgba(255, 255, 255, 0.44)
     };
-    p.text(
+    p.text_raw(
         title,
         meta_x,
         meta_y,
@@ -2750,7 +2811,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     );
-    p.text(
+    p.text_raw(
         state_text,
         meta_x + title_w + gap,
         meta_y,
@@ -3263,7 +3324,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             box_y,
             26.0,
             24.0,
-            13.0,
+            13.0 * p.font_scale,
             weight,
             p.p.text,
             DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -3274,11 +3335,12 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         let main = key_title(lang, *key);
         let sub = key_english(*key);
         let has_sub = !main.eq_ignore_ascii_case(sub);
+        let fs = p.font_scale;
         if has_sub {
             p.text(
                 main,
                 cx + 52.0,
-                cy - 15.0,
+                cy - 15.0 - 7.5 * (fs - 1.0),
                 260.0,
                 15.0,
                 11.2,
@@ -3291,7 +3353,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             p.text(
                 sub,
                 cx + 52.0,
-                cy + 1.0,
+                cy + 1.0 + 8.0 * (fs - 1.0),
                 260.0,
                 14.0,
                 9.0,
@@ -3342,10 +3404,11 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     // Theme row.
     let theme_cy = y + 64.0;
     p.row_label(cx + 16.0, theme_cy, t(lang, "osd.theme"));
+    let seg_w = 216.0 * p.font_scale.max(1.0);
     p.segmented(
-        cx + cw - 16.0 - 216.0,
+        cx + cw - 16.0 - seg_w,
         theme_cy - 14.0,
-        216.0,
+        seg_w,
         28.0,
         &[
             (
@@ -3908,10 +3971,11 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let key_w = p.text_width("Key", name_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     let lume_w = p.text_width("Lume", name_size, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     let nx = center_x - (key_w + lume_w) / 2.0;
+    let name_shift = -6.0 * (p.font_scale - 1.0).max(0.0);
     p.text(
         "Key",
         nx,
-        176.0,
+        176.0 + name_shift,
         key_w + 6.0,
         42.0,
         name_size,
@@ -3924,7 +3988,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     p.text(
         "Lume",
         nx + key_w,
-        176.0,
+        176.0 + name_shift,
         lume_w + 6.0,
         42.0,
         name_size,
@@ -4087,8 +4151,9 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         }
 
         let btn_text_w = p.text_width(button_label, 10.5, DWRITE_FONT_WEIGHT_MEDIUM);
-        let icon_box = 16.0;
-        let icon_gap = 6.0;
+        let ui_scale = p.font_scale.max(1.0);
+        let icon_box = 16.0 * ui_scale;
+        let icon_gap = 6.0 * ui_scale;
         let content_w = icon_box + icon_gap + btn_text_w;
         let btn_w = (content_w + 32.0).max(104.0);
         let btn_h = 32.0;
@@ -4135,7 +4200,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             by,
             icon_box,
             btn_h,
-            12.0,
+            12.0 * ui_scale,
             DWRITE_FONT_WEIGHT_REGULAR,
             ic,
             DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -4245,7 +4310,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
 
 fn draw_language_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let (cx, cw) = content_rect(state);
-    let panel_w = 252.0;
+    let panel_w = (252.0 * p.font_scale.max(1.0)).min((cw - 28.0).max(252.0));
     let panel_x = cx + cw - 14.0 - panel_w;
     let panel_y = 182.0;
     let cols = 2usize;
@@ -4376,6 +4441,12 @@ pub fn paint_settings(
         hotspots: Vec::new(),
         lang: state.lang,
         toggles: state.toggles,
+        font_scale: state
+            .config
+            .general
+            .font_size
+            .clamp(FONT_SIZE_MIN, FONT_SIZE_MAX) as f32
+            / FONT_SIZE_DEFAULT as f32,
     };
     draw_titlebar(&mut p, state);
     draw_sidebar(&mut p, state);

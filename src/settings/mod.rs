@@ -70,7 +70,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::app::App;
-use crate::config::{osd_effective_percent, Config, ConfigStore, PositionPreset, ThemeMode};
+use crate::config::{
+    osd_effective_percent, Config, ConfigStore, PositionPreset, ThemeMode, FONT_SIZE_MAX,
+    FONT_SIZE_MIN,
+};
 use crate::i18n::{t, Lang};
 use crate::input::LockKey;
 use crate::platform::{
@@ -943,6 +946,11 @@ impl SettingsState {
                     cfg.osd.pos_y_percent = Some(y);
                 });
                 self.preview_position_osd();
+            }
+            SliderKind::FontSize => {
+                let steps = (FONT_SIZE_MAX - FONT_SIZE_MIN) as f32;
+                let size = FONT_SIZE_MIN + (f * steps).round().clamp(0.0, steps) as u32;
+                self.apply_live(|cfg| cfg.general.font_size = size);
             }
         }
         self.paint();

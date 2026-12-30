@@ -31,7 +31,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 | 🪶 **原生轻量** | Rust + Win32 + Direct2D / DirectWrite / DirectComposition 全原生实现，静态链接 CRT，单文件约 **1.0 MB**，无 VC++ 运行库依赖。 |
 | 🎨 **为细节而生** | 自绘玻璃卡片、预乘 alpha 圆角、淡入淡出与交叉过渡、弹簧阻尼开关；支持 OSD 颜色模式（跟随系统 / 深色 / 浅色）、尺寸、透明度、模糊度（0~100% 连续）、停留时长、显示器选择，以及 9 种贴边位置预设 + X/Y 百分比滑块自定义（0% 起始贴边，非预设自动显示“自定义”）。 |
 | 🌍 **12 种语言** | 简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español、Português、Italiano、Русский、Tiếng Việt，界面 / OSD / 托盘即时切换。 |
-| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、实时预览舞台与“在桌面预览”。 |
+| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、界面字体大小（10~20 px，默认 13 px，实时生效）、实时预览舞台与“在桌面预览”。 |
 | 🧩 **安静地待命** | 系统托盘常驻（可隐藏）、单实例运行、可选开机自启；空闲 CPU 约 **0.00 ms / 5 s**，空闲 Working Set 约 **1~3 MB**。 |
 | 🛡️ **管理员启动 + 自启组合** | 可选“以管理员身份启动”（UAC 提权重启）；开启后开机自启自动改用任务计划程序 `KeyLume AutoStart`（登录时以最高权限运行），避免注册表 Run 与 UAC 冲突。卸载时自动清理计划任务与注册表自启项。 |
 | 🔄 **真实检查更新** | 通过 WinHTTP 请求 GitHub Releases API 检查新版本，区分已是最新、检测到新版本（可跳转下载页）、暂无 Release、网络失败等状态；不自动下载安装。 |
@@ -139,6 +139,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
     "autoStart": false,
     "language": "zh-CN",
     "theme": "system",
+    "fontSize": 13,
     "hideTrayIcon": false,
     "runAsAdmin": false
   },
@@ -164,6 +165,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 | `general.autoStart` | 是否开机自启，默认 `false`。未启用管理员启动时写入 HKCU Run；启用管理员启动时改用任务计划程序 `KeyLume AutoStart`（登录时最高权限运行） |
 | `general.language` | 界面语言，默认 `zh-CN`，支持 12 种语言 |
 | `general.theme` | 软件界面主题：`system`（跟随系统）/ `dark` / `light`，默认 `system` |
+| `general.fontSize` | 设置界面字体大小，`10 ~ 20` px，默认 `13` px；拖动“字体大小”滑块时界面实时缩放，松手自动保存 |
 | `general.hideTrayIcon` | 是否隐藏托盘图标，默认 `false`（隐藏后可通过再次启动或开始菜单快捷方式打开设置） |
 | `general.runAsAdmin` | 是否以管理员身份启动；切换时请求 UAC 重启提权，取消则回滚并提示，默认 `false` |
 | `osd.enabled` | OSD 总开关，默认 `true` |

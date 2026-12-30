@@ -7,6 +7,10 @@ pub const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.8..=1.5;
 pub const OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.3..=1.0;
 pub const BLUR_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 0..=100;
 pub const POSITION_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 0..=100;
+pub const FONT_SIZE_MIN: u32 = 10;
+pub const FONT_SIZE_MAX: u32 = 20;
+pub const FONT_SIZE_DEFAULT: u32 = 13;
+pub const FONT_SIZE_RANGE: std::ops::RangeInclusive<u32> = FONT_SIZE_MIN..=FONT_SIZE_MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionPreset {
@@ -110,6 +114,7 @@ pub struct GeneralConfig {
     pub auto_start: bool,
     pub language: String,
     pub theme: ThemeMode,
+    pub font_size: u32,
     pub hide_tray_icon: bool,
     pub run_as_admin: bool,
 }
@@ -120,6 +125,7 @@ impl Default for GeneralConfig {
             auto_start: false,
             language: "zh-CN".to_string(),
             theme: ThemeMode::System,
+            font_size: FONT_SIZE_DEFAULT,
             hide_tray_icon: false,
             run_as_admin: false,
         }
@@ -294,6 +300,18 @@ impl Config {
                 self.general.language, canonical_lang
             ));
             self.general.language = canonical_lang.to_string();
+        }
+
+        if !FONT_SIZE_RANGE.contains(&self.general.font_size) {
+            let old = self.general.font_size;
+            self.general.font_size = self
+                .general
+                .font_size
+                .clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end());
+            fixed.push(format!(
+                "general.fontSize {} -> {}",
+                old, self.general.font_size
+            ));
         }
 
         let trimmed_monitor = self.osd.monitor.trim().to_string();

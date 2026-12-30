@@ -190,18 +190,21 @@ fn position_presets_and_legacy_fallback() {
 }
 #[test]
 fn general_theme_and_hide_tray_roundtrip() {
-    use keylume::config::ThemeMode;
+    use keylume::config::{ThemeMode, FONT_SIZE_DEFAULT};
     let dir = temp_dir("general-ui");
     let path = dir.join("config.json");
     let store = ConfigStore::load(&path);
     let defaults = store.snapshot();
     assert_eq!(defaults.general.theme, ThemeMode::System);
+    assert_eq!(defaults.general.font_size, FONT_SIZE_DEFAULT);
+    assert_eq!(defaults.general.font_size, 13);
     assert!(!defaults.general.hide_tray_icon);
     assert!(!defaults.general.run_as_admin);
 
     store
         .update(|cfg| {
             cfg.general.theme = ThemeMode::Light;
+            cfg.general.font_size = 16;
             cfg.general.hide_tray_icon = true;
             cfg.general.run_as_admin = true;
         })
@@ -209,7 +212,22 @@ fn general_theme_and_hide_tray_roundtrip() {
     let reloaded = ConfigStore::load(&path);
     assert!(reloaded.load_warning().is_none());
     assert_eq!(reloaded.snapshot().general.theme, ThemeMode::Light);
+    assert_eq!(reloaded.snapshot().general.font_size, 16);
     assert!(reloaded.snapshot().general.hide_tray_icon);
     assert!(reloaded.snapshot().general.run_as_admin);
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn font_size_is_clamped() {
+    use keylume::config::{Config, FONT_SIZE_MAX, FONT_SIZE_MIN};
+    let mut cfg = Config::default();
+    cfg.general.font_size = 4;
+    let fixed = cfg.sanitize();
+    assert!(!fixed.is_empty());
+    assert_eq!(cfg.general.font_size, FONT_SIZE_MIN);
+    cfg.general.font_size = 99;
+    let fixed = cfg.sanitize();
+    assert!(!fixed.is_empty());
+    assert_eq!(cfg.general.font_size, FONT_SIZE_MAX);
 }
