@@ -4119,13 +4119,17 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         if *is_git {
             p.fill_github_mark(lx + icon_w * 0.5, icy, 18.0, color);
         } else {
-            let ix = lx + 2.0;
-            let iy = icy - 6.0;
-            let iw = 16.0;
-            let ih = 12.0;
-            p.stroke_round(ix, iy, iw, ih, 2.0, color, 1.3);
-            p.line(ix + 1.6, iy + 2.0, ix + iw / 2.0, iy + 6.4, color, 1.3);
-            p.line(ix + iw / 2.0, iy + 6.4, ix + iw - 1.6, iy + 2.0, color, 1.3);
+            // Two overlapping speech bubbles: outlined back bubble and solid
+            // front bubble, representing discussion/feedback.
+            let ox = lx + 0.9;
+            let oy = icy - 6.8;
+            // Back bubble (outline) with lower-left tail.
+            p.line(ox + 3.0, oy + 7.8, ox + 1.8, oy + 10.6, color, 1.25);
+            p.line(ox + 1.8, oy + 10.6, ox + 5.6, oy + 7.8, color, 1.25);
+            p.stroke_round(ox + 0.4, oy + 0.4, 10.8, 8.0, 2.3, color, 1.25);
+            // Front bubble (solid) with lower-right tail.
+            p.line(ox + 13.6, oy + 10.2, ox + 15.2, oy + 13.2, color, 2.3);
+            p.fill_round(ox + 7.2, oy + 4.4, 10.6, 7.8, 2.3, color);
         }
         p.text(
             label,
