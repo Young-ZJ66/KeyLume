@@ -4328,8 +4328,9 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     ];
     let link_y = (card_y + card_h + 24.0).max(386.0);
     let link_h = 32.0;
-    let icon_w = 20.0;
-    let text_gap = 8.0;
+    let icon_scale = spacing_scale(state.config.general.font_size);
+    let icon_w = 18.0 * icon_scale;
+    let text_gap = 5.0 * icon_scale;
     let widths: Vec<f32> = items
         .iter()
         .map(|(_, label, _)| {
@@ -4345,19 +4346,20 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         let hovered = p.hovered(*action);
         let color = if hovered { p.p.accent_text } else { p.p.text };
         let icy = link_y + link_h / 2.0;
+        let cx_icon = lx + icon_w * 0.5;
+        let u = icon_scale;
         match icon_kind {
             0 => {
-                p.fill_github_mark(lx + icon_w * 0.5, icy, 18.0, color);
+                p.fill_github_mark(cx_icon, icy, 16.5 * u, color);
             }
             1 => {
-                let glyph_size = 16.0 * p.font_scale.clamp(1.0, 1.25);
                 p.text_font(
                     "\u{E81C}",
                     lx,
                     icy - icon_w * 0.5,
                     icon_w,
                     icon_w,
-                    glyph_size,
+                    16.0 * u,
                     DWRITE_FONT_WEIGHT_REGULAR,
                     color,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -4368,16 +4370,53 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             }
             _ => {
                 // Two overlapping speech bubbles: outlined back bubble and solid
-                // front bubble, representing discussion/feedback.
-                let ox = lx + 0.9;
-                let oy = icy - 6.8;
+                // front bubble, sized to match the visual weight of the other
+                // two icons and centred on the same optical axis.
+                let ox = cx_icon - 8.5 * u;
+                let oy = icy - 7.9 * u;
                 // Back bubble (outline) with lower-left tail.
-                p.line(ox + 3.0, oy + 7.8, ox + 1.8, oy + 10.6, color, 1.25);
-                p.line(ox + 1.8, oy + 10.6, ox + 5.6, oy + 7.8, color, 1.25);
-                p.stroke_round(ox + 0.4, oy + 0.4, 10.8, 8.0, 2.3, color, 1.25);
+                p.line(
+                    ox + 3.2 * u,
+                    oy + 8.9 * u,
+                    ox + 2.1 * u,
+                    oy + 12.0 * u,
+                    color,
+                    1.35 * u,
+                );
+                p.line(
+                    ox + 2.1 * u,
+                    oy + 12.0 * u,
+                    ox + 6.0 * u,
+                    oy + 8.9 * u,
+                    color,
+                    1.35 * u,
+                );
+                p.stroke_round(
+                    ox + 0.5 * u,
+                    oy + 0.5 * u,
+                    10.8 * u,
+                    8.6 * u,
+                    2.6 * u,
+                    color,
+                    1.35 * u,
+                );
                 // Front bubble (solid) with lower-right tail.
-                p.line(ox + 13.6, oy + 10.2, ox + 15.2, oy + 13.2, color, 2.3);
-                p.fill_round(ox + 7.2, oy + 4.4, 10.6, 7.8, 2.3, color);
+                p.line(
+                    ox + 13.2 * u,
+                    oy + 12.2 * u,
+                    ox + 14.8 * u,
+                    oy + 15.2 * u,
+                    color,
+                    2.4 * u,
+                );
+                p.fill_round(
+                    ox + 7.0 * u,
+                    oy + 4.8 * u,
+                    10.4 * u,
+                    8.2 * u,
+                    2.5 * u,
+                    color,
+                );
             }
         }
         p.text(
