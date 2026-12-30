@@ -4120,11 +4120,12 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             p.fill_github_mark(lx + icon_w * 0.5, icy, 18.0, color);
         } else {
             let ix = lx + 2.0;
-            p.stroke_round(ix, icy - 6.0, 15.0, 10.5, 3.5, color, 1.3);
-            p.line(ix + 4.0, icy + 4.5, ix + 2.0, icy + 7.5, color, 1.3);
-            p.line(ix + 2.0, icy + 7.5, ix + 7.5, icy + 4.5, color, 1.3);
-            p.fill_ellipse(ix + 5.0, icy - 0.8, 1.1, 1.1, color);
-            p.fill_ellipse(ix + 9.5, icy - 0.8, 1.1, 1.1, color);
+            let iy = icy - 6.0;
+            let iw = 16.0;
+            let ih = 12.0;
+            p.stroke_round(ix, iy, iw, ih, 2.0, color, 1.3);
+            p.line(ix + 1.6, iy + 2.0, ix + iw / 2.0, iy + 6.4, color, 1.3);
+            p.line(ix + iw / 2.0, iy + 6.4, ix + iw - 1.6, iy + 2.0, color, 1.3);
         }
         p.text(
             label,
