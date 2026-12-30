@@ -401,7 +401,7 @@ impl SettingsState {
             configure_dwm(self.hwnd, light);
             self.light = light;
         }
-        let content_bottom = view::page_content_bottom(self.page);
+        let content_bottom = view::page_content_bottom(self.page, cfg.general.font_size);
         let max_scroll = (content_bottom + 16.0 - self.view_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
         let page = self.page;
@@ -1157,7 +1157,8 @@ impl SettingsState {
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                let content_bottom = view::page_content_bottom(self.page);
+                let content_bottom =
+                    view::page_content_bottom(self.page, self.store.snapshot().general.font_size);
                 let max_scroll = (content_bottom + 16.0 - self.view_h).max(0.0);
                 if max_scroll > 0.0 {
                     self.scroll_y =

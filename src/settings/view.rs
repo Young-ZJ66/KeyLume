@@ -24,8 +24,8 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use crate::config::{
-    osd_effective_percent, osd_matching_preset, Config, PositionPreset, ThemeMode, FONT_SIZE_MAX,
-    FONT_SIZE_MIN,
+    osd_effective_percent, osd_matching_preset, Config, PositionPreset, ThemeMode,
+    FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN,
 };
 use crate::i18n::{t, tf, Lang};
 use crate::input::LockKey;
@@ -180,11 +180,37 @@ pub struct ViewState<'a> {
     pub scroll_y: f32,
 }
 
-pub fn page_content_bottom(page: Page) -> f32 {
+/// Vertical spacing follows the user's font-size setting relative to the
+/// default 13 px, so larger fonts get taller rows/cards and smaller fonts get
+/// tighter layouts instead of only scaling glyphs in fixed boxes.
+fn spacing_scale(font_size: u32) -> f32 {
+    font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX) as f32 / FONT_SIZE_DEFAULT as f32
+}
+
+/// Shared geometry for the three OSD cards. At the default 13 px this returns
+/// the original y=52/260/792, h=192/516/280 layout; with larger fonts the cards
+/// grow with their content and keep consistent 16 dp-equivalent gaps.
+fn osd_card_geometry(font_size: u32) -> (f32, f32, f32, f32, f32, f32) {
+    let sp = spacing_scale(font_size);
+    let gap = 16.0 * sp;
+    let y1 = 52.0;
+    let h1 = 180.0 * sp + 12.0;
+    let y2 = y1 + h1 + gap;
+    let h2 = 482.0 * sp + 34.0;
+    let y3 = y2 + h2 + gap;
+    let h3 = 252.0 * sp + 28.0;
+    (y1, h1, y2, h2, y3, h3)
+}
+
+pub fn page_content_bottom(page: Page, font_size: u32) -> f32 {
+    let sp = spacing_scale(font_size);
     match page {
-        Page::General => 404.0,
-        Page::Osd => 1072.0,
-        Page::About => 500.0,
+        Page::General => 52.0 + 336.0 * sp + 16.0,
+        Page::Osd => {
+            let (_, _, _, _, y3, h3) = osd_card_geometry(font_size);
+            y3 + h3
+        }
+        Page::About => 560.0,
     }
 }
 
@@ -1618,13 +1644,14 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let (cx, cw) = content_rect(state);
     let cfg = state.config;
     let lang = p.lang;
+    let sp = spacing_scale(cfg.general.font_size);
     let y = 52.0;
-    let h = 336.0;
+    let h = 336.0 * sp;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "nav.general"));
 
     // Row 1: start with Windows.
-    let cy1 = y + 64.0;
+    let cy1 = y + 64.0 * sp;
     p.row_label(cx + 16.0, cy1, t(lang, "general.autostart"));
     p.toggle(
         cx + cw - 16.0 - 42.0,
@@ -1632,10 +1659,10 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         cfg.general.auto_start,
         Action::ToggleAutoStart,
     );
-    p.fill_rect(cx + 16.0, y + 88.0, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 88.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
     // Row 2: run as administrator.
-    let cy_admin = y + 112.0;
+    let cy_admin = y + 112.0 * sp;
     p.row_label(cx + 16.0, cy_admin, t(lang, "general.run_as_admin"));
     p.toggle(
         cx + cw - 16.0 - 42.0,
@@ -1643,10 +1670,10 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         cfg.general.run_as_admin,
         Action::ToggleRunAsAdmin,
     );
-    p.fill_rect(cx + 16.0, y + 136.0, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 136.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
     // Row 3: language.
-    let cy_lang = y + 160.0;
+    let cy_lang = y + 160.0 * sp;
     p.row_label(cx + 16.0, cy_lang, t(lang, "general.language"));
     let bw = 176.0 * p.font_scale.max(1.0);
     let bx = cx + cw - 16.0 - bw;
@@ -1704,10 +1731,10 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         action: Action::ToggleLanguageMenu,
         track: None,
     });
-    p.fill_rect(cx + 16.0, y + 184.0, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 184.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
     // Row 4: application theme.
-    let cy_theme = y + 208.0;
+    let cy_theme = y + 208.0 * sp;
     p.row_label(cx + 16.0, cy_theme, t(lang, "general.theme"));
     let seg_w = 216.0 * p.font_scale.max(1.0);
     p.segmented(
@@ -1733,10 +1760,10 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             ),
         ],
     );
-    p.fill_rect(cx + 16.0, y + 232.0, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 232.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
     // Row 5: UI font size.
-    let cy_font = y + 256.0;
+    let cy_font = y + 256.0 * sp;
     let font_size = cfg.general.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
     let font_text = format!("{font_size} px");
     let font_frac = (font_size - FONT_SIZE_MIN) as f32 / (FONT_SIZE_MAX - FONT_SIZE_MIN) as f32;
@@ -1749,10 +1776,10 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         &font_text,
         font_frac,
     );
-    p.fill_rect(cx + 16.0, y + 280.0, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 280.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
     // Row 6: hide tray icon.
-    let cy_hide = y + 304.0;
+    let cy_hide = y + 304.0 * sp;
     p.row_label(cx + 16.0, cy_hide, t(lang, "general.hide_tray"));
     p.toggle(
         cx + cw - 16.0 - 42.0,
@@ -3321,15 +3348,17 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let cfg = state.config;
     let lang = p.lang;
     let view = OsdView::from(cfg);
+    let sp = spacing_scale(cfg.general.font_size);
+    let (y1, h1, y2, h2, y3, h3) = osd_card_geometry(cfg.general.font_size);
 
     // Card 1: keys to watch.
-    let y = 52.0;
-    let h = 192.0;
+    let y = y1;
+    let h = h1;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.keys"));
     let keys = [LockKey::Caps, LockKey::Num, LockKey::Scroll];
     for (i, key) in keys.iter().enumerate() {
-        let cy = y + 64.0 + i as f32 * 48.0;
+        let cy = y + (64.0 + i as f32 * 48.0) * sp;
         let box_y = cy - 12.0;
         // Keycap.
         p.fill_round(cx + 16.0, box_y, 26.0, 24.0, 7.0, p.p.chip_bg);
@@ -3420,7 +3449,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         if i < keys.len() - 1 {
             p.fill_rect(
                 cx + 16.0,
-                y + 88.0 + i as f32 * 48.0,
+                y + (88.0 + i as f32 * 48.0) * sp,
                 cw - 32.0,
                 1.0,
                 p.p.divider,
@@ -3429,13 +3458,13 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     }
 
     // Card 2: appearance with embedded live preview.
-    let y = 260.0;
-    let h = 516.0;
+    let y = y2;
+    let h = h2;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.appearance"));
 
     // Theme row.
-    let theme_cy = y + 64.0;
+    let theme_cy = y + 64.0 * sp;
     p.row_label(cx + 16.0, theme_cy, t(lang, "osd.theme"));
     let seg_w = 216.0 * p.font_scale.max(1.0);
     p.segmented(
@@ -3467,7 +3496,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     p.slider_row(
         cx,
         cw,
-        y + 98.0,
+        y + 98.0 * sp,
         t(lang, "osd.scale"),
         SliderKind::Scale,
         &scale_text,
@@ -3477,7 +3506,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     p.slider_row(
         cx,
         cw,
-        y + 146.0,
+        y + 146.0 * sp,
         t(lang, "osd.opacity"),
         SliderKind::Opacity,
         &opacity_text,
@@ -3487,7 +3516,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     p.slider_row(
         cx,
         cw,
-        y + 194.0,
+        y + 194.0 * sp,
         t(lang, "osd.blur"),
         SliderKind::Blur,
         &blur_text,
@@ -3495,7 +3524,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Real glass row (experimental).
-    let glass_cy = y + 256.0;
+    let glass_cy = y + 256.0 * sp;
     p.row_label(cx + 16.0, glass_cy, t(lang, "osd.real_glass"));
     let label_w = p.text_width(t(lang, "osd.real_glass"), 11.5, DWRITE_FONT_WEIGHT_REGULAR);
     let badge = t(lang, "osd.experimental");
@@ -3524,13 +3553,13 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         Action::ToggleRealGlass,
     );
 
-    p.fill_rect(cx + 16.0, y + 286.0, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 286.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
     // Preview header.
     p.text(
         t(lang, "osd.preview"),
         cx + 16.0,
-        y + 292.0,
+        y + 292.0 * sp,
         180.0,
         24.0,
         11.5,
@@ -3542,10 +3571,10 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Preview stage with colorful diagonal backdrop.
-    draw_preview_stage(p, cx + 14.0, y + 324.0, cw - 28.0, 132.0, state);
+    draw_preview_stage(p, cx + 14.0, y + 324.0 * sp, cw - 28.0, 132.0 * sp, state);
 
     // Preview keys + desktop preview button.
-    let row_y = y + 468.0;
+    let row_y = y + 468.0 * sp;
     let preview_keys = [
         (LockKey::Caps, "Caps", Action::PreviewKey(LockKey::Caps)),
         (LockKey::Num, "Num", Action::PreviewKey(LockKey::Num)),
@@ -3574,21 +3603,21 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
 
     // Card 3: behavior.
-    let y = 792.0;
-    let h = 280.0;
+    let y = y3;
+    let h = h3;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "osd.behavior"));
     let duration_text = format!("{} ms", view.duration_ms);
     p.slider_row(
         cx,
         cw,
-        y + 50.0,
+        y + 50.0 * sp,
         t(lang, "osd.duration"),
         SliderKind::Duration,
         &duration_text,
         preview_fraction(SliderKind::Duration, &view),
     );
-    let display_cy = y + 112.0;
+    let display_cy = y + 112.0 * sp;
     p.row_label(cx + 16.0, display_cy, t(lang, "osd.monitor"));
     let monitor_label = match selected_monitor_index(cfg, state.monitors) {
         Some(i) => tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]),
@@ -3651,7 +3680,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         track: None,
     });
     // Position preset selector.
-    let pos_cy = y + 160.0;
+    let pos_cy = y + 160.0 * sp;
     p.row_label(cx + 16.0, pos_cy, t(lang, "osd.position"));
     let pos_label = match active_position_preset(cfg, state.monitors) {
         Some(preset) => t(lang, preset.key()).to_string(),
@@ -3714,10 +3743,26 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let (pos_x, pos_y) = osd_effective_percent(&cfg.osd);
     let x_text = format!("{}%", pos_x);
     let x_frac = pos_x as f32 / 100.0;
-    p.slider_row(cx, cw, y + 194.0, "X", SliderKind::PosX, &x_text, x_frac);
+    p.slider_row(
+        cx,
+        cw,
+        y + 194.0 * sp,
+        "X",
+        SliderKind::PosX,
+        &x_text,
+        x_frac,
+    );
     let y_text = format!("{}%", pos_y);
     let y_frac = pos_y as f32 / 100.0;
-    p.slider_row(cx, cw, y + 242.0, "Y", SliderKind::PosY, &y_text, y_frac);
+    p.slider_row(
+        cx,
+        cw,
+        y + 242.0 * sp,
+        "Y",
+        SliderKind::PosY,
+        &y_text,
+        y_frac,
+    );
 }
 
 fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
@@ -3730,8 +3775,10 @@ fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let panel_w = 300.0;
     let panel_x = cx + cw - 14.0 - panel_w;
     let panel_h = pad * 2.0 + count as f32 * item_h;
-    // Open upward above the display selector (behavior card at y=792).
-    let panel_y = (792.0 + 112.0 - 16.0 - 8.0 - panel_h).max(50.0);
+    let (_, _, _, _, y3, _) = osd_card_geometry(state.config.general.font_size);
+    let sp = spacing_scale(state.config.general.font_size);
+    // Open upward above the display selector.
+    let panel_y = (y3 + 112.0 * sp - 16.0 - 8.0 - panel_h).max(50.0);
 
     p.fill_round(
         panel_x,
@@ -3876,7 +3923,9 @@ fn draw_position_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let panel_w = 220.0;
     let panel_x = cx + cw - 14.0 - panel_w;
     let panel_h = pad * 2.0 + count as f32 * item_h;
-    let panel_y = (792.0 + 160.0 - 16.0 - 8.0 - panel_h).max(50.0);
+    let (_, _, _, _, y3, _) = osd_card_geometry(state.config.general.font_size);
+    let sp = spacing_scale(state.config.general.font_size);
+    let panel_y = (y3 + 160.0 * sp - 16.0 - 8.0 - panel_h).max(50.0);
 
     p.fill_round(
         panel_x,
@@ -4062,7 +4111,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         false,
     );
     let sys_line = format!("{}  {}", t(lang, "about.os"), windows_version_string());
-    let sys_raw = 9.8 * fs;
+    let sys_raw = 11.5 * fs;
     let sys_h = p
         .text_height_raw(&sys_line, sys_raw, DWRITE_FONT_WEIGHT_REGULAR)
         .max(sys_raw * 1.2);
@@ -4146,9 +4195,20 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
                     t(lang, "action.check_updates"),
                     Action::CheckUpdates,
                 ),
-                UpdateStatus::Idle | UpdateStatus::Checking => (
-                    t(lang, "about.not_checked").to_string(),
+                UpdateStatus::Idle => (
+                    format!(
+                        "{}  v{}",
+                        t(lang, "about.not_checked"),
+                        env!("CARGO_PKG_VERSION")
+                    ),
                     p.p.text2,
+                    "info",
+                    t(lang, "action.check_updates"),
+                    Action::CheckUpdates,
+                ),
+                UpdateStatus::Checking => (
+                    t(lang, "about.checking_updates").to_string(),
+                    p.p.accent,
                     "info",
                     t(lang, "action.check_updates"),
                     Action::CheckUpdates,
@@ -4363,7 +4423,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         footer_y,
         cw,
         16.0,
-        9.8,
+        11.5,
         DWRITE_FONT_WEIGHT_REGULAR,
         p.p.text2,
         DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -4376,7 +4436,7 @@ fn draw_language_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let (cx, cw) = content_rect(state);
     let panel_w = (252.0 * p.font_scale.max(1.0)).min((cw - 28.0).max(252.0));
     let panel_x = cx + cw - 14.0 - panel_w;
-    let panel_y = 182.0;
+    let panel_y = 52.0 + 130.0 * spacing_scale(state.config.general.font_size);
     let cols = 2usize;
     let rows = Lang::ALL.len().div_ceil(cols);
     let item_h = 32.0;
@@ -4574,7 +4634,7 @@ pub fn paint_settings(
         }
     }
     // Slim vertical scrollbar when the content exceeds the viewport.
-    let content_bottom = page_content_bottom(state.page);
+    let content_bottom = page_content_bottom(state.page, state.config.general.font_size);
     let max_scroll = (content_bottom + 16.0 - state.view_h).max(0.0);
     if max_scroll > 0.0 {
         let tx = state.view_w - 9.0;

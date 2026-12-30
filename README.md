@@ -180,7 +180,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 | `osd.realGlass` | 「液态玻璃」开关（默认关闭）：开启后通过 Windows Magnification API 的透明镜像窗口实时采样 OSD 后方整个桌面（排除 OSD 自身），再经 WGC 送入 D3D11 位移/色散着色器实现全局 SVG 液态折射；Magnification 不可用时回退 WGC 窗口捕获，再回退默认实时玻璃；不会让 OSD 从系统截图/录屏中消失 |
 | `advanced.logLevel` | 日志级别，默认 `info` |
 
-> **关于字体大小**：`general.fontSize` 直接对应界面行标签（正文）的逻辑像素字号（按 96 DPI 的逻辑 px 计，实际物理像素会再乘 Windows 缩放，例如 125% 下 13 px 显示为约 16.3 个物理像素）。卡片标题、按钮、页面标题、关于页大标题等按各自相对比例同步缩放；各页面布局随字号自适应，包括关于页的标题、版本信息、状态卡与链接行（按实测行高动态排布）。
+> **关于字体大小**：`general.fontSize` 直接对应界面行标签（正文）的逻辑像素字号（按 96 DPI 的逻辑 px 计，实际物理像素会再乘 Windows 缩放，例如 125% 下 13 px 显示为约 16.3 个物理像素）。卡片标题、按钮、页面标题、关于页大标题以及“软件版本 / 系统版本”等正文信息按各自相对比例同步缩放；常规页与 OSD 页的行距、卡片高度、控件宽度、滑块轨道、下拉面板与预览区都会随字号自适应，关于页则按实测行高动态排布标题、版本信息、状态卡与链接行。
 
 > **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。便携版压缩包内含 `LICENSE` 与 `README.md`。
 
