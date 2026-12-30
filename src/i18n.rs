@@ -136,10 +136,24 @@ pub fn t(lang: Lang, key: &'static str) -> &'static str {
         Lang::Ru => RU,
         Lang::Vi => VI,
     };
-    if let Some((_, value)) = table.iter().find(|(k, _)| *k == key) {
+    let extra: &'static [(&'static str, &'static str)] = match lang {
+        Lang::ZhCn => UPDATE_ZH_CN,
+        Lang::ZhTw => UPDATE_ZH_TW,
+        Lang::En => UPDATE_EN,
+        Lang::Ja => UPDATE_JA,
+        Lang::Ko => UPDATE_KO,
+        Lang::De => UPDATE_DE,
+        Lang::Fr => UPDATE_FR,
+        Lang::Es => UPDATE_ES,
+        Lang::PtBr => UPDATE_PT_BR,
+        Lang::It => UPDATE_IT,
+        Lang::Ru => UPDATE_RU,
+        Lang::Vi => UPDATE_VI,
+    };
+    if let Some((_, value)) = table.iter().chain(extra.iter()).find(|(k, _)| *k == key) {
         return value;
     }
-    if let Some((_, value)) = EN.iter().find(|(k, _)| *k == key) {
+    if let Some((_, value)) = EN.iter().chain(UPDATE_EN.iter()).find(|(k, _)| *k == key) {
         return value;
     }
     key
@@ -1480,4 +1494,352 @@ const VI: &[(&str, &str)] = &[
     ("osd.title.scroll", "Scroll Lock"),
     ("osd.state.on", "Bật"),
     ("osd.state.off", "Tắt"),
+];
+
+const UPDATE_EN: &[(&str, &str)] = &[
+    (
+        "general.auto_check_updates",
+        "Automatically check for updates",
+    ),
+    (
+        "general.auto_download_updates",
+        "Automatically download updates",
+    ),
+    ("about.downloading", "Downloading update… {percent}%"),
+    ("about.download_failed", "Update download failed"),
+    (
+        "about.ready_install",
+        "Version v{version} is ready to install",
+    ),
+    (
+        "about.ready_portable",
+        "Version v{version} is ready. Restart to update",
+    ),
+    ("action.download_update", "Download update"),
+    ("action.cancel_download", "Cancel download"),
+    ("action.retry", "Retry"),
+    ("action.restart_install", "Restart and install"),
+    ("action.restart_update", "Restart to update now"),
+    (
+        "toast.install_cancelled",
+        "Installation cancelled. The installer was kept.",
+    ),
+];
+
+const UPDATE_ZH_CN: &[(&str, &str)] = &[
+    ("general.auto_check_updates", "自动检查更新"),
+    ("general.auto_download_updates", "自动下载更新"),
+    ("about.downloading", "正在下载更新… {percent}%"),
+    ("about.download_failed", "更新下载失败"),
+    ("about.ready_install", "新版本 v{version} 已下载"),
+    (
+        "about.ready_portable",
+        "新版本 v{version} 已就绪，重启即可更新",
+    ),
+    ("action.download_update", "下载更新"),
+    ("action.cancel_download", "取消下载"),
+    ("action.retry", "重试"),
+    ("action.restart_install", "重启并安装"),
+    ("action.restart_update", "立即重启更新"),
+    ("toast.install_cancelled", "已取消安装，安装包已保留"),
+];
+
+const UPDATE_ZH_TW: &[(&str, &str)] = &[
+    ("general.auto_check_updates", "自動檢查更新"),
+    ("general.auto_download_updates", "自動下載更新"),
+    ("about.downloading", "正在下載更新… {percent}%"),
+    ("about.download_failed", "更新下載失敗"),
+    ("about.ready_install", "新版本 v{version} 已下載"),
+    (
+        "about.ready_portable",
+        "新版本 v{version} 已就緒，重啟即可更新",
+    ),
+    ("action.download_update", "下載更新"),
+    ("action.cancel_download", "取消下載"),
+    ("action.retry", "重試"),
+    ("action.restart_install", "重新啟動並安裝"),
+    ("action.restart_update", "立即重新啟動更新"),
+    ("toast.install_cancelled", "已取消安裝，安裝程式已保留"),
+];
+
+const UPDATE_JA: &[(&str, &str)] = &[
+    ("general.auto_check_updates", "アップデートを自動的に確認"),
+    (
+        "general.auto_download_updates",
+        "アップデートを自動的にダウンロード",
+    ),
+    (
+        "about.downloading",
+        "アップデートをダウンロード中… {percent}%",
+    ),
+    (
+        "about.download_failed",
+        "アップデートのダウンロードに失敗しました",
+    ),
+    (
+        "about.ready_install",
+        "バージョン v{version} の準備ができました",
+    ),
+    (
+        "about.ready_portable",
+        "バージョン v{version} の準備ができました。再起動すると更新されます",
+    ),
+    ("action.download_update", "アップデートをダウンロード"),
+    ("action.cancel_download", "ダウンロードをキャンセル"),
+    ("action.retry", "再試行"),
+    ("action.restart_install", "再起動してインストール"),
+    ("action.restart_update", "今すぐ再起動して更新"),
+    (
+        "toast.install_cancelled",
+        "インストールをキャンセルしました。インストーラーは保持されています。",
+    ),
+];
+
+const UPDATE_KO: &[(&str, &str)] = &[
+    ("general.auto_check_updates", "업데이트 자동 확인"),
+    ("general.auto_download_updates", "업데이트 자동 다운로드"),
+    ("about.downloading", "업데이트 다운로드 중… {percent}%"),
+    ("about.download_failed", "업데이트 다운로드 실패"),
+    ("about.ready_install", "버전 v{version} 설치 준비 완료"),
+    (
+        "about.ready_portable",
+        "버전 v{version} 준비 완료. 재시작하면 업데이트됩니다",
+    ),
+    ("action.download_update", "업데이트 다운로드"),
+    ("action.cancel_download", "다운로드 취소"),
+    ("action.retry", "다시 시도"),
+    ("action.restart_install", "다시 시작하고 설치"),
+    ("action.restart_update", "지금 다시 시작하여 업데이트"),
+    (
+        "toast.install_cancelled",
+        "설치가 취소되었습니다. 설치 관리자가 유지됩니다.",
+    ),
+];
+
+const UPDATE_DE: &[(&str, &str)] = &[
+    (
+        "general.auto_check_updates",
+        "Automatisch nach Updates suchen",
+    ),
+    (
+        "general.auto_download_updates",
+        "Updates automatisch herunterladen",
+    ),
+    (
+        "about.downloading",
+        "Update wird heruntergeladen… {percent}%",
+    ),
+    ("about.download_failed", "Update-Download fehlgeschlagen"),
+    (
+        "about.ready_install",
+        "Version v{version} ist bereit zur Installation",
+    ),
+    (
+        "about.ready_portable",
+        "Version v{version} ist bereit. Zum Aktualisieren neu starten",
+    ),
+    ("action.download_update", "Update herunterladen"),
+    ("action.cancel_download", "Download abbrechen"),
+    ("action.retry", "Erneut versuchen"),
+    ("action.restart_install", "Neu starten und installieren"),
+    (
+        "action.restart_update",
+        "Jetzt neu starten und aktualisieren",
+    ),
+    (
+        "toast.install_cancelled",
+        "Installation abgebrochen. Das Installationsprogramm wurde behalten.",
+    ),
+];
+
+const UPDATE_FR: &[(&str, &str)] = &[
+    (
+        "general.auto_check_updates",
+        "Rechercher automatiquement les mises à jour",
+    ),
+    (
+        "general.auto_download_updates",
+        "Télécharger automatiquement les mises à jour",
+    ),
+    (
+        "about.downloading",
+        "Téléchargement de la mise à jour… {percent}%",
+    ),
+    (
+        "about.download_failed",
+        "Échec du téléchargement de la mise à jour",
+    ),
+    (
+        "about.ready_install",
+        "La version v{version} est prête à être installée",
+    ),
+    (
+        "about.ready_portable",
+        "La version v{version} est prête. Redémarrez pour mettre à jour",
+    ),
+    ("action.download_update", "Télécharger la mise à jour"),
+    ("action.cancel_download", "Annuler le téléchargement"),
+    ("action.retry", "Réessayer"),
+    ("action.restart_install", "Redémarrer et installer"),
+    (
+        "action.restart_update",
+        "Redémarrer pour mettre à jour maintenant",
+    ),
+    (
+        "toast.install_cancelled",
+        "Installation annulée. Le programme d’installation a été conservé.",
+    ),
+];
+
+const UPDATE_ES: &[(&str, &str)] = &[
+    (
+        "general.auto_check_updates",
+        "Buscar actualizaciones automáticamente",
+    ),
+    (
+        "general.auto_download_updates",
+        "Descargar actualizaciones automáticamente",
+    ),
+    ("about.downloading", "Descargando actualización… {percent}%"),
+    (
+        "about.download_failed",
+        "Error al descargar la actualización",
+    ),
+    (
+        "about.ready_install",
+        "La versión v{version} está lista para instalar",
+    ),
+    (
+        "about.ready_portable",
+        "La versión v{version} está lista. Reinicia para actualizar",
+    ),
+    ("action.download_update", "Descargar actualización"),
+    ("action.cancel_download", "Cancelar descarga"),
+    ("action.retry", "Reintentar"),
+    ("action.restart_install", "Reiniciar e instalar"),
+    ("action.restart_update", "Reiniciar para actualizar ahora"),
+    (
+        "toast.install_cancelled",
+        "Instalación cancelada. Se conservó el instalador.",
+    ),
+];
+
+const UPDATE_PT_BR: &[(&str, &str)] = &[
+    (
+        "general.auto_check_updates",
+        "Verificar atualizações automaticamente",
+    ),
+    (
+        "general.auto_download_updates",
+        "Baixar atualizações automaticamente",
+    ),
+    ("about.downloading", "Baixando atualização… {percent}%"),
+    ("about.download_failed", "Falha ao baixar a atualização"),
+    (
+        "about.ready_install",
+        "A versão v{version} está pronta para instalar",
+    ),
+    (
+        "about.ready_portable",
+        "A versão v{version} está pronta. Reinicie para atualizar",
+    ),
+    ("action.download_update", "Baixar atualização"),
+    ("action.cancel_download", "Cancelar download"),
+    ("action.retry", "Tentar novamente"),
+    ("action.restart_install", "Reiniciar e instalar"),
+    ("action.restart_update", "Reiniciar para atualizar agora"),
+    (
+        "toast.install_cancelled",
+        "Instalação cancelada. O instalador foi mantido.",
+    ),
+];
+
+const UPDATE_IT: &[(&str, &str)] = &[
+    (
+        "general.auto_check_updates",
+        "Controlla automaticamente gli aggiornamenti",
+    ),
+    (
+        "general.auto_download_updates",
+        "Scarica automaticamente gli aggiornamenti",
+    ),
+    (
+        "about.downloading",
+        "Download dell’aggiornamento… {percent}%",
+    ),
+    (
+        "about.download_failed",
+        "Download dell’aggiornamento non riuscito",
+    ),
+    (
+        "about.ready_install",
+        "La versione v{version} è pronta per l’installazione",
+    ),
+    (
+        "about.ready_portable",
+        "La versione v{version} è pronta. Riavvia per aggiornare",
+    ),
+    ("action.download_update", "Scarica aggiornamento"),
+    ("action.cancel_download", "Annulla download"),
+    ("action.retry", "Riprova"),
+    ("action.restart_install", "Riavvia e installa"),
+    ("action.restart_update", "Riavvia per aggiornare ora"),
+    (
+        "toast.install_cancelled",
+        "Installazione annullata. Il programma di installazione è stato conservato.",
+    ),
+];
+
+const UPDATE_RU: &[(&str, &str)] = &[
+    (
+        "general.auto_check_updates",
+        "Автоматически проверять обновления",
+    ),
+    (
+        "general.auto_download_updates",
+        "Автоматически скачивать обновления",
+    ),
+    ("about.downloading", "Загрузка обновления… {percent}%"),
+    ("about.download_failed", "Не удалось скачать обновление"),
+    (
+        "about.ready_install",
+        "Версия v{version} готова к установке",
+    ),
+    (
+        "about.ready_portable",
+        "Версия v{version} готова. Перезапустите для обновления",
+    ),
+    ("action.download_update", "Скачать обновление"),
+    ("action.cancel_download", "Отменить загрузку"),
+    ("action.retry", "Повторить"),
+    ("action.restart_install", "Перезапустить и установить"),
+    ("action.restart_update", "Перезапустить и обновить сейчас"),
+    (
+        "toast.install_cancelled",
+        "Установка отменена. Установщик сохранён.",
+    ),
+];
+
+const UPDATE_VI: &[(&str, &str)] = &[
+    ("general.auto_check_updates", "Tự động kiểm tra cập nhật"),
+    ("general.auto_download_updates", "Tự động tải cập nhật"),
+    ("about.downloading", "Đang tải cập nhật… {percent}%"),
+    ("about.download_failed", "Tải cập nhật thất bại"),
+    (
+        "about.ready_install",
+        "Phiên bản v{version} đã sẵn sàng để cài đặt",
+    ),
+    (
+        "about.ready_portable",
+        "Phiên bản v{version} đã sẵn sàng. Khởi động lại để cập nhật",
+    ),
+    ("action.download_update", "Tải cập nhật"),
+    ("action.cancel_download", "Hủy tải xuống"),
+    ("action.retry", "Thử lại"),
+    ("action.restart_install", "Khởi động lại và cài đặt"),
+    ("action.restart_update", "Khởi động lại để cập nhật ngay"),
+    (
+        "toast.install_cancelled",
+        "Đã hủy cài đặt. Trình cài đặt đã được giữ lại.",
+    ),
 ];

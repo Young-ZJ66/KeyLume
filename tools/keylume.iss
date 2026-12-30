@@ -61,4 +61,4 @@ Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows
 Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v SmartKey /f"; Flags: runhidden; RunOnceId: "KeyLumeRemoveLegacyRun"
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchKeyLume}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchKeyLume}"; Flags: nowait postinstall

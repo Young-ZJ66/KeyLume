@@ -1,19 +1,23 @@
 use std::mem::size_of;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH as GdiHBRUSH;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, TrackPopupMenuEx, TranslateMessage,
-    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HICON, HMENU, IDC_ARROW, MF_CHECKED, MF_STRING, MSG,
-    MSGFLT_ALLOW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_ENDSESSION, WM_INPUT, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, TrackPopupMenuEx,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HICON, HMENU, IDC_ARROW, MF_CHECKED,
+    MF_STRING, MSG, MSGFLT_ALLOW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
+    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_INPUT, WM_LBUTTONDBLCLK, WM_NULL,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::config::{config_path, Config, ConfigStore};
@@ -21,11 +25,15 @@ use crate::i18n::{t, Lang};
 use crate::input::{InputMonitor, LockEvent, LockKey};
 use crate::osd::{spawn_render_thread, RenderHandle};
 use crate::platform::{
-    foreground_window, init_dpi_awareness, is_process_elevated, log_line, module_instance,
-    set_auto_start, system_lock_states, trim_working_set, SingleInstance,
+    foreground_window, init_dpi_awareness, is_portable, is_process_elevated,
+    launch_installer_update, launch_portable_helper, log_line, module_instance, set_auto_start,
+    system_lock_states, trim_working_set, SingleInstance,
 };
 use crate::settings::SettingsWindow;
 use crate::tray::{menu_label, TrayIcon};
+use crate::update::{
+    self, CheckOutcome, DownloadResult, UpdateKind, UpdateOffer, UpdateStateFile, UpdateStatus,
+};
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
 pub const WM_APP_TRAY_RESTORE: u32 = WM_APP + 3;
@@ -34,6 +42,22 @@ pub const WM_APP_QUIT: u32 = WM_APP + 4;
 const SYNC_TIMER_ID: usize = 1;
 const SYNC_POLL_MS: u32 = 400;
 const SYNC_DELAY_MS: u64 = 250;
+const UPDATE_TIMER_ID: usize = 2;
+const UPDATE_PUMP_TIMER_ID: usize = 3;
+const UPDATE_PUMP_MS: u32 = 50;
+
+enum UpdateEvent {
+    Checked {
+        generation: u64,
+        manual: bool,
+        outcome: Result<CheckOutcome, String>,
+    },
+    Downloaded {
+        generation: u64,
+        version: String,
+        result: Result<DownloadResult, String>,
+    },
+}
 
 const HIDDEN_CLASS: PCWSTR = w!("KeyLume.Hidden");
 const SHOW_SETTINGS_MESSAGE: PCWSTR = w!("KeyLume.ShowSettings");
@@ -55,6 +79,16 @@ pub struct App {
     taskbar_created_message: u32,
     last_foreground: HWND,
     sync_due: Option<Instant>,
+    update_shared: Arc<Mutex<UpdateStatus>>,
+    update_state: UpdateStateFile,
+    update_offer: Option<UpdateOffer>,
+    update_busy: bool,
+    update_generation: u64,
+    update_cancel: Option<Arc<AtomicBool>>,
+    update_tx: Sender<UpdateEvent>,
+    update_rx: Receiver<UpdateEvent>,
+    update_pump_active: bool,
+    updating_exiting: bool,
     _instance: SingleInstance,
 }
 
@@ -145,9 +179,32 @@ impl App {
             );
         }
 
+        let mut update_state = update::load_state();
+        let mut initial_status = UpdateStatus::UpToDate;
+        if let Some(pending) = update_state.pending.clone() {
+            let still_newer = update::is_newer_version(&pending.version, update::CURRENT_VERSION);
+            if !still_newer || !update::pending_is_valid(&pending) {
+                update_state.pending = None;
+                update::save_state(&update_state);
+                update::cleanup_update_artifacts();
+            } else {
+                initial_status = match UpdateKind::parse(&pending.kind) {
+                    Some(UpdateKind::Installer) => UpdateStatus::ReadyInstall {
+                        version: pending.version.clone(),
+                    },
+                    Some(UpdateKind::Portable) => UpdateStatus::ReadyPortable {
+                        version: pending.version.clone(),
+                    },
+                    None => UpdateStatus::UpToDate,
+                };
+            }
+        }
+        let update_shared = Arc::new(Mutex::new(initial_status));
+        let (update_tx, update_rx) = mpsc::channel();
+
         log_line("KeyLume 启动完成");
         trim_working_set();
-        Ok(Box::new(Self {
+        let mut app = Box::new(Self {
             store,
             hidden_hwnd,
             input,
@@ -159,8 +216,326 @@ impl App {
             taskbar_created_message,
             last_foreground,
             sync_due: None,
+            update_shared,
+            update_state,
+            update_offer: None,
+            update_busy: false,
+            update_generation: 0,
+            update_cancel: None,
+            update_tx,
+            update_rx,
+            update_pump_active: false,
+            updating_exiting: false,
             _instance: instance,
-        }))
+        });
+        app.schedule_update_timer();
+        Ok(app)
+    }
+
+    pub fn update_status(&self) -> UpdateStatus {
+        self.update_shared.lock().clone()
+    }
+
+    fn set_update_status(&mut self, status: UpdateStatus) {
+        *self.update_shared.lock() = status;
+    }
+
+    fn update_kind(&self) -> UpdateKind {
+        if is_portable() {
+            UpdateKind::Portable
+        } else {
+            UpdateKind::Installer
+        }
+    }
+
+    fn notify_settings_update(&mut self) {
+        if let Some(settings) = self.settings.as_mut() {
+            settings.refresh_update();
+        }
+    }
+
+    fn schedule_update_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hidden_hwnd), UPDATE_TIMER_ID);
+        }
+        if self.updating_exiting || !self.store.snapshot().general.auto_check_updates {
+            return;
+        }
+        let delay = update::next_auto_check_delay(&self.update_state, update::unix_now());
+        let ms = delay.saturating_mul(1000).clamp(1000, u32::MAX as u64) as u32;
+        unsafe {
+            let _ = SetTimer(Some(self.hidden_hwnd), UPDATE_TIMER_ID, ms, None);
+        }
+    }
+
+    fn ensure_update_pump(&mut self) {
+        if !self.update_pump_active {
+            unsafe {
+                SetTimer(
+                    Some(self.hidden_hwnd),
+                    UPDATE_PUMP_TIMER_ID,
+                    UPDATE_PUMP_MS,
+                    None,
+                );
+            }
+            self.update_pump_active = true;
+        }
+    }
+
+    fn on_update_timer(&mut self) {
+        if self.update_busy || self.update_state.pending.is_some() {
+            return;
+        }
+        if !self.store.snapshot().general.auto_check_updates {
+            return;
+        }
+        self.request_update_check(false);
+    }
+
+    pub fn request_update_check(&mut self, manual: bool) {
+        if self.update_busy || self.update_state.pending.is_some() {
+            self.notify_settings_update();
+            return;
+        }
+        if !manual {
+            unsafe {
+                let _ = KillTimer(Some(self.hidden_hwnd), UPDATE_TIMER_ID);
+            }
+        }
+        self.update_busy = true;
+        self.update_generation = self.update_generation.wrapping_add(1);
+        let generation = self.update_generation;
+        self.set_update_status(UpdateStatus::Checking);
+        self.ensure_update_pump();
+        self.notify_settings_update();
+        let tx = self.update_tx.clone();
+        let kind = self.update_kind();
+        std::thread::spawn(move || {
+            let outcome = update::check_for_update(kind);
+            let _ = tx.send(UpdateEvent::Checked {
+                generation,
+                manual,
+                outcome,
+            });
+        });
+    }
+
+    pub fn start_update_download(&mut self) {
+        if self.update_busy {
+            return;
+        }
+        let Some(offer) = self.update_offer.clone() else {
+            return;
+        };
+        if !update::can_auto_download(&offer) {
+            self.set_update_status(UpdateStatus::DownloadFailed {
+                version: offer.version.clone(),
+            });
+            self.notify_settings_update();
+            return;
+        }
+        self.update_busy = true;
+        self.update_generation = self.update_generation.wrapping_add(1);
+        let generation = self.update_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.update_cancel = Some(cancel.clone());
+        let version = offer.version.clone();
+        self.set_update_status(UpdateStatus::Downloading {
+            version: version.clone(),
+            percent: 0,
+        });
+        self.ensure_update_pump();
+        self.notify_settings_update();
+        let tx = self.update_tx.clone();
+        let shared = Arc::clone(&self.update_shared);
+        let progress_version = version.clone();
+        std::thread::spawn(move || {
+            let result = update::download_update(
+                &offer,
+                |pct| {
+                    *shared.lock() = UpdateStatus::Downloading {
+                        version: progress_version.clone(),
+                        percent: pct.min(100),
+                    };
+                },
+                &cancel,
+            );
+            let _ = tx.send(UpdateEvent::Downloaded {
+                generation,
+                version,
+                result,
+            });
+        });
+    }
+
+    pub fn retry_update_download(&mut self) {
+        if self.update_offer.is_some() {
+            self.start_update_download();
+        } else {
+            self.request_update_check(true);
+        }
+    }
+
+    pub fn cancel_update_download(&mut self) {
+        if let Some(cancel) = &self.update_cancel {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn install_update(&mut self) -> Result<(), String> {
+        let Some(pending) = self.update_state.pending.clone() else {
+            return Err("没有待安装的更新".to_string());
+        };
+        let kind = UpdateKind::parse(&pending.kind).ok_or("更新类型无效")?;
+        let cfg = self.store.snapshot();
+        let exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {e}"))?;
+        let app_dir = exe.parent().map(PathBuf::from).ok_or("无法确定程序目录")?;
+        match kind {
+            UpdateKind::Installer => {
+                let setup = PathBuf::from(&pending.path);
+                launch_installer_update(&setup, &app_dir, cfg.general.run_as_admin)?;
+                log_line("已启动更新安装程序");
+            }
+            UpdateKind::Portable => {
+                let staging = PathBuf::from(&pending.path);
+                let staged_exe = staging.join("keylume.exe");
+                let open_settings = self.settings.is_some();
+                launch_portable_helper(
+                    &staged_exe,
+                    &staging,
+                    &app_dir,
+                    std::process::id(),
+                    cfg.general.run_as_admin,
+                    true,
+                    open_settings,
+                )?;
+                log_line("已启动便携版更新助手");
+            }
+        }
+        self.updating_exiting = true;
+        unsafe {
+            let _ = PostMessageW(Some(self.hidden_hwnd), WM_APP_QUIT, WPARAM(0), LPARAM(0));
+        }
+        Ok(())
+    }
+
+    fn on_update_pump(&mut self) {
+        while let Ok(event) = self.update_rx.try_recv() {
+            match event {
+                UpdateEvent::Checked {
+                    generation,
+                    manual,
+                    outcome,
+                } => {
+                    if generation != self.update_generation {
+                        continue;
+                    }
+                    self.update_busy = false;
+                    let now = update::unix_now();
+                    match outcome {
+                        Ok(CheckOutcome::UpToDate) => {
+                            self.update_state.last_checked_unix = now;
+                            self.update_state.last_failed_unix = 0;
+                            update::save_state(&self.update_state);
+                            self.update_offer = None;
+                            self.set_update_status(UpdateStatus::UpToDate);
+                        }
+                        Ok(CheckOutcome::Available(offer)) => {
+                            self.update_state.last_checked_unix = now;
+                            self.update_state.last_failed_unix = 0;
+                            update::save_state(&self.update_state);
+                            let version = offer.version.clone();
+                            self.update_offer = Some(offer.clone());
+                            let auto_download = self.store.snapshot().general.auto_download_updates;
+                            if auto_download && update::can_auto_download(&offer) {
+                                self.start_update_download();
+                            } else {
+                                self.set_update_status(UpdateStatus::Available { version });
+                            }
+                        }
+                        Err(e) => {
+                            log_line(&format!("检查更新失败，按已是最新版本处理: {e}"));
+                            self.update_state.last_failed_unix = now;
+                            update::save_state(&self.update_state);
+                            self.set_update_status(UpdateStatus::UpToDate);
+                        }
+                    }
+                    if !manual {
+                        self.schedule_update_timer();
+                    }
+                    self.notify_settings_update();
+                }
+                UpdateEvent::Downloaded {
+                    generation,
+                    version,
+                    result,
+                } => {
+                    if generation != self.update_generation {
+                        continue;
+                    }
+                    self.update_busy = false;
+                    self.update_cancel = None;
+                    match result {
+                        Ok(download) => {
+                            let sha_path = download.archive.as_deref().unwrap_or(&download.path);
+                            match update::sha256_file(sha_path) {
+                                Ok(sha) => {
+                                    let pending = update::make_pending(&download, sha);
+                                    if !update::pending_is_valid(&pending) {
+                                        log_line("更新文件校验失败");
+                                        self.set_update_status(UpdateStatus::DownloadFailed {
+                                            version,
+                                        });
+                                    } else {
+                                        self.update_state.pending = Some(pending);
+                                        update::save_state(&self.update_state);
+                                        self.update_offer = None;
+                                        let status = match download.kind {
+                                            UpdateKind::Installer => UpdateStatus::ReadyInstall {
+                                                version: version.clone(),
+                                            },
+                                            UpdateKind::Portable => UpdateStatus::ReadyPortable {
+                                                version: version.clone(),
+                                            },
+                                        };
+                                        log_line(&format!("更新 {version} 已下载就绪"));
+                                        self.set_update_status(status);
+                                    }
+                                }
+                                Err(e) => {
+                                    log_line(&format!("计算更新文件校验值失败: {e}"));
+                                    self.set_update_status(UpdateStatus::DownloadFailed {
+                                        version,
+                                    });
+                                }
+                            }
+                        }
+                        Err(e) if e == "已取消" => {
+                            log_line("更新下载已取消");
+                            let status = self
+                                .update_offer
+                                .as_ref()
+                                .map(|offer| UpdateStatus::Available {
+                                    version: offer.version.clone(),
+                                })
+                                .unwrap_or(UpdateStatus::UpToDate);
+                            self.set_update_status(status);
+                        }
+                        Err(e) => {
+                            log_line(&format!("更新下载失败: {e}"));
+                            self.set_update_status(UpdateStatus::DownloadFailed { version });
+                        }
+                    }
+                    self.notify_settings_update();
+                }
+            }
+        }
+        if !self.update_busy && self.update_pump_active {
+            unsafe {
+                let _ = KillTimer(Some(self.hidden_hwnd), UPDATE_PUMP_TIMER_ID);
+            }
+            self.update_pump_active = false;
+        }
     }
 
     pub fn run(app: Box<Self>) -> i32 {
@@ -184,6 +559,34 @@ impl App {
 
     fn shutdown(&mut self) {
         log_line("KeyLume 退出");
+        if !self.updating_exiting {
+            if let Some(pending) = self.update_state.pending.clone() {
+                if UpdateKind::parse(&pending.kind) == Some(UpdateKind::Portable)
+                    && update::pending_is_valid(&pending)
+                {
+                    if let Ok(exe) = std::env::current_exe() {
+                        if let Some(app_dir) = exe.parent() {
+                            let staging = PathBuf::from(&pending.path);
+                            let staged_exe = staging.join("keylume.exe");
+                            let cfg = self.store.snapshot();
+                            if let Err(e) = launch_portable_helper(
+                                &staged_exe,
+                                &staging,
+                                app_dir,
+                                std::process::id(),
+                                cfg.general.run_as_admin,
+                                false,
+                                false,
+                            ) {
+                                log_line(&format!("退出时启动便携版更新助手失败: {e}"));
+                            } else {
+                                log_line("已安排退出后应用便携版更新");
+                            }
+                        }
+                    }
+                }
+            }
+        }
         self.tray.remove();
         if let Some(settings) = self.settings.as_mut() {
             settings.force_destroy();
@@ -244,7 +647,7 @@ impl App {
             return;
         }
         let app_ptr = self as *mut App;
-        match SettingsWindow::create(self.store.clone(), app_ptr) {
+        match SettingsWindow::create(self.store.clone(), app_ptr, Arc::clone(&self.update_shared)) {
             Ok(mut window) => {
                 window.show();
                 self.settings = Some(window);
@@ -327,6 +730,15 @@ impl App {
         if previous.general.hide_tray_icon != updated.general.hide_tray_icon {
             self.tray.set_visible(!updated.general.hide_tray_icon);
         }
+        if previous.general.auto_check_updates != updated.general.auto_check_updates {
+            self.schedule_update_timer();
+        }
+        if !previous.general.auto_download_updates
+            && updated.general.auto_download_updates
+            && matches!(self.update_status(), UpdateStatus::Available { .. })
+        {
+            self.start_update_download();
+        }
         if let Some(render) = &self.render {
             render.notify_config();
         }
@@ -405,6 +817,14 @@ impl App {
             }
             WM_TIMER if wparam.0 == SYNC_TIMER_ID => {
                 self.on_sync_timer();
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == UPDATE_TIMER_ID => {
+                self.on_update_timer();
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == UPDATE_PUMP_TIMER_ID => {
+                self.on_update_pump();
                 LRESULT(0)
             }
             WM_APP_QUIT => {

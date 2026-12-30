@@ -200,6 +200,8 @@ fn general_theme_and_hide_tray_roundtrip() {
     assert_eq!(defaults.general.font_size, 13);
     assert!(!defaults.general.hide_tray_icon);
     assert!(!defaults.general.run_as_admin);
+    assert!(defaults.general.auto_check_updates);
+    assert!(defaults.general.auto_download_updates);
 
     store
         .update(|cfg| {
@@ -207,6 +209,8 @@ fn general_theme_and_hide_tray_roundtrip() {
             cfg.general.font_size = 16;
             cfg.general.hide_tray_icon = true;
             cfg.general.run_as_admin = true;
+            cfg.general.auto_check_updates = false;
+            cfg.general.auto_download_updates = false;
         })
         .unwrap();
     let reloaded = ConfigStore::load(&path);
@@ -215,6 +219,11 @@ fn general_theme_and_hide_tray_roundtrip() {
     assert_eq!(reloaded.snapshot().general.font_size, 16);
     assert!(reloaded.snapshot().general.hide_tray_icon);
     assert!(reloaded.snapshot().general.run_as_admin);
+    assert!(!reloaded.snapshot().general.auto_check_updates);
+    assert!(!reloaded.snapshot().general.auto_download_updates);
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("autoCheckUpdates"));
+    assert!(raw.contains("autoDownloadUpdates"));
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -230,4 +239,17 @@ fn font_size_is_clamped() {
     let fixed = cfg.sanitize();
     assert!(!fixed.is_empty());
     assert_eq!(cfg.general.font_size, FONT_SIZE_MAX);
+}
+
+#[test]
+fn utf8_bom_is_accepted() {
+    use keylume::config::Config;
+    let dir = temp_dir("bom");
+    let path = dir.join("config.json");
+    let json = serde_json::to_string(&Config::default()).unwrap();
+    fs::write(&path, format!("\u{feff}{json}")).unwrap();
+    let store = ConfigStore::load(&path);
+    assert!(store.load_warning().is_none());
+    assert_eq!(store.snapshot().general.font_size, 13);
+    let _ = fs::remove_dir_all(dir);
 }

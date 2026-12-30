@@ -80,7 +80,7 @@ use crate::platform::{
     is_process_elevated, list_monitors, log_line, module_instance, open_url, system_theme_is_light,
     trim_working_set, MonitorDescriptor,
 };
-use crate::update::{fetch_latest, UpdateStatus};
+use crate::update::UpdateStatus;
 use view::{
     title_buttons, Action, Hotspot, Page, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT,
     WINDOW_H, WINDOW_W,
@@ -365,11 +365,10 @@ struct SettingsState {
     position_open: bool,
     toggles: [ToggleAnim; TOGGLE_COUNT],
     toggle_timer_active: bool,
-    checking_update: bool,
-    update_started: Option<Instant>,
     update_phase: u32,
     update_status: UpdateStatus,
-    update_result: Arc<Mutex<Option<UpdateStatus>>>,
+    update_shared: Arc<Mutex<UpdateStatus>>,
+    update_timer_active: bool,
     view_w: f32,
     view_h: f32,
     maximized: bool,
@@ -395,6 +394,10 @@ impl SettingsState {
             return;
         };
         let cfg = self.store.snapshot();
+        let live_status = self.update_shared.lock().clone();
+        if live_status != self.update_status {
+            self.update_status = live_status;
+        }
         let system_light = system_theme_is_light();
         let light = ui_theme_light(&cfg, system_light);
         if light != self.light {
@@ -434,7 +437,7 @@ impl SettingsState {
             monitor_open,
             position_open,
             toggles,
-            checking_update: self.checking_update,
+            checking_update: matches!(self.update_status, UpdateStatus::Checking),
             update_phase: self.update_phase,
             update_status: &self.update_status,
             view_w: self.view_w,
@@ -454,6 +457,33 @@ impl SettingsState {
             Ok(hotspots) => self.hotspots = hotspots,
             Err(e) => log_line(&format!("设置窗口绘制失败: {e}")),
         }
+        self.sync_update_timer();
+    }
+
+    fn sync_update_timer(&mut self) {
+        let busy = self.update_status.is_busy();
+        if busy && !self.update_timer_active {
+            unsafe {
+                SetTimer(Some(self.hwnd), UPDATE_TIMER_ID, 16, None);
+            }
+            self.update_timer_active = true;
+        } else if !busy && self.update_timer_active {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), UPDATE_TIMER_ID);
+            }
+            self.update_timer_active = false;
+        }
+    }
+
+    fn refresh_update(&mut self) {
+        if self.hwnd.0.is_null() {
+            return;
+        }
+        let live = self.update_shared.lock().clone();
+        if live != self.update_status {
+            self.update_status = live;
+        }
+        self.paint();
     }
 
     fn to_dp(&self, x: i32, y: i32) -> (f32, f32) {
@@ -515,20 +545,6 @@ impl SettingsState {
         }
     }
 
-    fn cancel_update_check(&mut self) {
-        *self.update_result.lock() = None;
-        if matches!(self.update_status, UpdateStatus::Checking) {
-            self.update_status = UpdateStatus::Idle;
-        }
-        if self.checking_update {
-            self.checking_update = false;
-            self.update_started = None;
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), UPDATE_TIMER_ID);
-            }
-        }
-    }
-
     fn finish_sidebar_anim(&mut self) {
         if self.sidebar_anim_start.take().is_some() {
             self.sidebar_progress = if self.sidebar_collapsed { 1.0 } else { 0.0 };
@@ -544,7 +560,6 @@ impl SettingsState {
         self.language_open = false;
         self.monitor_open = false;
         self.position_open = false;
-        self.cancel_update_check();
         self.finish_sidebar_anim();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
@@ -565,7 +580,6 @@ impl SettingsState {
         self.language_open = false;
         self.monitor_open = false;
         self.position_open = false;
-        self.cancel_update_check();
         self.finish_sidebar_anim();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
@@ -580,7 +594,6 @@ impl SettingsState {
     }
 
     fn show(&mut self) {
-        self.cancel_update_check();
         unsafe {
             let dpi = GetDpiForWindow(self.hwnd);
             if dpi >= 48 && dpi != self.dpi {
@@ -609,6 +622,8 @@ impl SettingsState {
             cfg.osd.real_glass,
             cfg.general.hide_tray_icon,
             cfg.general.run_as_admin,
+            cfg.general.auto_check_updates,
+            cfg.general.auto_download_updates,
         ]
     }
 
@@ -794,6 +809,18 @@ impl SettingsState {
                 self.sync_toggle_targets();
                 self.paint();
             }
+            Action::ToggleAutoCheckUpdates => {
+                let next = !self.store.snapshot().general.auto_check_updates;
+                let _ = self.apply_config(|cfg| cfg.general.auto_check_updates = next);
+                self.sync_toggle_targets();
+                self.paint();
+            }
+            Action::ToggleAutoDownloadUpdates => {
+                let next = !self.store.snapshot().general.auto_download_updates;
+                let _ = self.apply_config(|cfg| cfg.general.auto_download_updates = next);
+                self.sync_toggle_targets();
+                self.paint();
+            }
             Action::ToggleRunAsAdmin => {
                 let currently = self.store.snapshot().general.run_as_admin;
                 if currently {
@@ -864,28 +891,39 @@ impl SettingsState {
                 open_url("https://github.com/Young-ZJ66/KeyLume/issues");
             }
             Action::CheckUpdates => {
-                if !self.checking_update {
-                    self.checking_update = true;
-                    self.update_phase = 0;
-                    self.update_started = Some(Instant::now());
-                    self.update_status = UpdateStatus::Checking;
-                    *self.update_result.lock() = None;
-                    let result_slot = Arc::clone(&self.update_result);
-                    std::thread::spawn(move || {
-                        let result = fetch_latest();
-                        *result_slot.lock() = Some(result);
-                    });
-                    unsafe {
-                        SetTimer(Some(self.hwnd), UPDATE_TIMER_ID, 16, None);
-                    }
-                    self.paint();
+                self.update_phase = 0;
+                if let Some(app) = unsafe { App::settings(self.app_ptr) } {
+                    app.request_update_check(true);
                 }
+                self.refresh_update();
             }
-            Action::OpenRelease => {
-                if let UpdateStatus::Available { url, .. } = &self.update_status {
-                    if crate::update::validate_release_url(url) {
-                        open_url(url);
-                    }
+            Action::DownloadUpdate => {
+                if let Some(app) = unsafe { App::settings(self.app_ptr) } {
+                    app.start_update_download();
+                }
+                self.refresh_update();
+            }
+            Action::CancelDownload => {
+                if let Some(app) = unsafe { App::settings(self.app_ptr) } {
+                    app.cancel_update_download();
+                }
+                self.refresh_update();
+            }
+            Action::RetryUpdate => {
+                if let Some(app) = unsafe { App::settings(self.app_ptr) } {
+                    app.retry_update_download();
+                }
+                self.refresh_update();
+            }
+            Action::InstallUpdate => {
+                let result = unsafe { App::settings(self.app_ptr) }
+                    .map(|app| app.install_update())
+                    .unwrap_or_else(|| Err("核心未就绪".to_string()));
+                if let Err(e) = result {
+                    log_line(&format!("启动更新安装失败: {e}"));
+                    let text = t(self.current_lang(), "toast.install_cancelled").to_string();
+                    self.show_toast(&text);
+                    self.paint();
                 }
             }
             Action::Slider(_) => {}
@@ -1229,28 +1267,8 @@ impl SettingsState {
                     self.paint();
                     LRESULT(0)
                 } else if wparam.0 == UPDATE_TIMER_ID {
-                    if self.checking_update {
-                        self.update_phase = self.update_phase.wrapping_add(1);
-                        let elapsed = self
-                            .update_started
-                            .map_or(999u128, |t| t.elapsed().as_millis());
-                        if elapsed >= 350 {
-                            let result = self.update_result.lock().take();
-                            if let Some(status) = result {
-                                self.checking_update = false;
-                                self.update_started = None;
-                                self.update_status = status;
-                                unsafe {
-                                    let _ = KillTimer(Some(hwnd), UPDATE_TIMER_ID);
-                                }
-                            }
-                        }
-                        self.paint();
-                    } else {
-                        unsafe {
-                            let _ = KillTimer(Some(hwnd), UPDATE_TIMER_ID);
-                        }
-                    }
+                    self.update_phase = self.update_phase.wrapping_add(1);
+                    self.paint();
                     LRESULT(0)
                 } else if wparam.0 == SIDEBAR_TIMER_ID {
                     if let Some(start) = self.sidebar_anim_start {
@@ -1292,7 +1310,11 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
-    pub fn create(store: Arc<ConfigStore>, app_ptr: *mut App) -> Result<Self, String> {
+    pub fn create(
+        store: Arc<ConfigStore>,
+        app_ptr: *mut App,
+        update_shared: Arc<Mutex<UpdateStatus>>,
+    ) -> Result<Self, String> {
         register_class()?;
         let hinstance = module_instance();
         let metrics = crate::platform::monitor_metrics(crate::platform::primary_monitor());
@@ -1381,13 +1403,14 @@ impl SettingsWindow {
                 ToggleAnim::at(false),
                 ToggleAnim::at(false),
                 ToggleAnim::at(false),
+                ToggleAnim::at(true),
+                ToggleAnim::at(true),
             ],
             toggle_timer_active: false,
-            checking_update: false,
-            update_started: None,
             update_phase: 0,
-            update_status: UpdateStatus::Idle,
-            update_result: Arc::new(Mutex::new(None)),
+            update_status: UpdateStatus::UpToDate,
+            update_shared,
+            update_timer_active: false,
             view_w: WINDOW_W,
             view_h: WINDOW_H,
             maximized: false,
@@ -1411,6 +1434,10 @@ impl SettingsWindow {
 
     pub fn show(&mut self) {
         self.state.show();
+    }
+
+    pub fn refresh_update(&mut self) {
+        self.state.refresh_update();
     }
 
     pub fn force_destroy(&mut self) {

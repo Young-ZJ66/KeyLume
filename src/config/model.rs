@@ -117,6 +117,8 @@ pub struct GeneralConfig {
     pub font_size: u32,
     pub hide_tray_icon: bool,
     pub run_as_admin: bool,
+    pub auto_check_updates: bool,
+    pub auto_download_updates: bool,
 }
 
 impl Default for GeneralConfig {
@@ -128,6 +130,8 @@ impl Default for GeneralConfig {
             font_size: FONT_SIZE_DEFAULT,
             hide_tray_icon: false,
             run_as_admin: false,
+            auto_check_updates: true,
+            auto_download_updates: true,
         }
     }
 }

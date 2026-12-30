@@ -67,6 +67,15 @@ if (Test-Path $zip) {
 Compress-Archive -Path $stage -DestinationPath $zip
 Remove-Item -Recurse -Force (Join-Path $dist "portable")
 
+$installer = Join-Path $dist "KeyLume-$version-setup.exe"
+$portableHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+$installerHash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+@(
+    "$installerHash  KeyLume-$version-setup.exe"
+    "$portableHash  KeyLume-$version-portable.zip"
+) | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
+
 Write-Host "Packaged:"
-Write-Host "  Installer: $(Join-Path $dist "KeyLume-$version-setup.exe")"
+Write-Host "  Installer: $installer"
 Write-Host "  Portable:  $zip"
+Write-Host "  Checksums: $(Join-Path $dist "SHA256SUMS.txt")"

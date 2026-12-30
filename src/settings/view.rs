@@ -74,7 +74,7 @@ pub enum SliderKind {
     FontSize,
 }
 
-pub const TOGGLE_COUNT: usize = 7;
+pub const TOGGLE_COUNT: usize = 9;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ToggleAnim {
@@ -103,6 +103,8 @@ pub fn toggle_slot(action: Action) -> Option<usize> {
         Action::ToggleRealGlass => Some(4),
         Action::ToggleHideTray => Some(5),
         Action::ToggleRunAsAdmin => Some(6),
+        Action::ToggleAutoCheckUpdates => Some(7),
+        Action::ToggleAutoDownloadUpdates => Some(8),
         _ => None,
     }
 }
@@ -116,6 +118,8 @@ pub enum Action {
     ToggleAutoStart,
     ToggleRunAsAdmin,
     ToggleHideTray,
+    ToggleAutoCheckUpdates,
+    ToggleAutoDownloadUpdates,
     ToggleLanguageMenu,
     SelectLanguage(usize),
     Theme(ThemeMode),
@@ -134,7 +138,10 @@ pub enum Action {
     OpenChangelog,
     OpenFeedback,
     CheckUpdates,
-    OpenRelease,
+    DownloadUpdate,
+    CancelDownload,
+    RetryUpdate,
+    InstallUpdate,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -205,7 +212,7 @@ fn osd_card_geometry(font_size: u32) -> (f32, f32, f32, f32, f32, f32) {
 pub fn page_content_bottom(page: Page, font_size: u32) -> f32 {
     let sp = spacing_scale(font_size);
     match page {
-        Page::General => 52.0 + 336.0 * sp + 16.0,
+        Page::General => 52.0 + 432.0 * sp + 16.0,
         Page::Osd => {
             let (_, _, _, _, y3, h3) = osd_card_geometry(font_size);
             y3 + h3
@@ -1535,6 +1542,23 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         let fg = if active { p.p.accent_text } else { p.p.text2 };
         let icon_x = 24.0 + prog;
         draw_nav_icon(p, page, icon_x, y + h / 2.0, fg);
+        let update_badge = page == Page::About
+            && matches!(
+                state.update_status,
+                UpdateStatus::Available { .. }
+                    | UpdateStatus::Downloading { .. }
+                    | UpdateStatus::DownloadFailed { .. }
+                    | UpdateStatus::ReadyInstall { .. }
+                    | UpdateStatus::ReadyPortable { .. }
+            );
+        if update_badge {
+            let (dot_x, dot_y) = if item_w > 80.0 {
+                (item_x + item_w - 18.0, y + h / 2.0)
+            } else {
+                (icon_x + 8.5, y + h / 2.0 - 7.0)
+            };
+            p.fill_ellipse(dot_x, dot_y, 2.7, 2.7, p.p.accent);
+        }
         let label_alpha = (1.0 - prog / 0.65).clamp(0.0, 1.0);
         if label_alpha > 0.01 && item_w > 80.0 {
             let base = if active { p.p.accent_text } else { p.p.text };
@@ -1646,7 +1670,7 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let lang = p.lang;
     let sp = spacing_scale(cfg.general.font_size);
     let y = 52.0;
-    let h = 336.0 * sp;
+    let h = 432.0 * sp;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "nav.general"));
 
@@ -1778,8 +1802,38 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
     p.fill_rect(cx + 16.0, y + 280.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 6: hide tray icon.
-    let cy_hide = y + 304.0 * sp;
+    // Row 6: automatic update check.
+    let cy_auto_check = y + 304.0 * sp;
+    p.row_label(
+        cx + 16.0,
+        cy_auto_check,
+        t(lang, "general.auto_check_updates"),
+    );
+    p.toggle(
+        cx + cw - 16.0 - 42.0,
+        cy_auto_check - 12.0,
+        cfg.general.auto_check_updates,
+        Action::ToggleAutoCheckUpdates,
+    );
+    p.fill_rect(cx + 16.0, y + 328.0 * sp, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 7: automatic update download.
+    let cy_auto_download = y + 352.0 * sp;
+    p.row_label(
+        cx + 16.0,
+        cy_auto_download,
+        t(lang, "general.auto_download_updates"),
+    );
+    p.toggle(
+        cx + cw - 16.0 - 42.0,
+        cy_auto_download - 12.0,
+        cfg.general.auto_download_updates,
+        Action::ToggleAutoDownloadUpdates,
+    );
+    p.fill_rect(cx + 16.0, y + 376.0 * sp, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 8: hide tray icon.
+    let cy_hide = y + 400.0 * sp;
     p.row_label(cx + 16.0, cy_hide, t(lang, "general.hide_tray"));
     p.toggle(
         cx + cw - 16.0 - 42.0,
@@ -4172,37 +4226,70 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             false,
         );
     } else {
-        let (status_text, icon_color, icon_kind, button_label, button_action) =
-            match state.update_status {
-                UpdateStatus::Available { latest, .. } => (
-                    tf(lang, "about.update_available", &[("version", latest)]),
+        let (status_text, icon_color, icon_kind, button_label, button_action, btn_icon): (
+            String,
+            D2D1_COLOR_F,
+            &str,
+            &str,
+            Action,
+            &str,
+        ) = match state.update_status {
+            UpdateStatus::Available { version } => (
+                tf(lang, "about.update_available", &[("version", version)]),
+                p.p.accent,
+                "download",
+                t(lang, "action.download_update"),
+                Action::DownloadUpdate,
+                "\u{E896}",
+            ),
+            UpdateStatus::Downloading { version, percent } => {
+                let pct = percent.to_string();
+                (
+                    tf(
+                        lang,
+                        "about.downloading",
+                        &[("version", version), ("percent", pct.as_str())],
+                    ),
                     p.p.accent,
                     "download",
-                    t(lang, "action.download"),
-                    Action::OpenRelease,
-                ),
-                UpdateStatus::Idle | UpdateStatus::UpToDate { .. } | UpdateStatus::NoRelease => (
-                    t(lang, "toast.up_to_date").to_string(),
-                    p.p.success,
-                    "check",
-                    t(lang, "action.check_updates"),
-                    Action::CheckUpdates,
-                ),
-                UpdateStatus::Failed(_) => (
-                    t(lang, "about.update_failed").to_string(),
-                    p.p.accent,
-                    "warn",
-                    t(lang, "action.check_updates"),
-                    Action::CheckUpdates,
-                ),
-                UpdateStatus::Checking => (
-                    t(lang, "about.checking_updates").to_string(),
-                    p.p.accent,
-                    "info",
-                    t(lang, "action.check_updates"),
-                    Action::CheckUpdates,
-                ),
-            };
+                    t(lang, "action.cancel_download"),
+                    Action::CancelDownload,
+                    "\u{E711}",
+                )
+            }
+            UpdateStatus::DownloadFailed { .. } => (
+                t(lang, "about.download_failed").to_string(),
+                p.p.accent,
+                "warn",
+                t(lang, "action.retry"),
+                Action::RetryUpdate,
+                "\u{E72C}",
+            ),
+            UpdateStatus::ReadyInstall { version } => (
+                tf(lang, "about.ready_install", &[("version", version)]),
+                p.p.success,
+                "download",
+                t(lang, "action.restart_install"),
+                Action::InstallUpdate,
+                "\u{E72C}",
+            ),
+            UpdateStatus::ReadyPortable { version } => (
+                tf(lang, "about.ready_portable", &[("version", version)]),
+                p.p.success,
+                "download",
+                t(lang, "action.restart_update"),
+                Action::InstallUpdate,
+                "\u{E72C}",
+            ),
+            UpdateStatus::UpToDate | UpdateStatus::Checking => (
+                t(lang, "toast.up_to_date").to_string(),
+                p.p.success,
+                "check",
+                t(lang, "action.check_updates"),
+                Action::CheckUpdates,
+                "\u{E72C}",
+            ),
+        };
 
         p.fill_ellipse(check_x, cy, 9.5, 9.5, scale_alpha(icon_color, 0.16));
         match icon_kind {
@@ -4261,7 +4348,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             p.p.text,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            false,
+            true,
         );
 
         let content_x = bx + (btn_w - content_w) / 2.0;
@@ -4279,11 +4366,6 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         p.fill_round(bx, by, btn_w, btn_h, 8.0, bg);
         p.stroke_round(bx, by, btn_w, btn_h, 8.0, border, 1.0);
         let ic = if hovered { p.p.accent_text } else { p.p.text };
-        let btn_icon = if matches!(state.update_status, UpdateStatus::Available { .. }) {
-            "\u{E896}"
-        } else {
-            "\u{E72C}"
-        };
         p.text_font(
             btn_icon,
             content_x,
@@ -4319,6 +4401,16 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             action: button_action,
             track: None,
         });
+    }
+    if let UpdateStatus::Downloading { percent, .. } = state.update_status {
+        let track_x = card_x + 46.0;
+        let track_y = card_y + card_h - 9.0;
+        let track_w = (card_w - 62.0).max(20.0);
+        p.fill_round(track_x, track_y, track_w, 3.0, 1.5, p.p.chip_bg);
+        let fill_w = track_w * (*percent).min(100) as f32 / 100.0;
+        if fill_w > 1.0 {
+            p.fill_round(track_x, track_y, fill_w, 3.0, 1.5, p.p.accent);
+        }
     }
     // Link row: GitHub, changelog and feedback.
     let items: [(Action, &str, u8); 3] = [

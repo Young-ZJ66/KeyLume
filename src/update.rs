@@ -1,15 +1,21 @@
 use std::ffi::c_void;
+use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::mem::size_of;
+use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WinHttpSetOption, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT,
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
-    WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
 };
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -17,25 +23,254 @@ pub const RELEASES_PAGE_URL: &str = "https://github.com/Young-ZJ66/KeyLume/relea
 const LATEST_API_URL: &str = "https://api.github.com/repos/Young-ZJ66/KeyLume/releases/latest";
 const LATEST_API_HOST: &str = "api.github.com";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
+const MAX_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024;
+const MAX_PORTABLE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
+pub const AUTO_CHECK_DELAY_SECS: u64 = 8;
+const AUTO_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
+const AUTO_RETRY_INTERVAL_SECS: u64 = 6 * 60 * 60;
+const GITHUB_DOWNLOAD_PREFIX: &str = "/young-zj66/keylume/releases/download/";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateKind {
+    Installer,
+    Portable,
+}
+
+impl UpdateKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UpdateKind::Installer => "installer",
+            UpdateKind::Portable => "portable",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "installer" => Some(UpdateKind::Installer),
+            "portable" => Some(UpdateKind::Portable),
+            _ => None,
+        }
+    }
+
+    fn asset_name(self, version: &str) -> String {
+        match self {
+            UpdateKind::Installer => format!("KeyLume-{version}-setup.exe"),
+            UpdateKind::Portable => format!("KeyLume-{version}-portable.zip"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum UpdateStatus {
-    Idle,
+    #[default]
+    UpToDate,
     Checking,
-    UpToDate { latest: String },
-    Available { latest: String, url: String },
-    NoRelease,
-    Failed(String),
+    Available {
+        version: String,
+    },
+    Downloading {
+        version: String,
+        percent: u32,
+    },
+    DownloadFailed {
+        version: String,
+    },
+    ReadyInstall {
+        version: String,
+    },
+    ReadyPortable {
+        version: String,
+    },
+}
+
+impl UpdateStatus {
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub url: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone)]
 pub struct ReleaseInfo {
-    pub tag: String,
-    pub url: String,
+    pub version: String,
+    pub setup: Option<ReleaseAsset>,
+    pub portable: Option<ReleaseAsset>,
+    pub checksum: Option<ReleaseAsset>,
 }
 
-/// Only the fixed GitHub API endpoint is allowed; reject anything that is not
-/// HTTPS or not the expected public API host.
+#[derive(Debug, Clone)]
+pub struct UpdateOffer {
+    pub version: String,
+    pub kind: UpdateKind,
+    pub asset: ReleaseAsset,
+    pub checksum: ReleaseAsset,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadResult {
+    pub version: String,
+    pub kind: UpdateKind,
+    pub path: PathBuf,
+    pub archive: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub enum CheckOutcome {
+    UpToDate,
+    Available(UpdateOffer),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingUpdate {
+    pub version: String,
+    pub kind: String,
+    pub path: String,
+    #[serde(default)]
+    pub archive: Option<String>,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateStateFile {
+    #[serde(default)]
+    pub last_checked_unix: u64,
+    #[serde(default)]
+    pub last_failed_unix: u64,
+    #[serde(default)]
+    pub pending: Option<PendingUpdate>,
+}
+
+pub fn appdata_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("KeyLume")
+}
+
+pub fn updates_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("KeyLume")
+        .join("updates")
+}
+
+pub fn state_path() -> PathBuf {
+    appdata_dir().join("update-state.json")
+}
+
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn load_state() -> UpdateStateFile {
+    fs::read_to_string(state_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<UpdateStateFile>(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_state(state: &UpdateStateFile) {
+    let dir = appdata_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = state_path();
+    let tmp = path.with_extension("json.tmp");
+    let Ok(bytes) = serde_json::to_vec_pretty(state) else {
+        return;
+    };
+    if fs::write(&tmp, &bytes).is_ok() {
+        let _ = fs::remove_file(&path);
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+/// Seconds until the next automatic update check.
+pub fn next_auto_check_delay(state: &UpdateStateFile, now: u64) -> u64 {
+    if state.pending.is_some() {
+        return AUTO_CHECK_INTERVAL_SECS;
+    }
+    if state.last_failed_unix > state.last_checked_unix {
+        let due = state.last_failed_unix + AUTO_RETRY_INTERVAL_SECS;
+        if due <= now {
+            AUTO_CHECK_DELAY_SECS
+        } else {
+            due - now
+        }
+    } else if state.last_checked_unix > 0 {
+        let due = state.last_checked_unix + AUTO_CHECK_INTERVAL_SECS;
+        if due <= now {
+            AUTO_CHECK_DELAY_SECS
+        } else {
+            due - now
+        }
+    } else {
+        AUTO_CHECK_DELAY_SECS
+    }
+}
+
+fn parse_https_host_path(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("https://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains(':')
+        || authority.contains('[')
+        || authority.contains(']')
+        || authority.chars().any(|c| c.is_ascii_whitespace())
+        || path.chars().any(|c| c.is_ascii_whitespace())
+    {
+        return None;
+    }
+    Some((authority, path))
+}
+
+fn host_is_forbidden(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower == "0.0.0.0"
+    {
+        return true;
+    }
+    match lower.parse::<std::net::Ipv4Addr>() {
+        Ok(ip) => {
+            let o = ip.octets();
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_broadcast()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_documentation()
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+                || o[0] >= 240
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        }
+        Err(_) => false,
+    }
+}
+
 pub fn validate_api_url(url: &str) -> Result<(), String> {
     let rest = url
         .strip_prefix("https://")
@@ -45,6 +280,24 @@ pub fn validate_api_url(url: &str) -> Result<(), String> {
         return Err(format!("unexpected update host: {host}"));
     }
     Ok(())
+}
+
+/// Download URLs must be HTTPS, use one of the allow-listed GitHub hosts and
+/// never target loopback, private or reserved hosts.
+pub fn validate_download_url(url: &str) -> bool {
+    let Some((host, path)) = parse_https_host_path(url) else {
+        return false;
+    };
+    if host_is_forbidden(host) {
+        return false;
+    }
+    if host.eq_ignore_ascii_case("github.com") {
+        return path
+            .to_ascii_lowercase()
+            .starts_with(GITHUB_DOWNLOAD_PREFIX);
+    }
+    host.eq_ignore_ascii_case("objects.githubusercontent.com")
+        || host.eq_ignore_ascii_case("release-assets.githubusercontent.com")
 }
 
 pub fn validate_release_url(url: &str) -> bool {
@@ -152,7 +405,9 @@ fn read_latest_release() -> Result<Option<ReleaseInfo>, String> {
 
         let headers: Vec<u16> = format!(
             "Accept: application/vnd.github+json\r\nUser-Agent: KeyLume/{CURRENT_VERSION}\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
-        ).encode_utf16().collect();
+        )
+        .encode_utf16()
+        .collect();
         WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0)
             .map_err(|e| format!("发送更新请求失败: {e}"))?;
         WinHttpReceiveResponse(request.0, ptr::null_mut())
@@ -174,7 +429,7 @@ fn read_latest_release() -> Result<Option<ReleaseInfo>, String> {
             return Ok(None);
         }
         if status == 403 || status == 429 {
-            return Err("GitHub API 请求过于频繁，请稍后再试".to_string());
+            return Err("GitHub API 请求过于频繁".to_string());
         }
         if status != 200 {
             return Err(format!("GitHub API 返回 HTTP {status}"));
@@ -209,6 +464,17 @@ fn read_latest_release() -> Result<Option<ReleaseInfo>, String> {
 
         let value: serde_json::Value =
             serde_json::from_slice(&body).map_err(|e| format!("解析更新响应失败: {e}"))?;
+        if value
+            .get("draft")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || value
+                .get("prerelease")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        {
+            return Ok(None);
+        }
         let Some(tag) = value
             .get("tag_name")
             .and_then(|v| v.as_str())
@@ -217,37 +483,730 @@ fn read_latest_release() -> Result<Option<ReleaseInfo>, String> {
         else {
             return Err("发布信息缺少版本号".to_string());
         };
-        let url = value
-            .get("html_url")
-            .and_then(|v| v.as_str())
-            .filter(|url| validate_release_url(url))
-            .unwrap_or(RELEASES_PAGE_URL)
-            .to_string();
+        let version = normalize_version(tag);
+        let assets: Vec<ReleaseAsset> = value
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let name = item.get("name")?.as_str()?.trim().to_string();
+                        let url = item
+                            .get("browser_download_url")?
+                            .as_str()?
+                            .trim()
+                            .to_string();
+                        let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                        if validate_download_url(&url) {
+                            Some(ReleaseAsset { name, url, size })
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let find = |name: String| {
+            assets
+                .iter()
+                .find(|asset| asset.name.eq_ignore_ascii_case(&name))
+                .cloned()
+        };
+        let setup = find(UpdateKind::Installer.asset_name(&version));
+        let portable = find(UpdateKind::Portable.asset_name(&version));
+        let checksum = find("SHA256SUMS.txt".to_string());
         Ok(Some(ReleaseInfo {
-            tag: tag.to_string(),
-            url,
+            version,
+            setup,
+            portable,
+            checksum,
         }))
     }
 }
 
-/// Performs the GitHub Releases lookup on the calling thread. Intended to be
-/// run from a background thread; never blocks the UI.
-pub fn fetch_latest() -> UpdateStatus {
-    match read_latest_release() {
-        Ok(Some(info)) => {
-            let latest = normalize_version(&info.tag);
-            if is_newer_version(&latest, CURRENT_VERSION) {
-                UpdateStatus::Available {
-                    latest,
-                    url: info.url,
+/// Checks the latest release for an update for `kind`. Unavailable assets or
+/// network/host problems are treated as up to date by the caller.
+pub fn check_for_update(kind: UpdateKind) -> Result<CheckOutcome, String> {
+    let Some(info) = read_latest_release()? else {
+        return Ok(CheckOutcome::UpToDate);
+    };
+    if !is_newer_version(&info.version, CURRENT_VERSION) {
+        return Ok(CheckOutcome::UpToDate);
+    }
+    let asset = match kind {
+        UpdateKind::Installer => info.setup,
+        UpdateKind::Portable => info.portable,
+    };
+    let (Some(asset), Some(checksum)) = (asset, info.checksum) else {
+        return Ok(CheckOutcome::UpToDate);
+    };
+    Ok(CheckOutcome::Available(UpdateOffer {
+        version: info.version,
+        kind,
+        asset,
+        checksum,
+    }))
+}
+
+pub fn can_auto_download(offer: &UpdateOffer) -> bool {
+    let dir = updates_dir();
+    let _ = fs::create_dir_all(&dir);
+    let Some(free) = crate::platform::disk_free_bytes(&dir) else {
+        return true;
+    };
+    let required = (offer.asset.size.max(1) * 3).max(200 * 1024 * 1024);
+    free >= required
+}
+
+fn resolve_redirect(base_host: &str, location: &str) -> Option<String> {
+    let loc = location.trim();
+    if loc.starts_with("https://") {
+        Some(loc.to_string())
+    } else if loc.starts_with('/') {
+        Some(format!("https://{base_host}{loc}"))
+    } else {
+        None
+    }
+}
+
+fn http_get(
+    url: &str,
+    max_bytes: usize,
+    cancel: &AtomicBool,
+    mut sink: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut current = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("已取消".to_string());
+        }
+        if !validate_download_url(&current) {
+            return Err("不安全的更新下载地址".to_string());
+        }
+        let (host, path) = parse_https_host_path(&current).ok_or("更新地址格式无效")?;
+        let host_wide = crate::platform::wide_null(host);
+        let path_wide = crate::platform::wide_null(path);
+
+        unsafe {
+            let session = WinHttpOpen(
+                w!("KeyLume"),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            );
+            if session.is_null() {
+                return Err("WinHttpOpen 失败".to_string());
+            }
+            let session = WinHttpHandle(session);
+            let _ = WinHttpSetTimeouts(session.0, 6000, 6000, 10000, 15000);
+
+            let connect = WinHttpConnect(
+                session.0,
+                PCWSTR(host_wide.as_ptr()),
+                INTERNET_DEFAULT_HTTPS_PORT,
+                0,
+            );
+            if connect.is_null() {
+                return Err("无法连接更新服务器".to_string());
+            }
+            let connect = WinHttpHandle(connect);
+
+            let request = WinHttpOpenRequest(
+                connect.0,
+                w!("GET"),
+                PCWSTR(path_wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            );
+            if request.is_null() {
+                return Err("创建下载请求失败".to_string());
+            }
+            let request = WinHttpHandle(request);
+
+            let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            let _ = WinHttpSetOption(
+                Some(request.0 as *const c_void),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(std::slice::from_raw_parts(
+                    &policy as *const u32 as *const u8,
+                    size_of::<u32>(),
+                )),
+            );
+
+            let headers: Vec<u16> =
+                format!("User-Agent: KeyLume/{CURRENT_VERSION}\r\nAccept: */*\r\n")
+                    .encode_utf16()
+                    .collect();
+            WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0)
+                .map_err(|e| format!("发送下载请求失败: {e}"))?;
+            WinHttpReceiveResponse(request.0, ptr::null_mut())
+                .map_err(|e| format!("接收下载响应失败: {e}"))?;
+
+            let mut status = 0u32;
+            let mut status_len = size_of::<u32>() as u32;
+            WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status as *mut u32 as *mut c_void),
+                &mut status_len,
+                ptr::null_mut(),
+            )
+            .map_err(|e| format!("读取下载状态码失败: {e}"))?;
+
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let mut buf = [0u16; 2048];
+                let mut len = (buf.len() * 2) as u32;
+                WinHttpQueryHeaders(
+                    request.0,
+                    WINHTTP_QUERY_LOCATION,
+                    PCWSTR::null(),
+                    Some(buf.as_mut_ptr() as *mut c_void),
+                    &mut len,
+                    ptr::null_mut(),
+                )
+                .map_err(|e| format!("读取重定向地址失败: {e}"))?;
+                let n = ((len as usize) / 2).min(buf.len());
+                let text = String::from_utf16_lossy(&buf[..n]);
+                let location = text.trim_end_matches('\0').trim();
+                current =
+                    resolve_redirect(host, location).ok_or("更新服务器返回了无效的重定向地址")?;
+                continue;
+            }
+            if status != 200 {
+                return Err(format!("下载返回 HTTP {status}"));
+            }
+
+            let mut total = 0usize;
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err("已取消".to_string());
                 }
-            } else {
-                UpdateStatus::UpToDate { latest }
+                let mut available = 0u32;
+                WinHttpQueryDataAvailable(request.0, &mut available)
+                    .map_err(|e| format!("读取下载数据失败: {e}"))?;
+                if available == 0 {
+                    break;
+                }
+                let chunk = available.min(64 * 1024);
+                let mut buffer = vec![0u8; chunk as usize];
+                let mut read = 0u32;
+                WinHttpReadData(
+                    request.0,
+                    buffer.as_mut_ptr() as *mut c_void,
+                    chunk,
+                    &mut read,
+                )
+                .map_err(|e| format!("读取下载内容失败: {e}"))?;
+                if read == 0 {
+                    break;
+                }
+                total += read as usize;
+                if total > max_bytes {
+                    return Err("下载内容过大".to_string());
+                }
+                sink(&buffer[..read as usize])?;
+            }
+            return Ok(());
+        }
+    }
+    Err("重定向次数过多".to_string())
+}
+
+pub fn parse_sha256sums(text: &str, filename: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let hash = parts.next()?.trim();
+        let rest = parts.next()?.trim_start();
+        let name = rest.strip_prefix('*').unwrap_or(rest).trim();
+        if hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && name.eq_ignore_ascii_case(filename)
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn safe_asset_filename(name: &str) -> Result<&str, String> {
+    if name.is_empty()
+        || name.len() > 128
+        || name.starts_with('.')
+        || name
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')))
+    {
+        return Err("更新文件名无效".to_string());
+    }
+    Ok(name)
+}
+
+fn extract_portable_zip(zip_path: &Path, staging: &Path) -> Result<(), String> {
+    let file = File::open(zip_path).map_err(|e| format!("打开便携包失败: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("解析便携包失败: {e}"))?;
+    let mut seen_exe = false;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取便携包条目失败: {e}"))?;
+        let raw = entry.name().replace('\\', "/");
+        if entry.is_dir() {
+            continue;
+        }
+        let rel = raw.strip_prefix("KeyLume/").unwrap_or(&raw);
+        if !matches!(
+            rel,
+            "keylume.exe" | "LICENSE" | "README.md" | "portable.flag"
+        ) {
+            return Err(format!("便携包包含未知文件: {raw}"));
+        }
+        if entry.size() > MAX_PORTABLE_FILE_BYTES {
+            return Err("便携包文件过大".to_string());
+        }
+        let out_path = staging.join(rel);
+        let mut out = File::create(&out_path).map_err(|e| format!("写入便携包文件失败: {e}"))?;
+        let mut limited = (&mut entry).take(MAX_PORTABLE_FILE_BYTES + 1);
+        let copied =
+            std::io::copy(&mut limited, &mut out).map_err(|e| format!("解压便携包失败: {e}"))?;
+        if copied > MAX_PORTABLE_FILE_BYTES {
+            return Err("便携包文件过大".to_string());
+        }
+        if rel == "keylume.exe" {
+            seen_exe = true;
+        }
+    }
+    if !seen_exe || !staging.join("keylume.exe").is_file() {
+        return Err("便携包缺少主程序".to_string());
+    }
+    Ok(())
+}
+
+pub fn download_update(
+    offer: &UpdateOffer,
+    mut progress: impl FnMut(u32),
+    cancel: &AtomicBool,
+) -> Result<DownloadResult, String> {
+    let dir = updates_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
+
+    let mut sums = Vec::new();
+    http_get(&offer.checksum.url, MAX_CHECKSUM_BYTES, cancel, |chunk| {
+        sums.extend_from_slice(chunk);
+        if sums.len() > MAX_CHECKSUM_BYTES {
+            Err("校验文件过大".to_string())
+        } else {
+            Ok(())
+        }
+    })?;
+    let expected = parse_sha256sums(&String::from_utf8_lossy(&sums), &offer.asset.name)
+        .ok_or_else(|| "校验文件中未找到更新包".to_string())?;
+
+    let file_name = safe_asset_filename(&offer.asset.name)?;
+    let final_path = dir.join(file_name);
+    let part_path = dir.join(format!("{file_name}.part"));
+    let _ = fs::remove_file(&part_path);
+    let mut file = File::create(&part_path).map_err(|e| format!("创建更新文件失败: {e}"))?;
+    let expected_size = offer.asset.size;
+    let mut written = 0u64;
+    let mut last_pct = 0u32;
+    let result = http_get(&offer.asset.url, MAX_DOWNLOAD_BYTES, cancel, |chunk| {
+        if written + chunk.len() as u64 > MAX_DOWNLOAD_BYTES as u64 {
+            return Err("更新包过大".to_string());
+        }
+        file.write_all(chunk)
+            .map_err(|e| format!("写入更新包失败: {e}"))?;
+        written += chunk.len() as u64;
+        let pct = ((written.min(expected_size) * 90)
+            .checked_div(expected_size)
+            .unwrap_or(0) as u32)
+            .min(90);
+        if pct != last_pct {
+            last_pct = pct;
+            progress(pct);
+        }
+        Ok(())
+    });
+    drop(file);
+    if let Err(e) = result {
+        let _ = fs::remove_file(&part_path);
+        return Err(e);
+    }
+    if cancel.load(Ordering::SeqCst) {
+        let _ = fs::remove_file(&part_path);
+        return Err("已取消".to_string());
+    }
+    if written == 0 {
+        let _ = fs::remove_file(&part_path);
+        return Err("更新包为空".to_string());
+    }
+    let actual = sha256_file(&part_path)?;
+    if !actual.eq_ignore_ascii_case(&expected) {
+        let _ = fs::remove_file(&part_path);
+        return Err("更新包 SHA256 校验失败".to_string());
+    }
+    let _ = fs::remove_file(&final_path);
+    fs::rename(&part_path, &final_path).map_err(|e| format!("保存更新包失败: {e}"))?;
+    progress(92);
+
+    match offer.kind {
+        UpdateKind::Installer => {
+            progress(100);
+            Ok(DownloadResult {
+                version: offer.version.clone(),
+                kind: offer.kind,
+                path: final_path,
+                archive: None,
+            })
+        }
+        UpdateKind::Portable => {
+            let staging = dir.join(format!("portable-{}", offer.version));
+            if staging.exists() {
+                let _ = fs::remove_dir_all(&staging);
+            }
+            fs::create_dir_all(&staging).map_err(|e| format!("创建便携更新目录失败: {e}"))?;
+            if let Err(e) = extract_portable_zip(&final_path, &staging) {
+                let _ = fs::remove_dir_all(&staging);
+                let _ = fs::remove_file(&final_path);
+                return Err(e);
+            }
+            progress(100);
+            Ok(DownloadResult {
+                version: offer.version.clone(),
+                kind: offer.kind,
+                path: staging,
+                archive: Some(final_path),
+            })
+        }
+    }
+}
+
+/// Applies a staged portable update from `--portable-apply` helper mode:
+/// `--portable-apply <staging_dir> <app_dir> <old_pid> <run_as_admin> <relaunch> <open_settings>`.
+pub fn maybe_run_portable_apply() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--portable-apply") {
+        return None;
+    }
+    Some(run_portable_apply(&args[2..]))
+}
+
+fn run_portable_apply(args: &[String]) -> i32 {
+    let log = |msg: &str| crate::platform::log_line(&format!("[portable-update] {msg}"));
+    if args.len() < 6 {
+        log("参数不足");
+        return 2;
+    }
+    let staging = PathBuf::from(&args[0]);
+    let app_dir = PathBuf::from(&args[1]);
+    let old_pid = args[2].parse::<u32>().unwrap_or(0);
+    let run_as_admin = args[3] == "1";
+    let relaunch = args[4] == "1";
+    let open_settings = args[5] == "1";
+    let staged_exe = staging.join("keylume.exe");
+    let exe_path = app_dir.join("keylume.exe");
+    if !staged_exe.is_file() || !app_dir.is_dir() {
+        log("暂存程序或目标目录不存在");
+        return 2;
+    }
+    // Keep the backup on the same volume as the app so renaming the running
+    // executable never fails with a cross-device link error.
+    let backup_dir = app_dir.join(format!(
+        ".keylume-backup-{}-{}",
+        std::process::id(),
+        old_pid
+    ));
+    if fs::create_dir_all(&backup_dir).is_err() {
+        log("创建备份目录失败");
+        return 2;
+    }
+    let backup_exe = backup_dir.join("keylume.exe");
+    let mut moved = false;
+    for attempt in 0..150 {
+        match fs::rename(&exe_path, &backup_exe) {
+            Ok(()) => {
+                moved = true;
+                break;
+            }
+            Err(_) if attempt < 149 => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => {
+                log(&format!("等待旧版本退出失败: {e}"));
+                return 1;
             }
         }
-        Ok(None) => UpdateStatus::NoRelease,
-        Err(error) => UpdateStatus::Failed(error),
     }
+    if !moved {
+        log("等待旧版本退出超时");
+        return 1;
+    }
+    for name in ["README.md", "LICENSE", "portable.flag"] {
+        let src = app_dir.join(name);
+        if src.is_file() {
+            let _ = fs::copy(&src, backup_dir.join(name));
+        }
+    }
+    let rollback = || {
+        let _ = fs::copy(&backup_exe, &exe_path);
+        for name in ["README.md", "LICENSE", "portable.flag"] {
+            let saved = backup_dir.join(name);
+            if saved.is_file() {
+                let _ = fs::copy(&saved, app_dir.join(name));
+            }
+        }
+    };
+    let failed = |rollback: &dyn Fn()| {
+        rollback();
+        if relaunch {
+            let _ =
+                crate::platform::launch_target_after_update(&exe_path, run_as_admin, open_settings);
+        }
+        1
+    };
+    if let Err(e) = fs::copy(&staged_exe, &exe_path) {
+        log(&format!("复制新主程序失败: {e}"));
+        return failed(&rollback);
+    }
+    for name in ["README.md", "LICENSE"] {
+        let src = staging.join(name);
+        if src.is_file() {
+            if let Err(e) = fs::copy(&src, app_dir.join(name)) {
+                log(&format!("复制 {name} 失败: {e}"));
+                return failed(&rollback);
+            }
+        }
+    }
+    if !app_dir.join("portable.flag").is_file() {
+        let src = staging.join("portable.flag");
+        if src.is_file() {
+            let _ = fs::copy(src, app_dir.join("portable.flag"));
+        }
+    }
+    if !exe_path.is_file() {
+        log("替换后的主程序不存在");
+        return failed(&rollback);
+    }
+    log("便携版替换完成");
+    if relaunch {
+        if let Err(e) =
+            crate::platform::launch_target_after_update(&exe_path, run_as_admin, open_settings)
+        {
+            log(&format!("启动新版本失败，正在回滚: {e}"));
+            return failed(&rollback);
+        }
+    }
+    let _ = fs::remove_dir_all(&backup_dir);
+    0
+}
+
+pub fn make_pending(result: &DownloadResult, sha256: String) -> PendingUpdate {
+    PendingUpdate {
+        version: result.version.clone(),
+        kind: result.kind.as_str().to_string(),
+        path: result.path.to_string_lossy().into_owned(),
+        archive: result
+            .archive
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        sha256,
+    }
+}
+
+pub fn pending_is_valid(pending: &PendingUpdate) -> bool {
+    let kind = UpdateKind::parse(&pending.kind);
+    let path = PathBuf::from(&pending.path);
+    match kind {
+        Some(UpdateKind::Installer) => path.is_file(),
+        Some(UpdateKind::Portable) => path.join("keylume.exe").is_file(),
+        None => false,
+    }
+}
+
+pub fn pending_sha256(pending: &PendingUpdate) -> Option<String> {
+    match UpdateKind::parse(&pending.kind)? {
+        UpdateKind::Installer => sha256_file(Path::new(&pending.path)).ok(),
+        UpdateKind::Portable => {
+            let archive = pending.archive.as_ref()?;
+            sha256_file(Path::new(archive)).ok()
+        }
+    }
+}
+
+pub fn cleanup_update_artifacts() {
+    let dir = updates_dir();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---- SHA-256 (streaming, no external crypto dependency) ----
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total: 0,
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        self.h[0] = self.h[0].wrapping_add(a);
+        self.h[1] = self.h[1].wrapping_add(b);
+        self.h[2] = self.h[2].wrapping_add(c);
+        self.h[3] = self.h[3].wrapping_add(d);
+        self.h[4] = self.h[4].wrapping_add(e);
+        self.h[5] = self.h[5].wrapping_add(f);
+        self.h[6] = self.h[6].wrapping_add(g);
+        self.h[7] = self.h[7].wrapping_add(h);
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        let mut rest = data;
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(rest.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&rest[..take]);
+            self.buf_len += take;
+            rest = &rest[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+        while rest.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&rest[..64]);
+            self.compress(&block);
+            rest = &rest[64..];
+        }
+        if !rest.is_empty() {
+            self.buf[..rest.len()].copy_from_slice(rest);
+            self.buf_len = rest.len();
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.total.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            for b in &mut self.buf[self.buf_len..] {
+                *b = 0;
+            }
+            let block = self.buf;
+            self.compress(&block);
+            self.buf = [0u8; 64];
+            self.buf_len = 0;
+        }
+        for b in &mut self.buf[self.buf_len..56] {
+            *b = 0;
+        }
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        self.compress(&block);
+        let mut out = [0u8; 32];
+        for (i, word) in self.h.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("打开文件失败: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("读取文件失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 #[cfg(test)]
@@ -281,13 +1240,175 @@ mod tests {
     }
 
     #[test]
+    fn download_url_validation() {
+        assert!(validate_download_url(
+            "https://github.com/Young-ZJ66/KeyLume/releases/download/v0.2.0/KeyLume-0.2.0-setup.exe"
+        ));
+        assert!(validate_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/file"
+        ));
+        assert!(validate_download_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/file"
+        ));
+        assert!(!validate_download_url(
+            "http://github.com/Young-ZJ66/KeyLume/releases/download/v0.2.0/a.exe"
+        ));
+        assert!(!validate_download_url(
+            "https://github.com/Other/Repo/releases/download/v0.2.0/a.exe"
+        ));
+        assert!(!validate_download_url("https://localhost/a.exe"));
+        assert!(!validate_download_url("https://127.0.0.1/a.exe"));
+        assert!(!validate_download_url("https://192.168.1.2/a.exe"));
+        assert!(!validate_download_url("https://10.0.0.1/a.exe"));
+        assert!(!validate_download_url("https://evil.example/a.exe"));
+        assert!(!validate_download_url("https://api.github.com/a.exe"));
+    }
+
+    #[test]
+    fn sha256_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn checksum_parsing() {
+        let sums = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789  KeyLume-0.2.0-setup.exe\n\
+0000000000000000000000000000000000000000000000000000000000000000 *KeyLume-0.2.0-portable.zip\n";
+        assert_eq!(
+            parse_sha256sums(sums, "KeyLume-0.2.0-setup.exe").as_deref(),
+            Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+        );
+        assert_eq!(
+            parse_sha256sums(sums, "KeyLume-0.2.0-portable.zip").as_deref(),
+            Some("0000000000000000000000000000000000000000000000000000000000000000")
+        );
+        assert!(parse_sha256sums(sums, "other.exe").is_none());
+    }
+
+    #[test]
+    fn auto_check_schedule() {
+        let mut state = UpdateStateFile::default();
+        assert_eq!(next_auto_check_delay(&state, 1000), 8);
+        state.last_checked_unix = 1000;
+        assert_eq!(next_auto_check_delay(&state, 1000), 24 * 3600);
+        assert_eq!(next_auto_check_delay(&state, 1000 + 24 * 3600), 8);
+        state.last_failed_unix = 2000;
+        assert_eq!(next_auto_check_delay(&state, 2000), 6 * 3600);
+        assert_eq!(next_auto_check_delay(&state, 2000 + 6 * 3600), 8);
+    }
+
+    #[test]
+    fn portable_zip_extraction_is_restricted() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!(
+            "keylume-zip-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let make_zip = |name: &str, files: &[(&str, &[u8])]| -> PathBuf {
+            let path = dir.join(name);
+            let file = File::create(&path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            for (file_name, data) in files {
+                writer.start_file(*file_name, options).unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+            path
+        };
+        let good = make_zip(
+            "good.zip",
+            &[
+                ("KeyLume/keylume.exe", b"exe"),
+                ("KeyLume/LICENSE", b"lic"),
+                ("KeyLume/README.md", b"readme"),
+                ("KeyLume/portable.flag", b""),
+            ],
+        );
+        let staging = dir.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        assert!(extract_portable_zip(&good, &staging).is_ok());
+        assert!(staging.join("keylume.exe").is_file());
+        assert!(!staging.join("config.json").exists());
+
+        let bad = make_zip(
+            "bad.zip",
+            &[
+                ("KeyLume/keylume.exe", b"exe"),
+                ("KeyLume/extra.exe", b"bad"),
+            ],
+        );
+        let staging2 = dir.join("staging2");
+        fs::create_dir_all(&staging2).unwrap();
+        assert!(extract_portable_zip(&bad, &staging2).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn portable_apply_replaces_program_and_preserves_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "keylume-apply-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let staging = dir.join("staging");
+        let app = dir.join("app");
+        fs::create_dir_all(&staging).unwrap();
+        fs::create_dir_all(&app).unwrap();
+        fs::write(staging.join("keylume.exe"), b"new-exe").unwrap();
+        fs::write(staging.join("README.md"), b"new-readme").unwrap();
+        fs::write(staging.join("LICENSE"), b"new-license").unwrap();
+        fs::write(app.join("keylume.exe"), b"old-exe").unwrap();
+        fs::write(app.join("config.json"), b"original-config").unwrap();
+        fs::write(app.join("portable.flag"), b"").unwrap();
+        let args = vec![
+            staging.to_string_lossy().into_owned(),
+            app.to_string_lossy().into_owned(),
+            "0".to_string(),
+            "0".to_string(),
+            "0".to_string(),
+            "0".to_string(),
+        ];
+        assert_eq!(run_portable_apply(&args), 0);
+        assert_eq!(fs::read(app.join("keylume.exe")).unwrap(), b"new-exe");
+        assert_eq!(fs::read(app.join("README.md")).unwrap(), b"new-readme");
+        assert_eq!(fs::read(app.join("LICENSE")).unwrap(), b"new-license");
+        assert_eq!(
+            fs::read(app.join("config.json")).unwrap(),
+            b"original-config"
+        );
+        assert!(app.join("portable.flag").is_file());
+        assert!(!app.read_dir().unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".keylume-backup-")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     #[ignore = "requires network access to GitHub API"]
     fn live_github_release_lookup() {
-        let status = fetch_latest();
-        println!("live update status: {status:?}");
-        assert!(
-            !matches!(status, UpdateStatus::Failed(ref e) if e.contains("解析")),
-            "unexpected parse failure: {status:?}"
-        );
+        let outcome = check_for_update(UpdateKind::Installer);
+        println!("live update outcome: {outcome:?}");
+        assert!(outcome.is_ok());
     }
 }

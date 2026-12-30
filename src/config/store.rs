@@ -14,12 +14,16 @@ pub struct ConfigStore {
     load_warning: Option<String>,
 }
 
+fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// Lightweight startup check used before the app creates its single-instance
 /// mutex: returns whether the config asks for elevated startup.
 pub fn run_as_admin_requested() -> bool {
     fs::read_to_string(config_path())
         .ok()
-        .and_then(|text| serde_json::from_str::<Config>(&text).ok())
+        .and_then(|text| serde_json::from_str::<Config>(strip_bom(&text)).ok())
         .is_some_and(|cfg| cfg.general.run_as_admin)
 }
 
@@ -53,7 +57,7 @@ impl ConfigStore {
         let mut sanitized = false;
 
         let config = match fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Config>(&text) {
+            Ok(text) => match serde_json::from_str::<Config>(strip_bom(&text)) {
                 Ok(mut config) => {
                     let fixed = config.sanitize();
                     if !fixed.is_empty() {

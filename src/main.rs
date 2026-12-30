@@ -9,7 +9,13 @@ use keylume::platform::{
 };
 
 fn main() {
-    let elevated_restart = std::env::args().any(|arg| arg == "--elevated-restart");
+    if let Some(code) = keylume::update::maybe_run_portable_apply() {
+        std::process::exit(code);
+    }
+    let args: Vec<String> = std::env::args().collect();
+    let elevated_restart = args.iter().any(|arg| arg == "--elevated-restart");
+    let after_update = args.iter().any(|arg| arg == "--after-update");
+    let open_settings_flag = after_update && args.iter().any(|arg| arg == "--open-settings");
     if !elevated_restart && !is_process_elevated() && run_as_admin_requested() {
         match launch_elevated_self() {
             Ok(()) => return,
@@ -17,7 +23,7 @@ fn main() {
         }
     }
 
-    let instance = if elevated_restart {
+    let instance = if elevated_restart || after_update {
         // Give the old instance time to release the mutex after spawning us.
         let mut acquired = None;
         for _ in 0..80 {
@@ -44,7 +50,7 @@ fn main() {
 
     match App::new(instance) {
         Ok(mut app) => {
-            if elevated_restart {
+            if elevated_restart || open_settings_flag {
                 app.open_settings();
             }
             let code = App::run(app);

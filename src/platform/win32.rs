@@ -1,7 +1,8 @@
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HINSTANCE, HMODULE,
     HWND, LPARAM, POINT, RECT,
@@ -10,7 +11,11 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
     MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenElevation, TokenLinkedToken, TOKEN_DUPLICATE, TOKEN_ELEVATION,
+    TOKEN_LINKED_TOKEN, TOKEN_QUERY,
+};
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -18,7 +23,9 @@ use windows::Win32::System::Registry::{
     REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, OpenProcessToken, SetProcessWorkingSetSize,
+    CreateMutexW, CreateProcessWithTokenW, GetCurrentProcess, OpenProcessToken,
+    SetProcessWorkingSetSize, LOGON_WITH_PROFILE, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    STARTUPINFOW,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -420,6 +427,154 @@ pub fn launch_elevated_self() -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+pub fn is_portable() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("portable.flag").is_file()))
+        .unwrap_or(false)
+}
+
+pub fn disk_free_bytes(path: &Path) -> Option<u64> {
+    let wide = wide_null(&path.to_string_lossy());
+    let mut free = 0u64;
+    unsafe {
+        GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), None, None).ok()?;
+    }
+    Some(free)
+}
+
+fn shell_execute(verb: &str, exe: &Path, args: &str) -> Result<(), String> {
+    let verb = wide_null(verb);
+    let file = wide_null(&exe.to_string_lossy());
+    let params = wide_null(args);
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR(params.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize <= 32 {
+        Err(format!("启动程序失败 (错误码 {})", result.0 as isize))
+    } else {
+        Ok(())
+    }
+}
+
+/// Starts a process with the non-elevated linked token of the current elevated
+/// process, so an update launched from an elevated KeyLume can still come back
+/// as a normal user process when `runAsAdmin` is false.
+fn launch_process_with_linked_token(exe: &Path, args: &str) -> Result<(), String> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY | TOKEN_DUPLICATE,
+            &mut token,
+        )
+        .map_err(|e| format!("获取进程令牌失败: {e}"))?;
+        let mut linked = TOKEN_LINKED_TOKEN::default();
+        let mut returned = 0u32;
+        let result = GetTokenInformation(
+            token,
+            TokenLinkedToken,
+            Some(&mut linked as *mut _ as *mut core::ffi::c_void),
+            size_of::<TOKEN_LINKED_TOKEN>() as u32,
+            &mut returned,
+        );
+        let _ = CloseHandle(token);
+        result.map_err(|e| format!("获取降权令牌失败: {e}"))?;
+        let linked_token = linked.LinkedToken;
+        let exe_wide = wide_null(&exe.to_string_lossy());
+        let mut cmd = wide_null(&format!(
+            "\"{}\"{}{}",
+            exe.display(),
+            if args.is_empty() { "" } else { " " },
+            args
+        ));
+        let si = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut pi = PROCESS_INFORMATION::default();
+        let result = CreateProcessWithTokenW(
+            linked_token,
+            LOGON_WITH_PROFILE,
+            PCWSTR(exe_wide.as_ptr()),
+            Some(PWSTR(cmd.as_mut_ptr())),
+            PROCESS_CREATION_FLAGS(0),
+            None,
+            PCWSTR::null(),
+            &si,
+            &mut pi,
+        );
+        let _ = CloseHandle(linked_token);
+        result.map_err(|e| format!("以普通权限启动程序失败: {e}"))?;
+        let _ = CloseHandle(pi.hProcess);
+        let _ = CloseHandle(pi.hThread);
+    }
+    Ok(())
+}
+
+pub fn launch_with_privilege(exe: &Path, args: &str, want_admin: bool) -> Result<(), String> {
+    if want_admin {
+        shell_execute("runas", exe, args)
+    } else if is_process_elevated() {
+        launch_process_with_linked_token(exe, args)
+    } else {
+        shell_execute("open", exe, args)
+    }
+}
+
+pub fn launch_target_after_update(
+    target: &Path,
+    run_as_admin: bool,
+    open_settings: bool,
+) -> Result<(), String> {
+    let args = if open_settings {
+        "--after-update --open-settings"
+    } else {
+        "--after-update"
+    };
+    launch_with_privilege(target, args, run_as_admin)
+}
+
+pub fn launch_installer_update(
+    setup: &Path,
+    install_dir: &Path,
+    run_as_admin: bool,
+) -> Result<(), String> {
+    let args = format!(
+        "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR=\"{}\"",
+        install_dir.display()
+    );
+    launch_with_privilege(setup, &args, run_as_admin)
+}
+
+pub fn launch_portable_helper(
+    staged_exe: &Path,
+    staging: &Path,
+    app_dir: &Path,
+    old_pid: u32,
+    run_as_admin: bool,
+    relaunch: bool,
+    open_settings: bool,
+) -> Result<(), String> {
+    let args = format!(
+        "--portable-apply \"{}\" \"{}\" {} {} {} {}",
+        staging.display(),
+        app_dir.display(),
+        old_pid,
+        if run_as_admin { 1 } else { 0 },
+        if relaunch { 1 } else { 0 },
+        if open_settings { 1 } else { 0 }
+    );
+    shell_execute("open", staged_exe, &args)
 }
 
 pub fn auto_start_registered() -> bool {
