@@ -45,6 +45,7 @@ const SYNC_DELAY_MS: u64 = 250;
 const UPDATE_TIMER_ID: usize = 2;
 const UPDATE_PUMP_TIMER_ID: usize = 3;
 const UPDATE_PUMP_MS: u32 = 50;
+const MANUAL_CHECK_MIN_MS: u64 = 2000;
 
 enum UpdateEvent {
     Checked {
@@ -84,6 +85,8 @@ pub struct App {
     update_offer: Option<UpdateOffer>,
     update_busy: bool,
     update_generation: u64,
+    update_check_started: Option<Instant>,
+    deferred_check: Option<(Instant, UpdateEvent)>,
     update_cancel: Option<Arc<AtomicBool>>,
     update_tx: Sender<UpdateEvent>,
     update_rx: Receiver<UpdateEvent>,
@@ -221,6 +224,8 @@ impl App {
             update_offer: None,
             update_busy: false,
             update_generation: 0,
+            update_check_started: None,
+            deferred_check: None,
             update_cancel: None,
             update_tx,
             update_rx,
@@ -305,6 +310,8 @@ impl App {
         self.update_busy = true;
         self.update_generation = self.update_generation.wrapping_add(1);
         let generation = self.update_generation;
+        self.update_check_started = if manual { Some(Instant::now()) } else { None };
+        self.deferred_check = None;
         self.set_update_status(UpdateStatus::Checking);
         self.ensure_update_pump();
         self.notify_settings_update();
@@ -420,7 +427,37 @@ impl App {
     }
 
     fn on_update_pump(&mut self) {
+        // Manual checks keep the spinner visible for a consistent minimum time,
+        // even when the request completes quickly from cached DNS/connections.
+        let mut events = Vec::new();
+        if let Some((deadline, event)) = self.deferred_check.take() {
+            if Instant::now() >= deadline {
+                events.push(event);
+            } else {
+                self.deferred_check = Some((deadline, event));
+            }
+        }
         while let Ok(event) = self.update_rx.try_recv() {
+            if let UpdateEvent::Checked {
+                generation, manual, ..
+            } = &event
+            {
+                if *generation != self.update_generation {
+                    continue;
+                }
+                if *manual {
+                    if let Some(start) = self.update_check_started {
+                        let deadline = start + Duration::from_millis(MANUAL_CHECK_MIN_MS);
+                        if Instant::now() < deadline {
+                            self.deferred_check = Some((deadline, event));
+                            continue;
+                        }
+                    }
+                }
+            }
+            events.push(event);
+        }
+        for event in events {
             match event {
                 UpdateEvent::Checked {
                     generation,
@@ -431,6 +468,8 @@ impl App {
                         continue;
                     }
                     self.update_busy = false;
+                    self.update_check_started = None;
+                    self.deferred_check = None;
                     let now = update::unix_now();
                     match outcome {
                         Ok(CheckOutcome::UpToDate) => {
@@ -530,7 +569,7 @@ impl App {
                 }
             }
         }
-        if !self.update_busy && self.update_pump_active {
+        if !self.update_busy && self.update_pump_active && self.deferred_check.is_none() {
             unsafe {
                 let _ = KillTimer(Some(self.hidden_hwnd), UPDATE_PUMP_TIMER_ID);
             }
