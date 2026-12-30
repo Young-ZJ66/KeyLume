@@ -5,6 +5,8 @@ use std::mem::{size_of, ManuallyDrop};
 use std::sync::Arc;
 use std::time::Instant;
 
+use parking_lot::Mutex;
+
 use windows::core::{w, Interface, BOOL, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -75,6 +77,7 @@ use crate::platform::{
     is_process_elevated, list_monitors, log_line, module_instance, open_url, system_theme_is_light,
     trim_working_set, MonitorDescriptor,
 };
+use crate::update::{fetch_latest, UpdateStatus};
 use view::{
     title_buttons, Action, Hotspot, Page, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT,
     WINDOW_H, WINDOW_W,
@@ -362,6 +365,8 @@ struct SettingsState {
     checking_update: bool,
     update_started: Option<Instant>,
     update_phase: u32,
+    update_status: UpdateStatus,
+    update_result: Arc<Mutex<Option<UpdateStatus>>>,
     view_w: f32,
     view_h: f32,
     maximized: bool,
@@ -428,6 +433,7 @@ impl SettingsState {
             toggles,
             checking_update: self.checking_update,
             update_phase: self.update_phase,
+            update_status: &self.update_status,
             view_w: self.view_w,
             view_h: self.view_h,
             maximized: self.maximized,
@@ -507,6 +513,10 @@ impl SettingsState {
     }
 
     fn cancel_update_check(&mut self) {
+        *self.update_result.lock() = None;
+        if matches!(self.update_status, UpdateStatus::Checking) {
+            self.update_status = UpdateStatus::Idle;
+        }
         if self.checking_update {
             self.checking_update = false;
             self.update_started = None;
@@ -848,10 +858,24 @@ impl SettingsState {
                     self.checking_update = true;
                     self.update_phase = 0;
                     self.update_started = Some(Instant::now());
+                    self.update_status = UpdateStatus::Checking;
+                    *self.update_result.lock() = None;
+                    let result_slot = Arc::clone(&self.update_result);
+                    std::thread::spawn(move || {
+                        let result = fetch_latest();
+                        *result_slot.lock() = Some(result);
+                    });
                     unsafe {
                         SetTimer(Some(self.hwnd), UPDATE_TIMER_ID, 16, None);
                     }
                     self.paint();
+                }
+            }
+            Action::OpenRelease => {
+                if let UpdateStatus::Available { url, .. } = &self.update_status {
+                    if crate::update::validate_release_url(url) {
+                        open_url(url);
+                    }
                 }
             }
             Action::Slider(_) => {}
@@ -1191,14 +1215,18 @@ impl SettingsState {
                 } else if wparam.0 == UPDATE_TIMER_ID {
                     if self.checking_update {
                         self.update_phase = self.update_phase.wrapping_add(1);
-                        let done = self
+                        let elapsed = self
                             .update_started
-                            .is_some_and(|t| t.elapsed().as_millis() >= 1300);
-                        if done {
-                            self.checking_update = false;
-                            self.update_started = None;
-                            unsafe {
-                                let _ = KillTimer(Some(hwnd), UPDATE_TIMER_ID);
+                            .map_or(999u128, |t| t.elapsed().as_millis());
+                        if elapsed >= 350 {
+                            let result = self.update_result.lock().take();
+                            if let Some(status) = result {
+                                self.checking_update = false;
+                                self.update_started = None;
+                                self.update_status = status;
+                                unsafe {
+                                    let _ = KillTimer(Some(hwnd), UPDATE_TIMER_ID);
+                                }
                             }
                         }
                         self.paint();
@@ -1342,6 +1370,8 @@ impl SettingsWindow {
             checking_update: false,
             update_started: None,
             update_phase: 0,
+            update_status: UpdateStatus::Idle,
+            update_result: Arc::new(Mutex::new(None)),
             view_w: WINDOW_W,
             view_h: WINDOW_H,
             maximized: false,

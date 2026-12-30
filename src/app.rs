@@ -9,11 +9,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
     LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenuEx, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, GWLP_USERDATA, HICON, HMENU, IDC_ARROW, MF_CHECKED, MF_STRING, MSG, MSGFLT_ALLOW,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_ENDSESSION, WM_INPUT, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_OVERLAPPEDWINDOW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, TrackPopupMenuEx, TranslateMessage,
+    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HICON, HMENU, IDC_ARROW, MF_CHECKED, MF_STRING, MSG,
+    MSGFLT_ALLOW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_ENDSESSION, WM_INPUT, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::config::{config_path, Config, ConfigStore};
@@ -21,8 +21,8 @@ use crate::i18n::{t, Lang};
 use crate::input::{InputMonitor, LockEvent, LockKey};
 use crate::osd::{spawn_render_thread, RenderHandle};
 use crate::platform::{
-    foreground_window, init_dpi_awareness, log_line, module_instance, set_auto_start,
-    system_lock_states, trim_working_set, SingleInstance,
+    foreground_window, init_dpi_awareness, is_process_elevated, log_line, module_instance,
+    set_auto_start, system_lock_states, trim_working_set, SingleInstance,
 };
 use crate::settings::SettingsWindow;
 use crate::tray::{menu_label, TrayIcon};
@@ -30,6 +30,10 @@ use crate::tray::{menu_label, TrayIcon};
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
 pub const WM_APP_TRAY_RESTORE: u32 = WM_APP + 3;
 pub const WM_APP_QUIT: u32 = WM_APP + 4;
+
+const SYNC_TIMER_ID: usize = 1;
+const SYNC_POLL_MS: u32 = 400;
+const SYNC_DELAY_MS: u64 = 250;
 
 const HIDDEN_CLASS: PCWSTR = w!("KeyLume.Hidden");
 const SHOW_SETTINGS_MESSAGE: PCWSTR = w!("KeyLume.ShowSettings");
@@ -49,6 +53,8 @@ pub struct App {
     settings: Option<SettingsWindow>,
     show_settings_message: u32,
     taskbar_created_message: u32,
+    last_foreground: HWND,
+    sync_due: Option<Instant>,
     _instance: SingleInstance,
 }
 
@@ -101,8 +107,8 @@ impl App {
         let store = Arc::new(ConfigStore::load(config_path()));
         let load_warning = store.load_warning().map(|s| s.to_string());
         let cfg = store.snapshot();
-        if cfg.general.auto_start {
-            let _ = set_auto_start(true);
+        if let Err(e) = set_auto_start(cfg.general.auto_start, cfg.general.run_as_admin) {
+            log_line(&format!("开机自启同步失败: {e}"));
         }
 
         let hidden_hwnd = create_hidden_window()?;
@@ -112,6 +118,10 @@ impl App {
         let mut tray = TrayIcon::new(hidden_hwnd, WM_APP_TRAY, lang);
         tray.set_visible(!cfg.general.hide_tray_icon);
 
+        let last_foreground = foreground_window();
+        unsafe {
+            let _ = SetTimer(Some(hidden_hwnd), SYNC_TIMER_ID, SYNC_POLL_MS, None);
+        }
         let show_settings_message = unsafe { RegisterWindowMessageW(SHOW_SETTINGS_MESSAGE) };
         unsafe {
             let _ =
@@ -147,6 +157,8 @@ impl App {
             settings: None,
             show_settings_message,
             taskbar_created_message,
+            last_foreground,
+            sync_due: None,
             _instance: instance,
         }))
     }
@@ -187,6 +199,22 @@ impl App {
             if Instant::now() >= until {
                 self.paused_until = None;
                 self.tray.set_paused(false, None);
+            }
+        }
+    }
+
+    fn on_sync_timer(&mut self) {
+        let fg = foreground_window();
+        if fg != self.last_foreground {
+            self.last_foreground = fg;
+            self.sync_due = Some(Instant::now() + Duration::from_millis(SYNC_DELAY_MS));
+        }
+        if self.sync_due.is_some_and(|due| Instant::now() >= due) {
+            self.sync_due = None;
+            let system = system_lock_states();
+            let events = self.input.sync_from_system(system);
+            for event in events {
+                self.on_lock_event(event);
             }
         }
     }
@@ -273,11 +301,23 @@ impl App {
     pub fn apply_config<F: FnOnce(&mut Config)>(&mut self, mutate: F) -> Result<Config, String> {
         let previous = self.store.snapshot();
         let updated = self.store.update(mutate)?;
-        if previous.general.auto_start != updated.general.auto_start {
-            if let Err(e) = set_auto_start(updated.general.auto_start) {
-                log_line(&format!("开机自启同步失败: {e}"));
-                let lang = Lang::from_code(&updated.general.language);
-                self.tray.notify(t(lang, "notify.autostart_failed"), &e);
+        let auto_reg_changed = previous.general.auto_start != updated.general.auto_start
+            || previous.general.run_as_admin != updated.general.run_as_admin;
+        if auto_reg_changed {
+            // Enabling elevated startup from a non-elevated process restarts
+            // elevated; the new elevated instance will migrate auto-start to
+            // the scheduled task during App::new.
+            let defer_migration = !previous.general.run_as_admin
+                && updated.general.run_as_admin
+                && !is_process_elevated();
+            if !defer_migration {
+                if let Err(e) =
+                    set_auto_start(updated.general.auto_start, updated.general.run_as_admin)
+                {
+                    log_line(&format!("开机自启同步失败: {e}"));
+                    let lang = Lang::from_code(&updated.general.language);
+                    self.tray.notify(t(lang, "notify.autostart_failed"), &e);
+                }
             }
         }
         if previous.general.language != updated.general.language {
@@ -361,6 +401,10 @@ impl App {
             }
             WM_APP_TRAY_RESTORE => {
                 self.tray.restore();
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == SYNC_TIMER_ID => {
+                self.on_sync_timer();
                 LRESULT(0)
             }
             WM_APP_QUIT => {

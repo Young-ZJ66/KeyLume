@@ -6,8 +6,6 @@ pub const DURATION_MS_RANGE: std::ops::RangeInclusive<u32> = 400..=3000;
 pub const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.8..=1.5;
 pub const OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.3..=1.0;
 pub const BLUR_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 0..=100;
-pub const OFFSET_BOTTOM_DP_RANGE: std::ops::RangeInclusive<i32> = 0..=400;
-
 pub const POSITION_PERCENT_RANGE: std::ops::RangeInclusive<u32> = 0..=100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +181,6 @@ pub struct OsdConfig {
     pub theme: ThemeMode,
     /// Monitor device name such as `\\.\DISPLAY1`; empty means the primary display.
     pub monitor: String,
-    pub offset_bottom_dp: i32,
     /// Position percentage over the available travel range; origin is the
     /// bottom-left corner (X grows right, Y grows up).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,7 +201,6 @@ impl Default for OsdConfig {
             real_glass: false,
             theme: ThemeMode::System,
             monitor: String::new(),
-            offset_bottom_dp: 72,
             pos_x_percent: None,
             pos_y_percent: None,
         }
@@ -269,18 +265,6 @@ impl Config {
             fixed.push(format!(
                 "osd.blurPercent {} -> {}",
                 old, self.osd.blur_percent
-            ));
-        }
-
-        if !OFFSET_BOTTOM_DP_RANGE.contains(&self.osd.offset_bottom_dp) {
-            let old = self.osd.offset_bottom_dp;
-            self.osd.offset_bottom_dp = self.osd.offset_bottom_dp.clamp(
-                *OFFSET_BOTTOM_DP_RANGE.start(),
-                *OFFSET_BOTTOM_DP_RANGE.end(),
-            );
-            fixed.push(format!(
-                "osd.offsetBottomDp {} -> {}",
-                old, self.osd.offset_bottom_dp
             ));
         }
 

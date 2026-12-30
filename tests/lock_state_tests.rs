@@ -91,7 +91,9 @@ fn config_defaults_match_spec() {
     assert_eq!(config.osd.blur_percent, 20);
     assert!(!config.osd.real_glass);
     assert_eq!(config.osd.theme, ThemeMode::System);
-    assert_eq!(config.osd.offset_bottom_dp, 72);
+    assert!(!serde_json::to_string(&config)
+        .unwrap()
+        .contains("offsetBottomDp"));
 }
 
 #[test]
@@ -101,7 +103,6 @@ fn config_sanitize_clamps_values() {
     config.osd.scale = 9.0;
     config.osd.opacity = 0.0;
     config.osd.blur_percent = 500;
-    config.osd.offset_bottom_dp = -10;
 
     let fixed = config.sanitize();
     assert!(!fixed.is_empty());
@@ -109,5 +110,4 @@ fn config_sanitize_clamps_values() {
     assert_eq!(config.osd.scale, 1.5);
     assert_eq!(config.osd.opacity, 0.3);
     assert_eq!(config.osd.blur_percent, 100);
-    assert_eq!(config.osd.offset_bottom_dp, 0);
 }

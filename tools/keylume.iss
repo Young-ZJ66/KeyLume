@@ -38,11 +38,18 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 [Files]
 Source: "..\target\release\keylume.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\KeyLume"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\卸载 KeyLume"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\KeyLume"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""KeyLume AutoStart"" /F"; Flags: runhidden; RunOnceId: "KeyLumeRemoveTask"
+Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v KeyLume /f"; Flags: runhidden; RunOnceId: "KeyLumeRemoveRun"
+Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v SmartKey /f"; Flags: runhidden; RunOnceId: "KeyLumeRemoveLegacyRun"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 KeyLume"; Flags: nowait postinstall skipifsilent

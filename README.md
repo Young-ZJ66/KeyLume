@@ -4,15 +4,17 @@
 
 <div align="center">
 
+[![CI](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml/badge.svg)](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml)
 [![Windows 11](https://img.shields.io/badge/Windows-11%2022H2%2B-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Young-ZJ66/KeyLume)
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Version](https://img.shields.io/badge/version-0.1.0-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
-[![Size](https://img.shields.io/badge/binary-~0.8%20MB-7c5cff?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
-[![Languages](https://img.shields.io/badge/languages-12-0ea5e9?style=flat-square)](#-多语言)
+[![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue?style=flat-square)](LICENSE)
+[![Size](https://img.shields.io/badge/binary-~1.0%20MB-7c5cff?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
+[![Languages](https://img.shields.io/badge/languages-12-0ea5e9?style=flat-square)](#-为什么选择-keylume)
 
 **键光 · 让每一次按键状态，都清晰可见。**
 
-KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：按下 Caps Lock / Num Lock / Scroll Lock 时，在屏幕底部浮现一块**真正实时透出背景的毛玻璃卡片**。没有全局钩子，没有后台轮询，只有毫秒级响应和几乎为零的资源占用。
+KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：按下 Caps Lock / Num Lock / Scroll Lock 时，在屏幕指定位置浮现一块**真正实时透出背景的毛玻璃卡片**。没有全局钩子，只有毫秒级响应和几乎为零的资源占用。
 
 [下载安装](#-下载安装) · [功能特性](#-为什么选择-keylume) · [界面预览](#-界面预览) · [从源码构建](#-从源码构建) · [路线图](#-路线图)
 
@@ -24,22 +26,24 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 
 | | |
 | :--- | :--- |
-| 🪟 **真正的实时毛玻璃** | 默认基于 Windows.UI.Composition **HostBackdropBrush** 实时采样并模糊窗口后方，叠加普通玻璃外观（白色 3% 底色、顶部 0.9 内高光、1px 内描边 0.3、底部 0.25 内高光、双层外阴影）。开启「液态玻璃」后，进一步通过 Windows Magnification API 的透明镜像实时捕获 OSD 后方桌面，经 Windows Graphics Capture 送入 D3D11 着色器复刻 SVG 位移图折射与三通道色散（中心清晰、边缘弯曲与轻微彩边），全局生效且背景变化即时更新；镜像不可用时回退窗口捕获，再回退默认玻璃。 |
+| 🪟 **真正的实时毛玻璃** | 默认基于 Windows.UI.Composition **HostBackdropBrush** 实时采样并模糊窗口后方，叠加普通玻璃外观（白色 3% 底色、顶部内高光、内描边、底部内高光与柔和外阴影）。开启「液态玻璃」后，通过 Windows Magnification API 的透明镜像实时采样 OSD 后方整个桌面（排除 OSD 自身），经 Windows Graphics Capture 送入 D3D11 着色器复刻 SVG 位移图折射与三通道色散（中心清晰、边缘弯曲与轻微彩边），全局生效且背景变化即时更新；镜像不可用时回退窗口捕获，再回退默认玻璃。 |
 | ⚡ **毫秒级响应** | 通过 Raw Input（`RIDEV_INPUTSINK`）监听锁键，不安装键盘钩子；6 张状态表面启动时预渲染。本机实测首次显示约 **4 ms**，后续 **< 1 ms**。 |
-| 🪶 **原生轻量** | Rust + Win32 + Direct2D / DirectWrite / DirectComposition 全原生实现，静态链接 CRT，单文件约 **0.8 MB**，无 VC++ 运行库依赖。 |
-| 🎨 **为细节而生** | 自绘玻璃卡片、预乘 alpha 圆角、淡入淡出与交叉过渡、弹簧阻尼开关；支持主题（跟随系统 / 深色 / 浅色）、尺寸、透明度、模糊度（0~100%）、停留时长、显示器与底部偏移。 |
+| 🪶 **原生轻量** | Rust + Win32 + Direct2D / DirectWrite / DirectComposition 全原生实现，静态链接 CRT，单文件约 **1.0 MB**，无 VC++ 运行库依赖。 |
+| 🎨 **为细节而生** | 自绘玻璃卡片、预乘 alpha 圆角、淡入淡出与交叉过渡、弹簧阻尼开关；支持 OSD 颜色模式（跟随系统 / 深色 / 浅色）、尺寸、透明度、模糊度（0~100% 连续）、停留时长、显示器选择，以及 9 种贴边位置预设 + X/Y 百分比滑块自定义（0% 起始贴边，非预设自动显示“自定义”）。 |
 | 🌍 **12 种语言** | 简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español、Português、Italiano、Русский、Tiếng Việt，界面 / OSD / 托盘即时切换。 |
-| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，支持自由缩放、最大化与垂直滚动；带实时预览舞台、真实桌面预览、显示器下拉选择与检查更新动画。 |
-| 🧩 **安静地待命** | 系统托盘常驻、单实例运行、可选开机自启；空闲 CPU 约 **0.00 ms / 5 s**，空闲 Working Set 约 **1~3 MB**。 |
+| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、实时预览舞台与“在桌面预览”。 |
+| 🧩 **安静地待命** | 系统托盘常驻（可隐藏）、单实例运行、可选开机自启；空闲 CPU 约 **0.00 ms / 5 s**，空闲 Working Set 约 **1~3 MB**。 |
+| 🛡️ **管理员启动 + 自启组合** | 可选“以管理员身份启动”（UAC 提权重启）；开启后开机自启自动改用任务计划程序 `KeyLume AutoStart`（登录时以最高权限运行），避免注册表 Run 与 UAC 冲突。卸载时自动清理计划任务与注册表自启项。 |
+| 🔄 **真实检查更新** | 通过 WinHTTP 请求 GitHub Releases API 检查新版本，区分已是最新、检测到新版本（可跳转下载页）、暂无 Release、网络失败等状态；不自动下载安装。 |
 
 ## 🎛 界面预览
 
 <div align="center">
-  <img src="assets/readme-osd.svg" alt="KeyLume OSD 状态预览" width="100%" />
+  <img src="assets/readme-osd.png" alt="KeyLume 实际 OSD 效果：液态玻璃卡片实时透出并折射背景" width="100%" />
 </div>
 
 <div align="center">
-  <img src="assets/readme-settings.svg" alt="KeyLume 设置窗口预览" width="100%" />
+  <img src="assets/readme-settings.png" alt="KeyLume 最新设置窗口（常规页）" width="100%" />
 </div>
 
 ## 📊 性能实测
@@ -50,9 +54,10 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 | :--- | :--- |
 | 首次 OSD 显示延迟 | **~4 ms** |
 | 后续 OSD 显示延迟 | **< 1 ms** |
+| 液态玻璃实时折射端到端延迟（6ms tick） | 中位 **4.65–11.81 ms**，平均 **7.19–11.80 ms**，P95 **18.08–30.76 ms** |
 | 空闲 CPU 占用 | **0.00 ms / 5 s** |
 | 空闲 Working Set | **1~3 MB** |
-| 可执行文件大小 | **~0.8 MB** |
+| 可执行文件大小 | **~1.0 MB** |
 
 ## 📦 下载安装
 
@@ -60,10 +65,23 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 
 | 版本 | 说明 |
 | :--- | :--- |
-| **安装版** `KeyLume-<version>-setup.exe` | Inno Setup 安装包，自动创建开始菜单与桌面快捷方式，按用户安装，无需管理员权限。 |
+| **安装版** `KeyLume-<version>-setup.exe` | Inno Setup 安装包，自动创建开始菜单与桌面快捷方式，按用户安装，无需管理员权限（“以管理员身份启动”通过 UAC 按需提权）。卸载时清理自启项与计划任务。 |
 | **便携版** `KeyLume-<version>-portable.zip` | 解压即用，目录内含 `portable.flag`，配置保存在同目录 `config.json`，不写入系统。 |
 
-**系统要求**：Windows 11 22H2 及以上（x64）。
+**系统要求**：Windows 11 22H2（Build 22621）及以上（x64）。Windows 10 不支持（缺少 Mica / HostBackdrop / 圆角与 Fluent 图标等能力）。
+
+### 关于代码签名与 SmartScreen
+
+本项目**没有购买代码签名证书**，Release 中的 `setup.exe` 与 `keylume.exe` 均为未签名文件。首次运行时 Windows SmartScreen 可能提示“Windows 已保护你的电脑”——可点击“更多信息 → 仍要运行”，或核对以下信息后再决定：
+
+- 每个 Release 均附带 `SHA256SUMS.txt`，下载后可用 PowerShell 校验：
+
+```powershell
+Get-FileHash .\KeyLume-0.1.0-setup.exe -Algorithm SHA256
+# 与 SHA256SUMS.txt 中对应行比对（忽略大小写）
+```
+
+- 源码公开可审计；Issue 与 PR 均欢迎。如无法接受未签名程序，请从源码自行构建。
 
 ## 🚀 从源码构建
 
@@ -72,6 +90,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 - Windows 11 22H2+ x64
 - [Rust](https://www.rust-lang.org/tools/install) stable（MSVC 工具链）
 - Visual Studio Build Tools 2022（含 Windows SDK 10.0.26100）
+- [Inno Setup 6](https://jrsoftware.org/isinfo.php)（仅打包安装包时需要）
 
 ```powershell
 git clone https://github.com/Young-ZJ66/KeyLume.git
@@ -80,6 +99,7 @@ cd KeyLume
 # 运行测试与检查
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo fmt --all -- --check
 
 # 构建 release（target\release\keylume.exe）
 cargo build --release
@@ -93,16 +113,34 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 - `KeyLume-<version>-setup.exe`
 - `KeyLume-<version>-portable.zip`
 
+**可选检查**
+
+```powershell
+# 依赖安全审计（首次运行需联网拉取 RustSec advisory-db；网络受限时可配置代理）
+cargo audit
+
+# 真实查询 GitHub Releases API（默认被 ignore，避免离线/限流时失败）
+cargo test --lib live_github_release_lookup -- --ignored --nocapture
+```
+
+**CI / 发布自动化**
+
+- `.github/workflows/ci.yml`：push 到 `main` 或 PR 时执行 fmt / clippy / test / release build / 打包并上传产物。
+- `.github/workflows/release.yml`：推送 `v*` 标签时校验标签与 `Cargo.toml` 版本一致，执行检查、构建、打包、生成 `SHA256SUMS.txt` 并创建 GitHub Release。
+
 ## ⚙️ 配置说明
 
-配置文件默认位于 `%APPDATA%\KeyLume\config.json`；日志位于 `%APPDATA%\KeyLume\keylume.log`。配置损坏时会自动备份为 `config.bad-<时间戳>.json` 并回退默认值，越界参数会自动钳制并回写。
+配置文件默认位于 `%APPDATA%\KeyLume\config.json`；日志位于 `%APPDATA%\KeyLume\keylume.log`。配置损坏时会自动备份为 `config.bad-<时间戳>.json` 并回退默认值，越界或旧版本参数会自动规范化并回写。旧版 `osd.offsetBottomDp` 已移除，读取时自动忽略。
 
 ```json
 {
   "version": 1,
   "general": {
     "autoStart": false,
-    "language": "zh-CN"
+    "language": "zh-CN",
+    "theme": "system",
+    "hideTrayIcon": false,
+    "runAsAdmin": false
   },
   "osd": {
     "enabled": true,
@@ -113,33 +151,52 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
     "realGlass": false,
     "theme": "system",
     "monitor": "",
-    "offsetBottomDp": 72,
+    "posXPercent": 50,
+    "posYPercent": 0,
     "keys": { "capsLock": true, "numLock": true, "scrollLock": true }
-  }
+  },
+  "advanced": { "logLevel": "info" }
 }
 ```
 
 | 字段 | 说明 |
 | :--- | :--- |
+| `general.autoStart` | 是否开机自启，默认 `false`。未启用管理员启动时写入 HKCU Run；启用管理员启动时改用任务计划程序 `KeyLume AutoStart`（登录时最高权限运行） |
 | `general.language` | 界面语言，默认 `zh-CN`，支持 12 种语言 |
 | `general.theme` | 软件界面主题：`system`（跟随系统）/ `dark` / `light`，默认 `system` |
-| `general.hideTrayIcon` | 是否隐藏托盘图标，默认 `false` |
-| `general.runAsAdmin` | 是否以管理员身份启动（打开时触发 UAC 重启提权），默认 `false` |
+| `general.hideTrayIcon` | 是否隐藏托盘图标，默认 `false`（隐藏后可通过再次启动或开始菜单快捷方式打开设置） |
+| `general.runAsAdmin` | 是否以管理员身份启动；切换时请求 UAC 重启提权，取消则回滚并提示，默认 `false` |
+| `osd.enabled` | OSD 总开关，默认 `true` |
+| `osd.keys` | Caps Lock / Num Lock / Scroll Lock 分别监听开关，默认全开 |
 | `osd.scale` | OSD 尺寸，`0.8 ~ 1.5`，默认 `1.0` |
 | `osd.opacity` | 整体不透明度，`0.3 ~ 1.0`，默认 `1.0` |
-| `osd.blurPercent` | 背景模糊度 `0 ~ 100`，默认 `20`；`0` 为不模糊 |
+| `osd.blurPercent` | 背景模糊度 `0 ~ 100`，默认 `20`；`0` 为不模糊，数值越大越趋向磨砂 |
 | `osd.durationMs` | 停留时长，`400 ~ 3000` ms，默认 `1000` |
-| `osd.theme` | `system` / `dark` / `light` |
-| `osd.monitor` | 实际显示器设备名，空字符串表示主屏 |
-| `osd.offsetBottomDp` | 兼容旧配置的字段（已不再参与定位） |
-| `osd.posXPercent` / `osd.posYPercent` | OSD 位置百分比 `0 ~ 100`，原点为显示器工作区左下角（X 向右增大、Y 向上增大，默认 `50, 0` 即底部居中贴边）；设置页支持 9 种贴边预设（左上/中上/右上/左中/中间/右中/左下/中下/右下）与 X/Y 滑块拖动，非预设值自动显示为“自定义” |
-| `osd.realGlass` | 「液态玻璃」开关（默认关闭）：开启后通过 Windows Magnification API 的透明镜像窗口实时捕获 OSD 后方桌面（排除 OSD 自身，不依赖前台窗口大小），再经 WGC 送入 D3D11 位移/色散着色器实现全局 SVG 液态折射；Magnification 不可用时回退 WGC 窗口捕获，再回退默认实时玻璃；不影响系统截图/录屏 |
+| `osd.theme` | OSD 颜色模式：`system`（跟随系统）/ `dark` / `light`，默认 `system` |
+| `osd.monitor` | 实际显示器设备名（如 `\\.\DISPLAY1`），空字符串表示主屏 |
+| `osd.posXPercent` / `osd.posYPercent` | OSD 位置百分比 `0 ~ 100`，原点为显示器工作区左下角（X 向右增大、Y 向上增大；默认 `50, 0` 即底部居中贴边）。`0%`/`100%` 为贴边；设置页提供 9 种预设（左上/顶部居中/右上/左侧居中/居中/右侧居中/左下/底部居中/右下）与 X/Y 滑块拖动，手动调整成非预设组合时自动显示为“自定义”；调整坐标或切换预设时会在目标位置实时预览 OSD |
+| `osd.realGlass` | 「液态玻璃」开关（默认关闭）：开启后通过 Windows Magnification API 的透明镜像窗口实时采样 OSD 后方整个桌面（排除 OSD 自身），再经 WGC 送入 D3D11 位移/色散着色器实现全局 SVG 液态折射；Magnification 不可用时回退 WGC 窗口捕获，再回退默认实时玻璃；不会让 OSD 从系统截图/录屏中消失 |
+| `advanced.logLevel` | 日志级别，默认 `info` |
 
-> **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。
+> **便携模式**：在 `keylume.exe` 同目录放置 `portable.flag`，配置改读写同目录 `config.json`。便携版压缩包内含 `LICENSE` 与 `README.md`。
+
+## 🔐 权限、自启与卸载
+
+- **管理员启动**：设置页“以管理员身份启动”会保存配置并以 `runas` 启动新实例，原实例退出；UAC 被取消则自动回滚开关并提示。
+- **自启组合**：`runAsAdmin = true` 时，自启通过任务计划程序创建 `KeyLume AutoStart`（`ONLOGON` + `RL HIGHEST`），并清理 HKCU Run 中的 `KeyLume` / 旧 `SmartKey` 值；`runAsAdmin = false` 时仅写 HKCU Run 并删除计划任务。
+- **卸载清理**：安装版卸载时自动删除 `KeyLume AutoStart` 计划任务及 HKCU Run 中的 `KeyLume` / `SmartKey` 自启值。
+- **UIPI 兼容**：当其他管理员权限窗口处于前台时，系统可能不会向普通权限进程转发锁键事件；可在常规页开启“以管理员身份启动”。应用也会在前台窗口切换后延迟同步系统锁键状态，避免状态缓存反转。
+- **已知限制**：
+  - 仅支持 Windows 11 22H2+ x64；ARM64 未验证。
+  - 安全桌面（UAC 提示、锁屏、登录界面）上不显示 OSD；锁屏/安全桌面上的按键不会被捕获。
+  - 液态玻璃为实验性增强：依赖系统 Magnification / WGC 能力，失败时自动回退；在部分虚拟显示/远程会话或受保护内容窗口上可能回退默认玻璃。
+  - 检查更新仅提示并打开 Release 页面，不自动下载或静默安装。
+  - 可执行文件未签名（见上节）。
+  - 隐藏托盘图标后，如需再次打开设置，可再次运行 `keylume.exe`（单实例会唤起设置窗口）或使用开始菜单快捷方式。
 
 ## 🗺️ 路线图
 
-- [x] **V1.0** — 锁键 OSD（Caps Lock / Num Lock / Scroll Lock）、HostBackdropBrush 实时玻璃、无色液态玻璃默认外观、液态玻璃实时折射（实验）、Raw Input 监听、托盘与单实例、原生设置窗口、12 种语言、安装包与便携版
+- [x] **V1.0** — 锁键 OSD（Caps Lock / Num Lock / Scroll Lock）、HostBackdropBrush 实时玻璃、无色液态玻璃默认外观、液态玻璃实时折射（实验）、9 种位置预设 + X/Y 百分比自定义、Raw Input 监听、UIPI 状态同步、托盘与单实例、管理员启动 + 自启组合、界面主题/侧栏收起/隐藏托盘、真实检查更新、原生设置窗口、12 种语言、安装包与便携版、AGPL-3.0 许可、CI 与 Release 自动化
 - [ ] **V1.1** — 液态玻璃视觉增强、音量 OSD 评估
 - [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）
 
@@ -147,6 +204,10 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1
 
 - 发现问题或有功能建议？欢迎提交 [Issue](https://github.com/Young-ZJ66/KeyLume/issues)。
 - 如果 KeyLume 对你有帮助，欢迎点一个 ⭐ **Star** 支持项目。
+
+## 📄 许可证
+
+本项目基于 [GNU Affero General Public License v3.0](LICENSE)（SPDX: `AGPL-3.0-only`）开源。你可以自由使用、修改和分发，但分发修改版本时需同样以 AGPL-3.0 开源并提供完整对应源码；通过网络向用户提供服务时也需提供源码获取方式。
 
 ---
 

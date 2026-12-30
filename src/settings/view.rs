@@ -29,6 +29,7 @@ use crate::config::{
 use crate::i18n::{t, tf, Lang};
 use crate::input::LockKey;
 use crate::platform::{windows_version_string, MonitorDescriptor};
+use crate::update::UpdateStatus;
 
 pub const WINDOW_W: f32 = 760.0;
 pub const WINDOW_H: f32 = 600.0;
@@ -126,6 +127,7 @@ pub enum Action {
     OpenGithub,
     OpenFeedback,
     CheckUpdates,
+    OpenRelease,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -164,6 +166,7 @@ pub struct ViewState<'a> {
     pub toggles: [ToggleAnim; TOGGLE_COUNT],
     pub checking_update: bool,
     pub update_phase: u32,
+    pub update_status: &'a UpdateStatus,
     pub view_w: f32,
     pub view_h: f32,
     pub maximized: bool,
@@ -3974,8 +3977,7 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     draw_liquid_glass_status_card(p, card_x, card_y, card_w, card_h);
     let cy = card_y + card_h / 2.0;
     let check_x = card_x + 26.0;
-    if state.checking_update {
-        // Rotating four-dot spinner.
+    if state.checking_update || matches!(state.update_status, UpdateStatus::Checking) {
         let phase = state.update_phase as f32 * 0.28;
         let head = ((state.update_phase / 3) % 4) as usize;
         for i in 0..4usize {
@@ -4009,21 +4011,95 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             false,
         );
     } else {
-        p.fill_ellipse(check_x, cy, 9.5, 9.5, scale_alpha(p.p.success, 0.16));
-        p.line(check_x - 4.0, cy, check_x - 1.2, cy + 3.2, p.p.success, 1.7);
-        p.line(
-            check_x - 1.2,
-            cy + 3.2,
-            check_x + 4.2,
-            cy - 3.4,
-            p.p.success,
-            1.7,
-        );
+        let (status_text, icon_color, icon_kind, button_label, button_action) =
+            match state.update_status {
+                UpdateStatus::Available { latest, .. } => (
+                    tf(lang, "about.update_available", &[("version", latest)]),
+                    p.p.accent,
+                    "download",
+                    t(lang, "action.download"),
+                    Action::OpenRelease,
+                ),
+                UpdateStatus::UpToDate { .. } => (
+                    t(lang, "toast.up_to_date").to_string(),
+                    p.p.success,
+                    "check",
+                    t(lang, "action.check_updates"),
+                    Action::CheckUpdates,
+                ),
+                UpdateStatus::NoRelease => (
+                    t(lang, "about.no_release").to_string(),
+                    p.p.accent,
+                    "info",
+                    t(lang, "action.check_updates"),
+                    Action::CheckUpdates,
+                ),
+                UpdateStatus::Failed(_) => (
+                    t(lang, "about.update_failed").to_string(),
+                    p.p.accent,
+                    "warn",
+                    t(lang, "action.check_updates"),
+                    Action::CheckUpdates,
+                ),
+                UpdateStatus::Idle | UpdateStatus::Checking => (
+                    t(lang, "about.not_checked").to_string(),
+                    p.p.text2,
+                    "info",
+                    t(lang, "action.check_updates"),
+                    Action::CheckUpdates,
+                ),
+            };
+
+        p.fill_ellipse(check_x, cy, 9.5, 9.5, scale_alpha(icon_color, 0.16));
+        match icon_kind {
+            "check" => {
+                p.line(check_x - 4.0, cy, check_x - 1.2, cy + 3.2, icon_color, 1.7);
+                p.line(
+                    check_x - 1.2,
+                    cy + 3.2,
+                    check_x + 4.2,
+                    cy - 3.4,
+                    icon_color,
+                    1.7,
+                );
+            }
+            "download" => {
+                p.line(check_x, cy - 4.2, check_x, cy + 2.2, icon_color, 1.6);
+                p.line(check_x - 3.2, cy - 0.2, check_x, cy + 3.0, icon_color, 1.6);
+                p.line(check_x + 3.2, cy - 0.2, check_x, cy + 3.0, icon_color, 1.6);
+                p.line(
+                    check_x - 4.2,
+                    cy + 4.0,
+                    check_x + 4.2,
+                    cy + 4.0,
+                    icon_color,
+                    1.5,
+                );
+            }
+            "warn" => {
+                p.line(check_x, cy - 4.2, check_x, cy + 0.8, icon_color, 1.7);
+                p.fill_ellipse(check_x, cy + 3.4, 1.0, 1.0, icon_color);
+            }
+            _ => {
+                p.fill_ellipse(check_x, cy - 2.6, 1.1, 1.1, icon_color);
+                p.line(check_x, cy - 0.4, check_x, cy + 4.0, icon_color, 1.6);
+            }
+        }
+
+        let btn_text_w = p.text_width(button_label, 10.5, DWRITE_FONT_WEIGHT_MEDIUM);
+        let icon_box = 16.0;
+        let icon_gap = 6.0;
+        let content_w = icon_box + icon_gap + btn_text_w;
+        let btn_w = (content_w + 32.0).max(104.0);
+        let btn_h = 32.0;
+        let bx = card_x + card_w - 16.0 - btn_w;
+        let by = cy - btn_h / 2.0;
+        let status_width = (bx - 12.0 - (card_x + 46.0)).max(80.0);
         p.text(
-            t(lang, "toast.up_to_date"),
+            &status_text,
             card_x + 46.0,
             card_y,
-            (card_w - 46.0 - 130.0).max(80.0),
+            status_width,
             card_h,
             11.5,
             DWRITE_FONT_WEIGHT_MEDIUM,
@@ -4033,17 +4109,8 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             false,
         );
 
-        let check_label = t(lang, "action.check_updates");
-        let text_w = p.text_width(check_label, 10.5, DWRITE_FONT_WEIGHT_MEDIUM);
-        let icon_box = 16.0;
-        let icon_gap = 6.0;
-        let content_w = icon_box + icon_gap + text_w;
-        let btn_w = (content_w + 32.0).max(104.0);
-        let btn_h = 32.0;
-        let bx = card_x + card_w - 16.0 - btn_w;
-        let by = cy - btn_h / 2.0;
         let content_x = bx + (btn_w - content_w) / 2.0;
-        let hovered = p.hovered(Action::CheckUpdates);
+        let hovered = p.hovered(button_action);
         let bg = if hovered {
             scale_alpha(p.p.accent, 0.12)
         } else {
@@ -4057,8 +4124,13 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         p.fill_round(bx, by, btn_w, btn_h, 8.0, bg);
         p.stroke_round(bx, by, btn_w, btn_h, 8.0, border, 1.0);
         let ic = if hovered { p.p.accent_text } else { p.p.text };
+        let btn_icon = if matches!(state.update_status, UpdateStatus::Available { .. }) {
+            "\u{E896}"
+        } else {
+            "\u{E72C}"
+        };
         p.text_font(
-            "\u{E72C}",
+            btn_icon,
             content_x,
             by,
             icon_box,
@@ -4072,10 +4144,10 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             w!("Segoe Fluent Icons"),
         );
         p.text(
-            check_label,
+            button_label,
             content_x + icon_box + icon_gap,
             by,
-            text_w + 4.0,
+            btn_text_w + 4.0,
             btn_h,
             10.5,
             DWRITE_FONT_WEIGHT_MEDIUM,
@@ -4089,11 +4161,10 @@ fn draw_about_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             y: by,
             w: btn_w,
             h: btn_h,
-            action: Action::CheckUpdates,
+            action: button_action,
             track: None,
         });
     }
-
     // Link row: GitHub and feedback.
     let items: [(Action, &str, bool); 2] = [
         (Action::OpenGithub, "GitHub", true),

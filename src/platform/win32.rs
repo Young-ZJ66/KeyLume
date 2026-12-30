@@ -1,4 +1,5 @@
 use std::mem::size_of;
+use std::os::windows::process::CommandExt;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
@@ -436,7 +437,10 @@ pub fn auto_start_registered() -> bool {
     }
 }
 
-pub fn set_auto_start(enabled: bool) -> Result<(), String> {
+const AUTOSTART_TASK_NAME: &str = "KeyLume AutoStart";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn set_run_key(enabled: bool) -> Result<(), String> {
     unsafe {
         if enabled {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -481,6 +485,87 @@ pub fn set_auto_start(enabled: bool) -> Result<(), String> {
                 return Err(format!("移除开机自启配置失败 (错误 {})", err.0));
             }
         }
+        Ok(())
+    }
+}
+
+fn autostart_task_exists() -> bool {
+    std::process::Command::new("schtasks.exe")
+        .args(["/Query", "/TN", AUTOSTART_TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+fn create_autostart_task() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {e}"))?;
+    let task_run = format!("\"{}\" --autostart", exe.display());
+    let output = std::process::Command::new("schtasks.exe")
+        .args([
+            "/Create",
+            "/TN",
+            AUTOSTART_TASK_NAME,
+            "/TR",
+            &task_run,
+            "/SC",
+            "ONLOGON",
+            "/RL",
+            "HIGHEST",
+            "/F",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("调用 schtasks 失败: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(format!("创建开机自启计划任务失败: {detail}"))
+    }
+}
+
+fn remove_autostart_task() -> Result<(), String> {
+    if !autostart_task_exists() {
+        return Ok(());
+    }
+    let output = std::process::Command::new("schtasks.exe")
+        .args(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("调用 schtasks 失败: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(format!("删除开机自启计划任务失败: {detail}"))
+    }
+}
+
+/// Configure login auto-start. When elevated startup is requested, a highest-
+/// privilege ONLOGON scheduled task is used so Windows does not show a UAC
+/// prompt at every sign-in; otherwise the per-user HKCU Run value is used.
+pub fn set_auto_start(enabled: bool, elevated: bool) -> Result<(), String> {
+    if !enabled {
+        let run_result = set_run_key(false);
+        let task_result = remove_autostart_task();
+        return run_result.and(task_result);
+    }
+    if elevated {
+        match create_autostart_task() {
+            Ok(()) => {
+                let _ = set_run_key(false);
+                Ok(())
+            }
+            Err(error) => {
+                // Fall back to the Run key so auto-start still works; the app
+                // will request elevation at sign-in via `runAsAdmin`.
+                let _ = set_run_key(true);
+                Err(error)
+            }
+        }
+    } else {
+        set_run_key(true)?;
+        let _ = remove_autostart_task();
         Ok(())
     }
 }

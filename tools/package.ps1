@@ -57,6 +57,7 @@ if (Test-Path (Join-Path $dist "portable")) {
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item (Join-Path $root "target\release\keylume.exe") (Join-Path $stage "keylume.exe")
 Copy-Item (Join-Path $root "README.md") (Join-Path $stage "README.md")
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $stage "LICENSE")
 New-Item -ItemType File -Path (Join-Path $stage "portable.flag") | Out-Null
 
 $zip = Join-Path $dist "KeyLume-$version-portable.zip"
