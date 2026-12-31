@@ -61,7 +61,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 
 ## 📦 下载安装
 
-前往 [Releases](https://github.com/Young-ZJ66/KeyLume/releases) 下载最新版本：
+前往 [GitHub Releases](https://github.com/Young-ZJ66/KeyLume/releases) 或 [Gitee 镜像](https://gitee.com/young-zj66/KeyLume/releases) 下载最新版本（两边文件完全一致，可用 `SHA256SUMS.txt` 校验）：
 
 | 版本 | 说明 |
 | :--- | :--- |

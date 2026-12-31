@@ -89,3 +89,19 @@ jobs:
             $releaseArgs += "--prerelease"
           }
           gh release create @releaseArgs
+
+      # Mirror the release to Gitee so users on the Gitee update source get
+      # the exact same binaries. Must stay non-fatal: a Gitee outage must not
+      # fail an otherwise successful GitHub release.
+      - name: Sync release to Gitee
+        shell: pwsh
+        continue-on-error: true
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if (-not $env:GITEE_TOKEN) {
+            Write-Warning "GITEE_TOKEN secret is not set; skipping Gitee sync."
+            exit 0
+          }
+          $prerelease = "${{ github.ref_name }}" -match "-"
+          ./tools/gitee-sync.ps1 -Tag "${{ github.ref_name }}" -DistDir "dist" -Prerelease $prerelease
