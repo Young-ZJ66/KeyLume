@@ -1,3 +1,4 @@
+mod uia;
 mod view;
 
 use std::ffi::c_void;
@@ -43,30 +44,39 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGISurface};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient, ValidateRect};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, GetSysColor, MonitorFromWindow, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT,
+    COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_INFOBK, COLOR_INFOTEXT, COLOR_WINDOW,
+    COLOR_WINDOWFRAME, COLOR_WINDOWTEXT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Accessibility::{
+    IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId, HCF_HIGHCONTRASTON,
+    HIGHCONTRASTW, HIGHCONTRASTW_FLAGS,
+};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, IsIconic,
     IsZoomed, KillTimer, LoadCursorW, LoadIconW, LoadImageW, RegisterClassExW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS,
-    CS_HREDRAW, CS_VREDRAW, HCURSOR, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IMAGE_ICON,
-    LR_DEFAULTCOLOR, MINMAXINFO, SC_MAXIMIZE, SC_RESTORE, SM_CXICON, SM_CXSMICON, SM_CYICON,
-    SM_CYSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_THICKFRAME,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HCURSOR, HICON, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IMAGE_ICON, LR_DEFAULTCOLOR, MINMAXINFO,
+    OBJID_CLIENT, SC_MAXIMIZE, SC_RESTORE, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW,
+    WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_THICKFRAME,
 };
 
 use crate::app::App;
@@ -82,8 +92,9 @@ use crate::platform::{
 };
 use crate::update::UpdateStatus;
 use view::{
-    title_buttons, Action, Hotspot, Page, SliderKind, ToggleAnim, ViewState, TITLE_H, TOGGLE_COUNT,
-    WINDOW_H, WINDOW_W,
+    colorref_to_d2d, scroll_bar_metrics, title_buttons, A11yNode, Action, FocusTarget,
+    HighContrastColors, Hotspot, Page, PaintOutput, SliderKind, ToggleAnim, ViewState, TITLE_H,
+    TOGGLE_COUNT, WINDOW_H, WINDOW_W,
 };
 
 const CLASS_NAME: PCWSTR = w!("KeyLume.Settings");
@@ -91,9 +102,22 @@ const TOAST_TIMER_ID: usize = 1;
 const TOGGLE_TIMER_ID: usize = 2;
 const UPDATE_TIMER_ID: usize = 3;
 const SIDEBAR_TIMER_ID: usize = 4;
+const TOOLTIP_TIMER_ID: usize = 5;
 const SIDEBAR_ANIM_MS: f32 = 200.0;
+const TOOLTIP_DELAY_MS: u128 = 550;
 const VK_ESCAPE: usize = 0x1B;
 const VK_RETURN: usize = 0x0D;
+const VK_TAB: usize = 0x09;
+const VK_SHIFT_STATE: i32 = 0x10;
+const VK_SPACE: usize = 0x20;
+const VK_PRIOR: usize = 0x21;
+const VK_NEXT: usize = 0x22;
+const VK_END: usize = 0x23;
+const VK_HOME: usize = 0x24;
+const VK_LEFT: usize = 0x25;
+const VK_UP: usize = 0x26;
+const VK_RIGHT: usize = 0x27;
+const VK_DOWN: usize = 0x28;
 
 fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     let levels = [
@@ -227,7 +251,7 @@ impl SettingsGfx {
         scale: f32,
         wpx: u32,
         hpx: u32,
-    ) -> Result<Vec<Hotspot>, String> {
+    ) -> Result<PaintOutput, String> {
         self.ensure_surface(wpx, hpx)?;
         let surface = self
             .surface
@@ -285,7 +309,7 @@ impl SettingsGfx {
             self.d2d_context
                 .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 
-            let hotspots = view::paint_settings(&self.d2d_context, &self.dwrite, state);
+            let output = view::paint_settings(&self.d2d_context, &self.dwrite, state);
 
             let end_result = self.d2d_context.EndDraw(None, None);
             let surface_end = surface.EndDraw();
@@ -297,8 +321,46 @@ impl SettingsGfx {
             self.dcomp
                 .Commit()
                 .map_err(|e| format!("DComp Commit 失败: {e}"))?;
-            Ok(hotspots)
+            Ok(output)
         }
+    }
+}
+
+/// Reads the active high-contrast theme and its system colours. Returns `None`
+/// for normal themes so the regular palette stays in charge.
+fn high_contrast_colors() -> Option<HighContrastColors> {
+    unsafe {
+        let mut hc = HIGHCONTRASTW {
+            cbSize: size_of::<HIGHCONTRASTW>() as u32,
+            dwFlags: HIGHCONTRASTW_FLAGS(0),
+            lpszDefaultScheme: windows::core::PWSTR::null(),
+        };
+        if SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            size_of::<HIGHCONTRASTW>() as u32,
+            Some(&mut hc as *mut HIGHCONTRASTW as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_err()
+        {
+            return None;
+        }
+        if (hc.dwFlags.0 & HCF_HIGHCONTRASTON.0) == 0 {
+            return None;
+        }
+        let color = |index| colorref_to_d2d(GetSysColor(index));
+        Some(HighContrastColors {
+            window: color(COLOR_WINDOW),
+            window_text: color(COLOR_WINDOWTEXT),
+            highlight: color(COLOR_HIGHLIGHT),
+            highlight_text: color(COLOR_HIGHLIGHTTEXT),
+            button_face: color(COLOR_BTNFACE),
+            button_text: color(COLOR_BTNTEXT),
+            hotlight: color(COLOR_HOTLIGHT),
+            window_frame: color(COLOR_WINDOWFRAME),
+            info_bg: color(COLOR_INFOBK),
+            info_text: color(COLOR_INFOTEXT),
+        })
     }
 }
 
@@ -384,6 +446,21 @@ struct SettingsState {
     sidebar_anim_to: f32,
     sidebar_anim_start: Option<Instant>,
     scroll_y: f32,
+    scroll_drag: Option<f32>,
+    focus: Option<Action>,
+    focus_visible: bool,
+    focus_order: Vec<FocusTarget>,
+    high_contrast: Option<HighContrastColors>,
+    tooltip_hover: Option<Action>,
+    tooltip_start: Option<Instant>,
+    tooltip_visible: bool,
+    tooltip_timer_active: bool,
+    uia: Arc<uia::UiaShared>,
+    uia_root: Option<IRawElementProviderSimple>,
+    uia_connected: bool,
+    uia_last_focus: Option<i32>,
+    uia_last_actions: Vec<Action>,
+    uia_ready: bool,
 }
 
 impl SettingsState {
@@ -396,6 +473,7 @@ impl SettingsState {
     }
 
     fn paint(&mut self) {
+        let tooltip = self.active_tooltip();
         let Some(gfx) = self.gfx.as_mut() else {
             return;
         };
@@ -410,6 +488,8 @@ impl SettingsState {
             configure_dwm(self.hwnd, light);
             self.light = light;
         }
+        let high_contrast = high_contrast_colors();
+        self.high_contrast = high_contrast;
         let content_bottom = view::page_content_bottom(self.page, cfg.general.font_size);
         let max_scroll = (content_bottom + 16.0 - self.view_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
@@ -458,6 +538,9 @@ impl SettingsState {
             view_h: self.view_h,
             maximized: self.maximized,
             scroll_y: self.scroll_y,
+            focus: if self.focus_visible { self.focus } else { None },
+            high_contrast: self.high_contrast,
+            tooltip,
         };
         let (w, h) = {
             let s = self.dpi as f32 / 96.0;
@@ -467,9 +550,17 @@ impl SettingsState {
             )
         };
         let scale = self.dpi as f32 / 96.0;
+        let mut painted_a11y: Option<Vec<A11yNode>> = None;
         match gfx.paint(&state, scale, w, h) {
-            Ok(hotspots) => self.hotspots = hotspots,
+            Ok(output) => {
+                self.hotspots = output.hotspots;
+                self.focus_order = output.focus_order;
+                painted_a11y = Some(output.a11y);
+            }
             Err(e) => log_line(&format!("设置窗口绘制失败: {e}")),
+        }
+        if let Some(nodes) = painted_a11y {
+            self.update_uia(&nodes);
         }
         self.sync_update_timer();
     }
@@ -569,6 +660,7 @@ impl SettingsState {
     }
 
     fn hide(&mut self) {
+        self.clear_tooltip();
         if self.editing_font_size {
             self.finish_font_size_edit(true);
         }
@@ -581,6 +673,11 @@ impl SettingsState {
         self.source_open = false;
         self.finish_sidebar_anim();
         self.snap_toggle_targets();
+        if self.scroll_drag.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
         if self.active_slider.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
@@ -594,6 +691,7 @@ impl SettingsState {
     }
 
     fn minimize(&mut self) {
+        self.clear_tooltip();
         if self.editing_font_size {
             self.finish_font_size_edit(true);
         }
@@ -634,6 +732,10 @@ impl SettingsState {
         self.editing_font_size = false;
         self.font_size_select_all = false;
         self.font_size_buffer.clear();
+        self.clear_tooltip();
+        self.scroll_drag = None;
+        self.focus = None;
+        self.focus_visible = false;
         self.monitors = list_monitors();
         self.snap_toggle_targets();
         self.paint();
@@ -806,6 +908,7 @@ impl SettingsState {
     }
 
     fn perform_action(&mut self, action: Action) {
+        self.clear_tooltip();
         if self.editing_font_size && !matches!(action, Action::FocusFontSize) {
             self.finish_font_size_edit(true);
         }
@@ -1186,15 +1289,584 @@ impl SettingsState {
         self.paint();
     }
 
+    fn popup_focus_list(&self) -> Option<(Action, Vec<Action>)> {
+        if self.language_open {
+            let items = (0..Lang::ALL.len()).map(Action::SelectLanguage).collect();
+            Some((Action::ToggleLanguageMenu, items))
+        } else if self.monitor_open {
+            let count = self.monitors.len().max(1);
+            Some((
+                Action::ToggleMonitorMenu,
+                (0..count).map(Action::SelectMonitor).collect(),
+            ))
+        } else if self.position_open {
+            Some((
+                Action::TogglePositionMenu,
+                (0..PositionPreset::ALL.len())
+                    .map(Action::SelectPositionPreset)
+                    .collect(),
+            ))
+        } else if self.channel_open {
+            Some((
+                Action::ToggleChannelMenu,
+                (0..2).map(Action::SelectChannel).collect(),
+            ))
+        } else if self.source_open {
+            Some((
+                Action::ToggleSourceMenu,
+                (0..2).map(Action::SelectSource).collect(),
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn focus_list(&self) -> Vec<FocusTarget> {
+        if let Some((owner, items)) = self.popup_focus_list() {
+            let mut list = Vec::with_capacity(items.len() + 1);
+            // The owner toggle comes first: Enter on it closes the popup again.
+            list.push(FocusTarget {
+                action: owner,
+                y: 0.0,
+                h: 0.0,
+                scrollable: false,
+            });
+            for action in items {
+                list.push(FocusTarget {
+                    action,
+                    y: 0.0,
+                    h: 0.0,
+                    scrollable: false,
+                });
+            }
+            return list;
+        }
+        self.focus_order.clone()
+    }
+
+    fn current_max_scroll(&self) -> f32 {
+        let fs = self.store.snapshot().general.font_size;
+        let content_bottom = view::page_content_bottom(self.page, fs);
+        (content_bottom + 16.0 - self.view_h).max(0.0)
+    }
+
+    fn scroll_by(&mut self, delta: f32) {
+        let max_scroll = self.current_max_scroll();
+        if max_scroll <= 0.0 {
+            return;
+        }
+        let next = (self.scroll_y + delta).clamp(0.0, max_scroll);
+        if (next - self.scroll_y).abs() > 0.01 {
+            self.scroll_y = next;
+            self.hover = None;
+            self.paint();
+        }
+    }
+
+    fn move_focus(&mut self, dir: i32) {
+        let list = self.focus_list();
+        if list.is_empty() {
+            return;
+        }
+        let idx = self
+            .focus
+            .and_then(|f| list.iter().position(|t| t.action == f));
+        let next = match (idx, dir >= 0) {
+            (Some(i), true) => (i + 1) % list.len(),
+            (Some(i), false) => (i + list.len() - 1) % list.len(),
+            (None, true) => 0,
+            (None, false) => list.len() - 1,
+        };
+        let target = list[next];
+        self.focus = Some(target.action);
+        self.focus_visible = true;
+        // Keyboard focus must be able to reach controls below the fold: scroll
+        // the focused page control into view before painting the ring.
+        if target.scrollable {
+            self.ensure_focus_visible(target);
+        }
+        self.paint();
+    }
+
+    /// Scrolls the page just enough to bring a focusable page control fully
+    /// into view below the custom title bar. Shared by Tab navigation and UIA
+    /// `SetFocus` requests.
+    fn ensure_focus_visible(&mut self, target: FocusTarget) {
+        let max_scroll = self.current_max_scroll();
+        let margin = 12.0;
+        let top = target.y - self.scroll_y;
+        let bottom = target.y + target.h - self.scroll_y;
+        if top < TITLE_H + margin {
+            self.scroll_y = (target.y - TITLE_H - margin).clamp(0.0, max_scroll);
+        } else if bottom > self.view_h - margin {
+            self.scroll_y = (target.y + target.h - self.view_h + margin).clamp(0.0, max_scroll);
+        }
+    }
+
+    fn focus_action(&mut self, action: Action) {
+        let target = self.focus_list().into_iter().find(|t| t.action == action);
+        self.focus = Some(action);
+        self.focus_visible = true;
+        if let Some(target) = target {
+            if target.scrollable {
+                self.ensure_focus_visible(target);
+            }
+        }
+        self.paint();
+    }
+
+    fn close_popups(&mut self) -> bool {
+        let Some((owner, _)) = self.popup_focus_list() else {
+            return false;
+        };
+        self.language_open = false;
+        self.monitor_open = false;
+        self.position_open = false;
+        self.channel_open = false;
+        self.source_open = false;
+        self.focus = Some(owner);
+        true
+    }
+
+    fn activate_focus(&mut self) {
+        let Some(action) = self.focus else {
+            self.move_focus(1);
+            return;
+        };
+        if matches!(action, Action::Slider(_)) {
+            // Sliders are adjusted with the arrow keys (and Home/End).
+            return;
+        }
+        if let Some((owner, _)) = self.popup_focus_list() {
+            if action == owner {
+                self.close_popups();
+            } else {
+                self.perform_action(action);
+                self.focus = Some(owner);
+            }
+            self.focus_visible = true;
+            self.paint();
+            return;
+        }
+        let opens_menu = matches!(
+            action,
+            Action::ToggleLanguageMenu
+                | Action::ToggleMonitorMenu
+                | Action::TogglePositionMenu
+                | Action::ToggleChannelMenu
+                | Action::ToggleSourceMenu
+        );
+        self.perform_action(action);
+        if opens_menu {
+            if let Some((owner, items)) = self.popup_focus_list() {
+                self.focus = Some(items.first().copied().unwrap_or(owner));
+            }
+        }
+        self.focus_visible = true;
+        self.paint();
+    }
+
+    fn nudge_slider(&mut self, kind: SliderKind, dir: i32) {
+        let cfg = self.store.snapshot();
+        match kind {
+            SliderKind::Scale => {
+                let idx = (((cfg.osd.scale * 100.0).round() as i32 - 80) / 5).clamp(0, 14) + dir;
+                let scale = (80 + 5 * idx.clamp(0, 14)) as f32 / 100.0;
+                self.apply_live(|c| c.osd.scale = scale);
+            }
+            SliderKind::Opacity => {
+                let pct = (((cfg.osd.opacity * 100.0).round() as i32).clamp(30, 100) + dir)
+                    .clamp(30, 100);
+                self.apply_live(|c| c.osd.opacity = pct as f32 / 100.0);
+            }
+            SliderKind::Blur => {
+                let pct = (cfg.osd.blur_percent as i32 + dir).clamp(0, 100) as u32;
+                self.apply_live(|c| c.osd.blur_percent = pct);
+            }
+            SliderKind::Duration => {
+                let idx =
+                    ((cfg.osd.duration_ms.saturating_sub(400) / 100) as i32).clamp(0, 26) + dir;
+                let ms = 400 + idx.clamp(0, 26) as u32 * 100;
+                self.apply_live(|c| c.osd.duration_ms = ms);
+            }
+            SliderKind::PosX | SliderKind::PosY => {
+                let (cur_x, cur_y) = osd_effective_percent(&cfg.osd);
+                let (x, y) = if kind == SliderKind::PosX {
+                    ((cur_x as i32 + dir).clamp(0, 100) as u32, cur_y)
+                } else {
+                    (cur_x, (cur_y as i32 + dir).clamp(0, 100) as u32)
+                };
+                self.apply_live(|c| {
+                    c.osd.pos_x_percent = Some(x);
+                    c.osd.pos_y_percent = Some(y);
+                });
+                self.preview_position_osd();
+            }
+        }
+        self.persist();
+        self.paint();
+    }
+
+    fn handle_focus_arrow(&mut self, vk: usize) -> bool {
+        if self.popup_focus_list().is_some() {
+            let list = self.focus_list();
+            if list.is_empty() {
+                return false;
+            }
+            let idx = self
+                .focus
+                .and_then(|f| list.iter().position(|t| t.action == f))
+                .unwrap_or(0);
+            let next = match vk {
+                VK_LEFT | VK_UP => (idx + list.len() - 1) % list.len(),
+                VK_RIGHT | VK_DOWN => (idx + 1) % list.len(),
+                VK_HOME => 0,
+                VK_END => list.len() - 1,
+                _ => return false,
+            };
+            self.focus = Some(list[next].action);
+            self.focus_visible = true;
+            self.paint();
+            return true;
+        }
+        if let Some(action) = self.focus {
+            if let Action::Slider(kind) = action {
+                match vk {
+                    VK_LEFT | VK_DOWN => self.nudge_slider(kind, -1),
+                    VK_RIGHT | VK_UP => self.nudge_slider(kind, 1),
+                    VK_HOME | VK_END => {
+                        if let Some((tx, tw)) = self.slider_track(kind) {
+                            let x = if vk == VK_END { tx + tw } else { tx };
+                            self.update_slider(kind, x);
+                            self.persist();
+                        }
+                    }
+                    _ => {}
+                }
+                if matches!(vk, VK_LEFT | VK_DOWN | VK_RIGHT | VK_UP | VK_HOME | VK_END) {
+                    self.focus_visible = true;
+                    self.paint();
+                    return true;
+                }
+            }
+            let siblings: Vec<Action> = match action {
+                Action::Theme(_) => vec![
+                    Action::Theme(ThemeMode::System),
+                    Action::Theme(ThemeMode::Dark),
+                    Action::Theme(ThemeMode::Light),
+                ],
+                Action::GeneralTheme(_) => vec![
+                    Action::GeneralTheme(ThemeMode::System),
+                    Action::GeneralTheme(ThemeMode::Dark),
+                    Action::GeneralTheme(ThemeMode::Light),
+                ],
+                _ => Vec::new(),
+            };
+            if let Some(i) = siblings.iter().position(|a| *a == action) {
+                let dir = match vk {
+                    VK_LEFT | VK_UP => -1i32,
+                    VK_RIGHT | VK_DOWN => 1i32,
+                    VK_HOME => -(siblings.len() as i32),
+                    VK_END => siblings.len() as i32,
+                    _ => 0,
+                };
+                if dir != 0 {
+                    let next = (i as i32 + dir).clamp(0, siblings.len() as i32 - 1) as usize;
+                    self.focus = Some(siblings[next]);
+                    self.focus_visible = true;
+                    self.paint();
+                    return true;
+                }
+            }
+        }
+        match vk {
+            VK_PRIOR => {
+                self.scroll_by(-self.view_h * 0.8);
+                true
+            }
+            VK_NEXT => {
+                self.scroll_by(self.view_h * 0.8);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_keydown(&mut self, vk: usize) -> bool {
+        match vk {
+            VK_TAB => {
+                let shift = unsafe { (GetKeyState(VK_SHIFT_STATE) as u16 & 0x8000) != 0 };
+                self.move_focus(if shift { -1 } else { 1 });
+                true
+            }
+            VK_ESCAPE => {
+                if self.close_popups() {
+                    self.focus_visible = true;
+                    self.paint();
+                } else {
+                    self.hide();
+                }
+                true
+            }
+            VK_RETURN | VK_SPACE => {
+                self.activate_focus();
+                true
+            }
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT => {
+                self.handle_focus_arrow(vk)
+            }
+            _ => false,
+        }
+    }
+
+    fn scrollbar_drag_to(&mut self, dy: f32) {
+        let Some(grab) = self.scroll_drag else {
+            return;
+        };
+        let fs = self.store.snapshot().general.font_size;
+        let content_bottom = view::page_content_bottom(self.page, fs);
+        let Some(m) = scroll_bar_metrics(self.view_w, self.view_h, content_bottom, self.scroll_y)
+        else {
+            return;
+        };
+        let span = (m.track_h - m.thumb_h).max(0.0);
+        if span <= 0.0 {
+            return;
+        }
+        let ty = (dy - grab).clamp(m.track_y, m.track_y + span);
+        let new_scroll = ((ty - m.track_y) / span * m.max_scroll).clamp(0.0, m.max_scroll);
+        if (new_scroll - self.scroll_y).abs() > 0.01 {
+            self.scroll_y = new_scroll;
+            self.hover = None;
+            self.paint();
+        }
+    }
+
+    fn scrollbar_mouse_down(&mut self, dx: f32, dy: f32) -> bool {
+        let fs = self.store.snapshot().general.font_size;
+        let content_bottom = view::page_content_bottom(self.page, fs);
+        let Some(m) = scroll_bar_metrics(self.view_w, self.view_h, content_bottom, self.scroll_y)
+        else {
+            return false;
+        };
+        // Generous hit zone around the slim visual track (3 dp wide) so the
+        // scrollbar is actually draggable with a mouse.
+        if dx < m.track_x - 11.0 || dx > m.track_x + 11.0 {
+            return false;
+        }
+        if dy < m.track_y - 4.0 || dy > m.track_y + m.track_h + 4.0 {
+            return false;
+        }
+        let grab = if dy >= m.thumb_y && dy <= m.thumb_y + m.thumb_h {
+            dy - m.thumb_y
+        } else {
+            m.thumb_h * 0.5
+        };
+        self.scroll_drag = Some(grab);
+        self.active_slider = None;
+        self.hover = None;
+        self.focus_visible = false;
+        self.language_open = false;
+        self.monitor_open = false;
+        self.position_open = false;
+        self.channel_open = false;
+        self.source_open = false;
+        unsafe {
+            let _ = SetCapture(self.hwnd);
+        }
+        self.scrollbar_drag_to(dy);
+        true
+    }
+
+    fn clear_tooltip(&mut self) -> bool {
+        let was_visible = self.tooltip_visible;
+        self.tooltip_hover = None;
+        self.tooltip_start = None;
+        self.tooltip_visible = false;
+        if self.tooltip_timer_active {
+            self.tooltip_timer_active = false;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TOOLTIP_TIMER_ID);
+            }
+        }
+        was_visible
+    }
+
+    /// Only sidebar destinations (when the sidebar is actually visible) and the
+    /// sidebar toggle carry a tooltip; their labels are icon-only otherwise.
+    fn tooltip_eligible(&self, action: Action) -> bool {
+        match action {
+            Action::Nav(_) => self.sidebar_progress >= 0.55,
+            Action::ToggleSidebar => true,
+            _ => false,
+        }
+    }
+
+    /// Called on mouse move. Returns whether the visual tooltip state changed.
+    fn update_hover_tooltip(&mut self, action: Option<Action>) -> bool {
+        let eligible = action.filter(|a| self.tooltip_eligible(*a));
+        match eligible {
+            Some(a) if self.tooltip_hover == Some(a) => false,
+            Some(a) => {
+                let was_visible = self.tooltip_visible;
+                self.tooltip_hover = Some(a);
+                self.tooltip_start = Some(Instant::now());
+                self.tooltip_visible = false;
+                self.tooltip_timer_active = true;
+                unsafe {
+                    let _ = SetTimer(
+                        Some(self.hwnd),
+                        TOOLTIP_TIMER_ID,
+                        TOOLTIP_DELAY_MS as u32,
+                        None,
+                    );
+                }
+                was_visible
+            }
+            None => self.clear_tooltip(),
+        }
+    }
+
+    fn active_tooltip(&self) -> Option<Action> {
+        if self.focus_visible {
+            if let Some(action) = self.focus.filter(|a| self.tooltip_eligible(*a)) {
+                return Some(action);
+            }
+        }
+        if !self.tooltip_visible {
+            return None;
+        }
+        let action = self.tooltip_hover?;
+        if self.hover == Some(action) && self.tooltip_eligible(action) {
+            Some(action)
+        } else {
+            None
+        }
+    }
+
+    /// Publishes the freshly painted control tree to the UI Automation
+    /// provider. COM threads only ever read this snapshot; they never touch
+    /// window state directly.
+    fn update_uia(&mut self, nodes: &[A11yNode]) {
+        let mut origin = POINT { x: 0, y: 0 };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut origin);
+        }
+        let scale = self.px_scale() as f64;
+        let focused_action = if self.focus_visible { self.focus } else { None };
+        let snapshot = uia::build_snapshot(
+            nodes,
+            origin.x as f64,
+            origin.y as f64,
+            scale,
+            self.view_w as f64 * scale,
+            self.view_h as f64 * scale,
+            focused_action,
+        );
+        let focused_id = snapshot.focused;
+        let actions: Vec<Action> = snapshot.nodes.iter().map(|n| n.action).collect();
+        let structure_changed = !self.uia_ready || actions != self.uia_last_actions;
+        *self.uia.snapshot.write() = snapshot;
+        self.uia_ready = true;
+        self.uia_last_actions = actions;
+        // Events are raised only after the window has completed the
+        // WM_GETOBJECT handshake. Raising them earlier can make UIA associate
+        // a detached provider with the HWND and ignore the provider returned
+        // for later client requests.
+        if structure_changed && self.uia_connected {
+            uia::notify_structure_changed(&self.uia);
+        }
+        if focused_id != self.uia_last_focus {
+            self.uia_last_focus = focused_id;
+            if let Some(id) = focused_id {
+                if self.uia_connected {
+                    uia::notify_focus(&self.uia, id);
+                }
+            }
+        }
+    }
+
+    fn drain_uia_commands(&mut self) {
+        while let Some(command) = self.uia.take_command() {
+            match command {
+                uia::UiaCommand::Action(action) => {
+                    self.focus_action(action);
+                    self.perform_action(action);
+                }
+                uia::UiaCommand::Focus(action) => self.focus_action(action),
+                uia::UiaCommand::SetSlider(kind, value) => self.set_slider_value(kind, value),
+                uia::UiaCommand::SetFontSize(value) => self.set_font_size_from_uia(value),
+            }
+        }
+    }
+
+    fn set_slider_value(&mut self, kind: SliderKind, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        match kind {
+            SliderKind::Scale => {
+                let pct = (value.clamp(80.0, 150.0) / 5.0).round() * 5.0;
+                self.apply_live(|cfg| cfg.osd.scale = (pct / 100.0) as f32);
+            }
+            SliderKind::Opacity => {
+                let pct = value.round().clamp(30.0, 100.0);
+                self.apply_live(|cfg| cfg.osd.opacity = (pct / 100.0) as f32);
+            }
+            SliderKind::Blur => {
+                let pct = value.round().clamp(0.0, 100.0) as u32;
+                self.apply_live(|cfg| cfg.osd.blur_percent = pct);
+            }
+            SliderKind::Duration => {
+                let ms = ((value.clamp(400.0, 3000.0) / 100.0).round() * 100.0).clamp(400.0, 3000.0)
+                    as u32;
+                self.apply_live(|cfg| cfg.osd.duration_ms = ms);
+            }
+            SliderKind::PosX | SliderKind::PosY => {
+                let cfg = self.store.snapshot();
+                let (cur_x, cur_y) = osd_effective_percent(&cfg.osd);
+                let pct = value.round().clamp(0.0, 100.0) as u32;
+                let (x, y) = if kind == SliderKind::PosX {
+                    (pct, cur_y)
+                } else {
+                    (cur_x, pct)
+                };
+                self.apply_live(|cfg| {
+                    cfg.osd.pos_x_percent = Some(x);
+                    cfg.osd.pos_y_percent = Some(y);
+                });
+                self.preview_position_osd();
+            }
+        }
+        self.persist();
+        self.paint();
+    }
+
+    fn set_font_size_from_uia(&mut self, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        let size = (value.round() as i64).clamp(FONT_SIZE_MIN as i64, FONT_SIZE_MAX as i64) as u32;
+        self.apply_config(|cfg| cfg.general.font_size = size);
+        self.paint();
+    }
+
     fn on_mouse_down(&mut self, x: i32, y: i32) {
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
         }
         let (dx, dy) = self.to_dp(x, y);
+        self.clear_tooltip();
+        if self.scrollbar_mouse_down(dx, dy) {
+            return;
+        }
         let action = self.hit_test(dx, dy).map(|h| h.action);
         if self.editing_font_size && !matches!(action, Some(Action::FocusFontSize)) {
             self.finish_font_size_edit(true);
         }
+        self.focus_visible = false;
+        self.focus =
+            action.filter(|a| !matches!(a, Action::Minimize | Action::Maximize | Action::Close));
         self.hover = action;
         let Some(action) = action else {
             self.active_slider = None;
@@ -1228,12 +1900,20 @@ impl SettingsState {
 
     fn on_mouse_move(&mut self, x: i32, y: i32) {
         let (dx, dy) = self.to_dp(x, y);
+        if self.scroll_drag.is_some() {
+            self.scrollbar_drag_to(dy);
+            return;
+        }
         if let Some(kind) = self.active_slider {
             self.update_slider(kind, dx);
         } else {
             let hover = self.hit_test(dx, dy).map(|h| h.action);
-            if hover != self.hover {
+            let hover_changed = hover != self.hover;
+            if hover_changed {
                 self.hover = hover;
+            }
+            let tip_changed = self.update_hover_tooltip(hover);
+            if hover_changed || tip_changed {
                 self.paint();
             }
         }
@@ -1252,6 +1932,13 @@ impl SettingsState {
     }
 
     fn on_mouse_up(&mut self) {
+        if self.scroll_drag.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.paint();
+            return;
+        }
         if self.active_slider.take().is_some() {
             unsafe {
                 let _ = ReleaseCapture();
@@ -1275,8 +1962,13 @@ impl SettingsState {
                 let in_rect = |r: (f32, f32, f32, f32)| {
                     dx >= r.0 && dx <= r.0 + r.2 && dy >= r.1 && dy <= r.1 + r.3
                 };
-                if in_rect(min_b) || in_rect(max_b) || in_rect(close_b) {
+                if in_rect(min_b) || in_rect(close_b) {
                     return LRESULT(HTCLIENT as isize);
+                }
+                // Report the maximize/restore button as a real caption button so
+                // Windows can present its Snap Layouts flyout on hover.
+                if in_rect(max_b) {
+                    return LRESULT(HTMAXBUTTON as isize);
                 }
                 if !self.maximized {
                     let b = 6.0;
@@ -1327,7 +2019,80 @@ impl SettingsState {
                 LRESULT(0)
             }
             WM_NCLBUTTONDBLCLK => {
-                self.toggle_maximize();
+                let hit = (wparam.0 & 0xFFFF) as u32;
+                if hit != HTMAXBUTTON {
+                    self.toggle_maximize();
+                }
+                // The first click of a double-click on the maximize button was
+                // already handled in WM_NCLBUTTONDOWN; swallow the second one
+                // so the window does not toggle twice.
+                LRESULT(0)
+            }
+            WM_NCLBUTTONDOWN => {
+                let hit = (wparam.0 & 0xFFFF) as u32;
+                if hit == HTMAXBUTTON {
+                    self.hover = Some(Action::Maximize);
+                    self.focus_visible = false;
+                    self.clear_tooltip();
+                    self.toggle_maximize();
+                    LRESULT(0)
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_NCLBUTTONUP => {
+                let hit = (wparam.0 & 0xFFFF) as u32;
+                if hit == HTMAXBUTTON {
+                    LRESULT(0)
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_NCMOUSEMOVE => {
+                let hit = (wparam.0 & 0xFFFF) as u32;
+                if hit == HTMAXBUTTON {
+                    if self.hover != Some(Action::Maximize) {
+                        self.hover = Some(Action::Maximize);
+                        self.paint();
+                    }
+                    LRESULT(0)
+                } else {
+                    if self.hover == Some(Action::Maximize) {
+                        self.hover = None;
+                        self.paint();
+                    }
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_NCMOUSELEAVE => {
+                if self.hover == Some(Action::Maximize) {
+                    self.hover = None;
+                    self.paint();
+                }
+                LRESULT(0)
+            }
+            WM_GETOBJECT => {
+                // UIA sends OBJID_CLIENT for the client-area fragment and
+                // UiaRootObjectId when it probes whether the window itself is a
+                // server-side provider (for example UiaHasServerSideProvider).
+                // Both are handled by the same raw-element provider; other
+                // negative MSAA object ids fall through to DefWindowProc.
+                let objid = (lparam.0 & 0xFFFF_FFFF) as i32;
+                if objid == OBJID_CLIENT.0 || objid == UiaRootObjectId {
+                    if self.uia_root.is_none() {
+                        self.uia_root = Some(uia::root_provider(&self.uia));
+                    }
+                    if let Some(root) = self.uia_root.as_ref() {
+                        let result =
+                            unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, root) };
+                        self.uia_connected = true;
+                        return result;
+                    }
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            uia::UIA_WAKE_MESSAGE => {
+                self.drain_uia_commands();
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
@@ -1387,20 +2152,14 @@ impl SettingsState {
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                let content_bottom =
-                    view::page_content_bottom(self.page, self.store.snapshot().general.font_size);
-                let max_scroll = (content_bottom + 16.0 - self.view_h).max(0.0);
-                if max_scroll > 0.0 {
-                    self.scroll_y =
-                        (self.scroll_y - delta as f32 / 120.0 * 64.0).clamp(0.0, max_scroll);
-                    self.hover = None;
-                    self.paint();
-                }
+                self.scroll_by(-delta as f32 / 120.0 * 64.0);
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
                 self.tracking_mouse = false;
-                if self.hover.take().is_some() {
+                let hover_changed = self.hover.take().is_some();
+                let tip_changed = self.clear_tooltip();
+                if hover_changed || tip_changed {
                     self.paint();
                 }
                 LRESULT(0)
@@ -1416,8 +2175,15 @@ impl SettingsState {
                 LRESULT(0)
             }
             WM_CAPTURECHANGED => {
+                let mut changed = false;
+                if self.scroll_drag.take().is_some() {
+                    changed = true;
+                }
                 if self.active_slider.take().is_some() {
                     self.persist();
+                    changed = true;
+                }
+                if changed {
                     self.paint();
                 }
                 LRESULT(0)
@@ -1439,15 +2205,25 @@ impl SettingsState {
                 }
             }
             WM_KEYDOWN => {
-                if wparam.0 == VK_RETURN && self.editing_font_size {
-                    self.finish_font_size_edit(true);
-                    LRESULT(0)
-                } else if wparam.0 == VK_ESCAPE {
-                    if self.editing_font_size {
-                        self.finish_font_size_edit(false);
-                    } else {
-                        self.hide();
+                let vk = wparam.0;
+                if self.editing_font_size {
+                    if vk == VK_RETURN {
+                        self.finish_font_size_edit(true);
+                        return LRESULT(0);
                     }
+                    if vk == VK_ESCAPE {
+                        self.finish_font_size_edit(false);
+                        return LRESULT(0);
+                    }
+                    if vk == VK_TAB {
+                        self.finish_font_size_edit(true);
+                        let shift = unsafe { (GetKeyState(VK_SHIFT_STATE) as u16 & 0x8000) != 0 };
+                        self.move_focus(if shift { -1 } else { 1 });
+                        return LRESULT(0);
+                    }
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
+                if self.handle_keydown(vk) {
                     LRESULT(0)
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1498,6 +2274,22 @@ impl SettingsState {
                         }
                     }
                     LRESULT(0)
+                } else if wparam.0 == TOOLTIP_TIMER_ID {
+                    self.tooltip_timer_active = false;
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
+                    }
+                    if let (Some(action), Some(start)) = (self.tooltip_hover, self.tooltip_start) {
+                        if self.hover == Some(action)
+                            && self.tooltip_eligible(action)
+                            && !self.tooltip_visible
+                            && start.elapsed().as_millis() >= TOOLTIP_DELAY_MS
+                        {
+                            self.tooltip_visible = true;
+                            self.paint();
+                        }
+                    }
+                    LRESULT(0)
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
@@ -1523,6 +2315,7 @@ impl SettingsWindow {
         update_shared: Arc<Mutex<UpdateStatus>>,
     ) -> Result<Self, String> {
         register_class()?;
+        uia::init_uia();
         let hinstance = module_instance();
         let metrics = crate::platform::monitor_metrics(crate::platform::primary_monitor());
         let s = metrics.dpi as f32 / 96.0;
@@ -1632,6 +2425,21 @@ impl SettingsWindow {
             sidebar_anim_to: 0.0,
             sidebar_anim_start: None,
             scroll_y: 0.0,
+            scroll_drag: None,
+            focus: None,
+            focus_visible: false,
+            focus_order: Vec::new(),
+            high_contrast: None,
+            tooltip_hover: None,
+            tooltip_start: None,
+            tooltip_visible: false,
+            tooltip_timer_active: false,
+            uia: uia::UiaShared::new(hwnd),
+            uia_root: None,
+            uia_connected: false,
+            uia_last_focus: None,
+            uia_last_actions: Vec::new(),
+            uia_ready: false,
         });
         unsafe {
             SetWindowLongPtrW(

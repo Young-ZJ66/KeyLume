@@ -193,6 +193,136 @@ pub struct ViewState<'a> {
     pub view_h: f32,
     pub maximized: bool,
     pub scroll_y: f32,
+    /// Action that owns the keyboard focus while focus cues are visible.
+    pub focus: Option<Action>,
+    /// System high-contrast palette; `Some` switches every surface to opaque
+    /// system colours so the window follows the user's contrast theme.
+    pub high_contrast: Option<HighContrastColors>,
+    /// Control that should show a tooltip this frame (hover dwell or keyboard focus).
+    pub tooltip: Option<Action>,
+}
+
+/// System colours resolved from the active high-contrast theme.
+#[derive(Clone, Copy)]
+pub struct HighContrastColors {
+    pub window: D2D1_COLOR_F,
+    pub window_text: D2D1_COLOR_F,
+    pub highlight: D2D1_COLOR_F,
+    pub highlight_text: D2D1_COLOR_F,
+    pub button_face: D2D1_COLOR_F,
+    pub button_text: D2D1_COLOR_F,
+    pub hotlight: D2D1_COLOR_F,
+    pub window_frame: D2D1_COLOR_F,
+    pub info_bg: D2D1_COLOR_F,
+    pub info_text: D2D1_COLOR_F,
+}
+
+/// Converts a Win32 `COLORREF` (0x00BBGGRR) into an opaque D2D colour.
+pub fn colorref_to_d2d(color: u32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: (color & 0xFF) as f32 / 255.0,
+        g: ((color >> 8) & 0xFF) as f32 / 255.0,
+        b: ((color >> 16) & 0xFF) as f32 / 255.0,
+        a: 1.0,
+    }
+}
+
+/// One step of the keyboard focus order, captured before hotspots are clipped
+/// to the viewport so focus can scroll off-screen controls into view.
+#[derive(Clone, Copy, Debug)]
+pub struct FocusTarget {
+    pub action: Action,
+    /// Content-space coordinates (before scroll is subtracted).
+    pub y: f32,
+    pub h: f32,
+    /// True for page controls that scroll with the content column.
+    pub scrollable: bool,
+}
+
+pub struct PaintOutput {
+    pub hotspots: Vec<Hotspot>,
+    pub focus_order: Vec<FocusTarget>,
+    pub a11y: Vec<A11yNode>,
+}
+
+/// UI Automation control type of a painted control.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum A11yRole {
+    Button,
+    CheckBox,
+    ComboBox,
+    Edit,
+    Hyperlink,
+    ListItem,
+    RadioButton,
+    Slider,
+    TabItem,
+}
+
+/// Range state exposed through `IRangeValueProvider`.
+#[derive(Clone, Copy, Debug)]
+pub struct A11yRange {
+    pub min: f64,
+    pub max: f64,
+    pub value: f64,
+    pub small_change: f64,
+    pub large_change: f64,
+}
+
+/// Accessibility description of one visible control, in window dp coordinates.
+#[derive(Clone, Debug)]
+pub struct A11yNode {
+    pub action: Action,
+    pub role: A11yRole,
+    pub name: String,
+    pub help: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub toggle_on: Option<bool>,
+    pub range: Option<A11yRange>,
+    pub expanded: Option<bool>,
+    pub selected: Option<bool>,
+    pub value: Option<String>,
+}
+
+/// Shared geometry for the slim scrollbar so painting and hit-testing agree.
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollBarMetrics {
+    pub track_x: f32,
+    pub track_y: f32,
+    pub track_h: f32,
+    pub thumb_y: f32,
+    pub thumb_h: f32,
+    pub max_scroll: f32,
+}
+
+pub fn scroll_bar_metrics(
+    view_w: f32,
+    view_h: f32,
+    content_bottom: f32,
+    scroll_y: f32,
+) -> Option<ScrollBarMetrics> {
+    let max_scroll = (content_bottom + 16.0 - view_h).max(0.0);
+    if max_scroll <= 0.0 {
+        return None;
+    }
+    let track_x = view_w - 9.0;
+    let track_y = TITLE_H + 12.0;
+    let track_h = (view_h - TITLE_H - 24.0).max(20.0);
+    let visible = (view_h - TITLE_H).max(1.0);
+    let frac = (visible / (visible + max_scroll)).clamp(0.1, 1.0);
+    let thumb_h = (track_h * frac).max(24.0);
+    let thumb_y = track_y + (track_h - thumb_h) * (scroll_y / max_scroll).clamp(0.0, 1.0);
+    Some(ScrollBarMetrics {
+        track_x,
+        track_y,
+        track_h,
+        thumb_y,
+        thumb_h,
+        max_scroll,
+    })
 }
 
 /// Vertical spacing follows the user's font-size setting relative to the
@@ -236,7 +366,9 @@ pub fn sidebar_width(progress: f32) -> f32 {
 
 fn content_rect(state: &ViewState<'_>) -> (f32, f32) {
     let side = sidebar_width(state.sidebar_progress);
-    let avail = (state.view_w - side - 32.0).max(526.0);
+    // Keep the settings column readable on wide/maximized windows: beyond
+    // ~820 dp the card stops stretching and stays centered in the content area.
+    let avail = (state.view_w - side - 32.0).clamp(526.0, 820.0);
     let cx = side + (state.view_w - side - avail) / 2.0;
     (cx, avail)
 }
@@ -419,12 +551,21 @@ struct Palette {
     switch_off: D2D1_COLOR_F,
     track: D2D1_COLOR_F,
     thumb: D2D1_COLOR_F,
+    knob_border: D2D1_COLOR_F,
+    slider_thumb: D2D1_COLOR_F,
+    slider_thumb_ring: D2D1_COLOR_F,
     chip_bg: D2D1_COLOR_F,
     chip_border: D2D1_COLOR_F,
     chip_text: D2D1_COLOR_F,
     close_hover: D2D1_COLOR_F,
     success: D2D1_COLOR_F,
     panel_bg: D2D1_COLOR_F,
+    tooltip_bg: D2D1_COLOR_F,
+    tooltip_text: D2D1_COLOR_F,
+    tooltip_border: D2D1_COLOR_F,
+    window_bg: D2D1_COLOR_F,
+    high_contrast: bool,
+    is_light: bool,
 }
 
 fn palette(light: bool) -> Palette {
@@ -440,15 +581,28 @@ fn palette(light: bool) -> Palette {
             divider: rgba(8, 18, 28, 0.08),
             hover_bg: rgba(8, 18, 28, 0.06),
             nav_active_bg: rgba(0, 120, 212, 0.12),
-            switch_off: rgba(8, 18, 28, 0.17),
+            // Off track needs >= 3:1 against the card and the knob >= 3:1
+            // against the track, so the off state stays legible.
+            switch_off: rgba(8, 18, 28, 0.46),
             track: rgba(8, 18, 28, 0.13),
             thumb: rgba(255, 255, 255, 1.0),
+            knob_border: rgba(8, 18, 28, 0.28),
+            // White on white was invisible at rest; the accent fill with a white
+            // ring keeps the handle distinct from card, filled and empty track.
+            slider_thumb: rgba(0, 120, 212, 1.0),
+            slider_thumb_ring: rgba(255, 255, 255, 1.0),
             chip_bg: rgba(255, 255, 255, 0.58),
             chip_border: rgba(8, 18, 28, 0.10),
             chip_text: rgba(8, 18, 28, 0.66),
             close_hover: rgba(226, 17, 35, 0.94),
             success: rgba(42, 160, 94, 1.0),
-            panel_bg: rgba(250, 252, 255, 0.97),
+            panel_bg: rgba(250, 252, 255, 1.0),
+            tooltip_bg: rgba(28, 36, 48, 0.97),
+            tooltip_text: rgba(255, 255, 255, 1.0),
+            tooltip_border: rgba(255, 255, 255, 0.16),
+            window_bg: rgba(244, 247, 252, 1.0),
+            high_contrast: false,
+            is_light: true,
         }
     } else {
         Palette {
@@ -462,16 +616,69 @@ fn palette(light: bool) -> Palette {
             divider: rgba(255, 255, 255, 0.08),
             hover_bg: rgba(255, 255, 255, 0.07),
             nav_active_bg: rgba(76, 194, 255, 0.13),
-            switch_off: rgba(255, 255, 255, 0.18),
+            switch_off: rgba(255, 255, 255, 0.36),
             track: rgba(255, 255, 255, 0.14),
             thumb: rgba(245, 250, 255, 1.0),
+            knob_border: rgba(4, 16, 24, 0.32),
+            slider_thumb: rgba(245, 250, 255, 1.0),
+            slider_thumb_ring: rgba(4, 16, 24, 0.40),
             chip_bg: rgba(255, 255, 255, 0.07),
             chip_border: rgba(255, 255, 255, 0.11),
             chip_text: rgba(230, 240, 250, 0.66),
             close_hover: rgba(226, 17, 35, 0.94),
             success: rgba(92, 224, 164, 1.0),
-            panel_bg: rgba(26, 32, 42, 0.97),
+            panel_bg: rgba(26, 32, 42, 1.0),
+            tooltip_bg: rgba(52, 62, 78, 0.98),
+            tooltip_text: rgba(245, 250, 255, 1.0),
+            tooltip_border: rgba(255, 255, 255, 0.18),
+            window_bg: rgba(22, 28, 37, 1.0),
+            high_contrast: false,
+            is_light: false,
         }
+    }
+}
+
+/// High-contrast palette built exclusively from system colours. Every surface
+/// is opaque and decorative tints/gradients are replaced with solid system
+/// highlight/selection colours so the window tracks contrast themes live.
+fn hc_palette(hc: &HighContrastColors) -> Palette {
+    Palette {
+        accent: hc.highlight,
+        accent_ink: hc.highlight_text,
+        accent_text: hc.hotlight,
+        text: hc.window_text,
+        text2: hc.window_text,
+        card_bg: hc.window,
+        card_border: hc.window_frame,
+        divider: hc.window_frame,
+        hover_bg: hc.button_face,
+        nav_active_bg: hc.highlight,
+        switch_off: hc.window_text,
+        track: hc.window_text,
+        thumb: hc.window,
+        knob_border: hc.highlight_text,
+        slider_thumb: hc.highlight,
+        slider_thumb_ring: hc.highlight_text,
+        chip_bg: hc.button_face,
+        chip_border: hc.button_text,
+        chip_text: hc.button_text,
+        close_hover: hc.highlight,
+        success: hc.window_text,
+        panel_bg: hc.window,
+        tooltip_bg: hc.info_bg,
+        tooltip_text: hc.info_text,
+        tooltip_border: hc.window_frame,
+        window_bg: hc.window,
+        high_contrast: true,
+        is_light: false,
+    }
+}
+
+fn palette_for(state: &ViewState<'_>) -> Palette {
+    if let Some(hc) = state.high_contrast.as_ref() {
+        hc_palette(hc)
+    } else {
+        palette(state.ui_light)
     }
 }
 
@@ -967,11 +1174,25 @@ impl<'a> Painter<'a> {
     }
 
     fn toggle(&mut self, x: f32, y: f32, on: bool, action: Action) {
-        let w = 42.0;
-        let h = 24.0;
+        // Callers anchor the switch by its base 42x24 box; grow it about the
+        // right-centre so larger UI fonts keep a proportional, centered switch.
+        let s = self.font_scale.clamp(1.0, 1.3);
+        let right = x + 42.0;
+        let mid_y = y + 12.0;
+        let w = 42.0 * s;
+        let h = 24.0 * s;
+        let x = right - w;
+        let y = mid_y - h / 2.0;
         let hovered = self.hovered(action);
         if hovered {
-            self.fill_round(x - 4.0, y - 4.0, w + 8.0, h + 8.0, 10.0, self.p.hover_bg);
+            self.fill_round(
+                x - 4.0,
+                y - 4.0,
+                w + 8.0,
+                h + 8.0,
+                10.0 * s,
+                self.p.hover_bg,
+            );
         }
         let (pos, vel) = match toggle_slot(action) {
             Some(i) => (self.toggles[i].pos, self.toggles[i].vel),
@@ -980,17 +1201,28 @@ impl<'a> Painter<'a> {
         // Track colour follows the damped thumb so the state never snaps.
         let t = pos.clamp(0.0, 1.0);
         let bg = mix(self.p.switch_off, self.p.accent, t);
-        self.fill_round(x, y, w, h, 6.0, bg);
+        self.fill_round(x, y, w, h, 6.0 * s, bg);
         // The knob slides on a spring and stretches with velocity, giving a
         // physical resistance feel while it settles.
-        let stretch = (vel.abs() * 7.0).min(4.0);
-        let thumb_w = 16.0 + stretch;
-        let min_cx = x + 12.0;
-        let max_cx = x + w - 12.0;
+        let stretch = (vel.abs() * 7.0).min(4.0) * s;
+        let thumb_w = 16.0 * s + stretch;
+        let min_cx = x + 12.0 * s;
+        let max_cx = x + w - 12.0 * s;
         let center_x = min_cx + (max_cx - min_cx) * pos;
         let thumb_x = center_x - thumb_w / 2.0;
-        let thumb_y = y + 4.0;
-        self.fill_round(thumb_x, thumb_y, thumb_w, 16.0, 4.5, self.p.thumb);
+        let thumb_y = y + 4.0 * s;
+        self.fill_round(thumb_x, thumb_y, thumb_w, 16.0 * s, 4.5 * s, self.p.thumb);
+        if self.p.knob_border.a > 0.01 {
+            self.stroke_round(
+                thumb_x,
+                thumb_y,
+                thumb_w,
+                16.0 * s,
+                4.5 * s,
+                self.p.knob_border,
+                1.0,
+            );
+        }
         self.hotspots.push(Hotspot {
             x: x - 8.0,
             y: y - 6.0,
@@ -1002,6 +1234,12 @@ impl<'a> Painter<'a> {
     }
 
     fn segmented(&mut self, x: f32, y: f32, w: f32, h: f32, options: &[(&str, Action, bool)]) {
+        // Keep vertical padding when the user enlarges the UI font: the pill
+        // height follows the text instead of letting glyphs touch its edges.
+        let base_h = h;
+        let grow = self.font_scale.clamp(1.0, 1.3);
+        let h = base_h * grow;
+        let y = y - (h - base_h) * 0.5;
         let r = 10.0;
         self.fill_round(x, y, w, h, r, self.p.chip_bg);
         self.stroke_round(x, y, w, h, r, self.p.chip_border, 1.0);
@@ -1062,6 +1300,7 @@ impl<'a> Painter<'a> {
     ) {
         let center_y = y + 14.0;
         let fs = self.font_scale.max(1.0);
+        let cs = self.font_scale.clamp(1.0, 1.3);
         let track_x = card_x + 106.0 * fs;
         let value_w = 42.0 * fs;
         let value_x = card_x + card_w - 16.0 - value_w;
@@ -1081,7 +1320,7 @@ impl<'a> Painter<'a> {
             2.5,
             self.p.accent,
         );
-        let thumb_r = if active || hovered { 7.6 } else { 6.6 };
+        let thumb_r = if active || hovered { 7.6 } else { 6.6 } * cs;
         if active || hovered {
             self.fill_ellipse(
                 thumb_x,
@@ -1091,7 +1330,17 @@ impl<'a> Painter<'a> {
                 scale_alpha(self.p.accent, 0.18),
             );
         }
-        self.fill_ellipse(thumb_x, center_y, thumb_r, thumb_r, self.p.thumb);
+        self.fill_ellipse(thumb_x, center_y, thumb_r, thumb_r, self.p.slider_thumb);
+        if self.p.slider_thumb_ring.a > 0.01 {
+            self.stroke_ellipse(
+                thumb_x,
+                center_y,
+                (thumb_r - 0.8).max(0.5),
+                (thumb_r - 0.8).max(0.5),
+                self.p.slider_thumb_ring,
+                1.6,
+            );
+        }
         self.text(
             value_text,
             value_x,
@@ -1128,7 +1377,7 @@ impl<'a> Painter<'a> {
     fn primary_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, action: Action) {
         let hovered = self.hovered(action);
         let r = 8.0;
-        if hovered {
+        if hovered && !self.p.high_contrast {
             self.fill_round(
                 x - 1.0,
                 y + 1.0,
@@ -1138,34 +1387,61 @@ impl<'a> Painter<'a> {
                 scale_alpha(self.p.accent, 0.22),
             );
         }
-        let top = mix(
-            self.p.accent,
-            rgba(255, 255, 255, 1.0),
-            if hovered { 0.26 } else { 0.14 },
-        );
-        let bottom = mix(
-            self.p.accent,
-            rgba(0, 0, 0, 1.0),
-            if hovered { 0.04 } else { 0.12 },
-        );
-        if let Some(b) = self.linear_brush(x, y, x, y + h, &[(0.0, top), (1.0, bottom)]) {
-            unsafe {
-                self.ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: x,
-                            top: y,
-                            right: x + w,
-                            bottom: y + h,
+        // Light theme: white label on the accent needs >= 4.5:1 along the whole
+        // gradient, so both stops stay at or below the accent's lightness.
+        // Dark theme: dark ink on the bright cyan reads best with a light lift.
+        let (top, bottom) = if self.p.is_light {
+            (
+                mix(
+                    self.p.accent,
+                    rgba(0, 0, 0, 1.0),
+                    if hovered { 0.06 } else { 0.03 },
+                ),
+                mix(
+                    self.p.accent,
+                    rgba(0, 0, 0, 1.0),
+                    if hovered { 0.24 } else { 0.18 },
+                ),
+            )
+        } else {
+            (
+                mix(
+                    self.p.accent,
+                    rgba(255, 255, 255, 1.0),
+                    if hovered { 0.26 } else { 0.14 },
+                ),
+                mix(
+                    self.p.accent,
+                    rgba(0, 0, 0, 1.0),
+                    if hovered { 0.04 } else { 0.12 },
+                ),
+            )
+        };
+        if self.p.high_contrast {
+            // High contrast: one solid system highlight fill with system
+            // highlight text; gradients and translucent edges are dropped.
+            self.fill_round(x, y, w, h, r, self.p.accent);
+            self.stroke_round(x, y, w, h, r, self.p.accent_ink, 1.0);
+        } else {
+            if let Some(b) = self.linear_brush(x, y, x, y + h, &[(0.0, top), (1.0, bottom)]) {
+                unsafe {
+                    self.ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: x,
+                                top: y,
+                                right: x + w,
+                                bottom: y + h,
+                            },
+                            radiusX: r,
+                            radiusY: r,
                         },
-                        radiusX: r,
-                        radiusY: r,
-                    },
-                    &b,
-                );
+                        &b,
+                    );
+                }
             }
+            self.stroke_round(x, y, w, h, r, rgba(255, 255, 255, 0.26), 1.0);
         }
-        self.stroke_round(x, y, w, h, r, rgba(255, 255, 255, 0.26), 1.0);
         self.text(
             label,
             x,
@@ -1192,12 +1468,20 @@ impl<'a> Painter<'a> {
     fn secondary_button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str, action: Action) {
         let hovered = self.hovered(action);
         let r = 8.0;
-        let bg = if hovered {
+        let bg = if self.p.high_contrast {
+            if hovered {
+                self.p.accent
+            } else {
+                self.p.chip_bg
+            }
+        } else if hovered {
             scale_alpha(self.p.accent, 0.12)
         } else {
             self.p.chip_bg
         };
-        let border = if hovered {
+        let border = if self.p.high_contrast {
+            self.p.chip_border
+        } else if hovered {
             scale_alpha(self.p.accent, 0.50)
         } else {
             self.p.chip_border
@@ -1213,7 +1497,11 @@ impl<'a> Painter<'a> {
             10.8,
             DWRITE_FONT_WEIGHT_MEDIUM,
             if hovered {
-                self.p.accent_text
+                if self.p.high_contrast {
+                    self.p.accent_ink
+                } else {
+                    self.p.accent_text
+                }
             } else {
                 self.p.text
             },
@@ -1244,14 +1532,28 @@ impl<'a> Painter<'a> {
     ) {
         let hovered = self.hovered(action);
         let r = 8.0;
-        let bg = if selected {
+        let bg = if self.p.high_contrast {
+            if selected {
+                self.p.accent
+            } else if hovered {
+                self.p.hover_bg
+            } else {
+                self.p.chip_bg
+            }
+        } else if selected {
             scale_alpha(self.p.accent, 0.16)
         } else if hovered {
             scale_alpha(self.p.accent, 0.09)
         } else {
             self.p.chip_bg
         };
-        let border = if selected {
+        let border = if self.p.high_contrast {
+            if selected {
+                self.p.accent_ink
+            } else {
+                self.p.chip_border
+            }
+        } else if selected {
             scale_alpha(self.p.accent, 0.55)
         } else if hovered {
             scale_alpha(self.p.accent, 0.38)
@@ -1273,7 +1575,11 @@ impl<'a> Painter<'a> {
                 DWRITE_FONT_WEIGHT_MEDIUM
             },
             if selected {
-                self.p.accent_text
+                if self.p.high_contrast {
+                    self.p.accent_ink
+                } else {
+                    self.p.accent_text
+                }
             } else {
                 self.p.text
             },
@@ -1469,7 +1775,7 @@ fn draw_titlebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         p.fill_round(cx, cy, cw, ch, 8.0, p.p.close_hover);
     }
     let c_icon_color = if p.hovered(Action::Close) {
-        rgba(255, 255, 255, 1.0)
+        p.p.accent_ink
     } else {
         p.p.text2
     };
@@ -1542,11 +1848,27 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         let action = Action::Nav(page);
         if active {
             p.fill_round(item_x, y, item_w, h, 10.0, p.p.nav_active_bg);
-            p.fill_round(0.0, y + 10.0, 3.0, 16.0, 1.5, p.p.accent);
+            p.fill_round(
+                0.0,
+                y + 10.0,
+                3.0,
+                16.0,
+                1.5,
+                if p.p.high_contrast {
+                    p.p.accent_ink
+                } else {
+                    p.p.accent
+                },
+            );
         } else if p.hovered(action) {
             p.fill_round(item_x, y, item_w, h, 10.0, p.p.hover_bg);
         }
-        let fg = if active { p.p.accent_text } else { p.p.text2 };
+        let active_text = if p.p.high_contrast {
+            p.p.accent_ink
+        } else {
+            p.p.accent_text
+        };
+        let fg = if active { active_text } else { p.p.text2 };
         let icon_x = 24.0 + prog;
         draw_nav_icon(p, page, icon_x, y + h / 2.0, fg);
         let update_badge = page == Page::About
@@ -1568,7 +1890,7 @@ fn draw_sidebar(p: &mut Painter<'_>, state: &ViewState<'_>) {
         }
         let label_alpha = (1.0 - prog / 0.65).clamp(0.0, 1.0);
         if label_alpha > 0.01 && item_w > 80.0 {
-            let base = if active { p.p.accent_text } else { p.p.text };
+            let base = if active { active_text } else { p.p.text };
             let color = D2D1_COLOR_F {
                 a: base.a * label_alpha,
                 ..base
@@ -3640,10 +3962,13 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let keys = [LockKey::Caps, LockKey::Num, LockKey::Scroll];
     for (i, key) in keys.iter().enumerate() {
         let cy = y + (64.0 + i as f32 * 48.0) * sp;
-        let box_y = cy - 12.0;
+        let cs = p.font_scale.clamp(1.0, 1.3);
+        let kb_w = 26.0 * cs;
+        let kb_h = 24.0 * cs;
+        let box_y = cy - kb_h / 2.0;
         // Keycap.
-        p.fill_round(cx + 16.0, box_y, 26.0, 24.0, 7.0, p.p.chip_bg);
-        p.stroke_round(cx + 16.0, box_y, 26.0, 24.0, 7.0, p.p.chip_border, 1.0);
+        p.fill_round(cx + 16.0, box_y, kb_w, kb_h, 7.0 * cs, p.p.chip_bg);
+        p.stroke_round(cx + 16.0, box_y, kb_w, kb_h, 7.0 * cs, p.p.chip_border, 1.0);
         let (glyph, font, weight) = match key {
             LockKey::Caps => (
                 "A",
@@ -3665,8 +3990,8 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             glyph,
             cx + 16.0,
             box_y,
-            26.0,
-            24.0,
+            kb_w,
+            kb_h,
             13.0 * p.font_scale,
             weight,
             p.p.text,
@@ -3679,10 +4004,11 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         let sub = key_english(*key);
         let has_sub = !main.eq_ignore_ascii_case(sub);
         let fs = p.font_scale;
+        let text_x = cx + 16.0 + kb_w + 10.0;
         if has_sub {
             p.text(
                 main,
-                cx + 52.0,
+                text_x,
                 cy - 15.0 - 7.5 * (fs - 1.0),
                 260.0,
                 15.0,
@@ -3695,7 +4021,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             );
             p.text(
                 sub,
-                cx + 52.0,
+                text_x,
                 cy + 1.0 + 8.0 * (fs - 1.0),
                 260.0,
                 14.0,
@@ -3709,8 +4035,8 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         } else {
             p.text(
                 main,
-                cx + 52.0,
-                box_y,
+                text_x,
+                cy - 12.0,
                 260.0,
                 24.0,
                 11.5,
@@ -3723,7 +4049,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         }
         p.toggle(
             cx + cw - 16.0 - 42.0,
-            box_y,
+            cy - 12.0,
             key_enabled(cfg, *key),
             Action::ToggleKey(*key),
         );
@@ -5007,7 +5333,9 @@ fn draw_toast(p: &Painter<'_>, state: &ViewState<'_>) {
     let (cx, cw) = content_rect(state);
     let x = cx + (cw - w) / 2.0;
     let y = state.view_h - 54.0;
-    let (bg, fg) = if state.ui_light {
+    let (bg, fg) = if p.p.high_contrast {
+        (p.p.tooltip_bg, p.p.tooltip_text)
+    } else if state.ui_light {
         (rgba(18, 26, 36, 0.90), rgba(255, 255, 255, 1.0))
     } else {
         (rgba(244, 249, 255, 0.94), rgba(6, 16, 26, 1.0))
@@ -5028,15 +5356,490 @@ fn draw_toast(p: &Painter<'_>, state: &ViewState<'_>) {
     );
 }
 
+fn tooltip_text(action: Action, state: &ViewState<'_>) -> Option<String> {
+    let lang = state.lang;
+    match action {
+        Action::Nav(Page::General) => Some(t(lang, "nav.general").to_string()),
+        Action::Nav(Page::Osd) => Some(t(lang, "nav.osd").to_string()),
+        Action::Nav(Page::About) => Some(t(lang, "nav.about").to_string()),
+        Action::ToggleSidebar => Some(
+            t(
+                lang,
+                if state.sidebar_collapsed {
+                    "a11y.expand_sidebar"
+                } else {
+                    "a11y.collapse_sidebar"
+                },
+            )
+            .to_string(),
+        ),
+        _ => None,
+    }
+}
+
+/// Tooltips for the collapsed icon rail and the collapse/expand control. They
+/// are painted in-window so they follow the theme and high-contrast colours.
+fn draw_tooltip(p: &Painter<'_>, state: &ViewState<'_>, action: Action) {
+    if action == Action::ToggleSidebar {
+        // Always labelled: the collapse button has no visible text.
+    } else if !matches!(action, Action::Nav(_)) || state.sidebar_progress < 0.55 {
+        return;
+    }
+    let Some(label) = tooltip_text(action, state) else {
+        return;
+    };
+    let Some(h) = p.hotspots.iter().rev().find(|h| h.action == action) else {
+        return;
+    };
+    let fs = p.font_scale.clamp(1.0, 1.3);
+    let font_size = 11.0 * fs;
+    let tip_w = (p.text_width(&label, font_size, DWRITE_FONT_WEIGHT_MEDIUM) + 22.0).max(44.0);
+    let tip_h = 28.0 * fs;
+    let gap = 8.0;
+    let mut x = h.x + h.w + gap;
+    if x + tip_w > state.view_w - 8.0 {
+        x = (h.x - tip_w - gap).max(8.0);
+    }
+    let min_y = TITLE_H + 6.0;
+    let max_y = (state.view_h - tip_h - 8.0).max(min_y);
+    let y = (h.y + (h.h - tip_h) / 2.0).clamp(min_y, max_y);
+    p.fill_round(x, y, tip_w, tip_h, 7.0, p.p.tooltip_bg);
+    p.stroke_round(x, y, tip_w, tip_h, 7.0, p.p.tooltip_border, 1.0);
+    p.text(
+        &label,
+        x,
+        y,
+        tip_w,
+        tip_h,
+        font_size,
+        DWRITE_FONT_WEIGHT_MEDIUM,
+        p.p.tooltip_text,
+        DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+}
+
+fn a11y_node(
+    action: Action,
+    role: A11yRole,
+    name: impl Into<String>,
+    help: impl Into<String>,
+    h: &Hotspot,
+) -> A11yNode {
+    A11yNode {
+        action,
+        role,
+        name: name.into(),
+        help: help.into(),
+        x: h.x,
+        y: h.y,
+        w: h.w,
+        h: h.h,
+        toggle_on: None,
+        range: None,
+        expanded: None,
+        selected: None,
+        value: None,
+    }
+}
+
+fn a11y_toggle(action: Action, name: &str, on: bool, h: &Hotspot) -> A11yNode {
+    let mut n = a11y_node(action, A11yRole::CheckBox, name, "", h);
+    n.toggle_on = Some(on);
+    n
+}
+
+fn a11y_combo(action: Action, name: &str, value: &str, expanded: bool, h: &Hotspot) -> A11yNode {
+    let mut n = a11y_node(action, A11yRole::ComboBox, name, value, h);
+    n.expanded = Some(expanded);
+    n
+}
+
+fn a11y_item(action: Action, name: &str, help: &str, selected: bool, h: &Hotspot) -> A11yNode {
+    let mut n = a11y_node(action, A11yRole::ListItem, name, help, h);
+    n.selected = Some(selected);
+    n
+}
+
+fn a11y_radio(action: Action, name: &str, selected: bool, h: &Hotspot) -> A11yNode {
+    let mut n = a11y_node(action, A11yRole::RadioButton, name, "", h);
+    n.selected = Some(selected);
+    n
+}
+
+fn a11y_slider(action: Action, name: &str, range: A11yRange, h: &Hotspot) -> A11yNode {
+    let mut n = a11y_node(action, A11yRole::Slider, name, "", h);
+    n.range = Some(range);
+    n
+}
+
+fn theme_label(lang: Lang, mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::System => t(lang, "osd.theme.system"),
+        ThemeMode::Dark => t(lang, "osd.theme.dark"),
+        ThemeMode::Light => t(lang, "osd.theme.light"),
+    }
+}
+
+fn channel_label(lang: Lang, channel: UpdateChannel) -> &'static str {
+    match channel {
+        UpdateChannel::Stable => t(lang, "general.update_channel.stable"),
+        UpdateChannel::Preview => t(lang, "general.update_channel.preview"),
+    }
+}
+
+fn source_label(lang: Lang, source: UpdateSource) -> &'static str {
+    match source {
+        UpdateSource::GitHub => t(lang, "general.update_source.github"),
+        UpdateSource::Gitee => t(lang, "general.update_source.gitee"),
+    }
+}
+
+fn monitor_label(lang: Lang, cfg: &Config, monitors: &[MonitorDescriptor]) -> String {
+    match selected_monitor_index(cfg, monitors) {
+        Some(i) => tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]),
+        None => tf(lang, "osd.monitor_n", &[("n", "1")]),
+    }
+}
+
+/// Builds the accessibility description (role, localized name, state and
+/// pattern values) for one visible hotspot.
+fn describe_action(action: Action, state: &ViewState<'_>, h: &Hotspot) -> Option<A11yNode> {
+    let lang = state.lang;
+    let cfg = state.config;
+    let (pos_x, pos_y) = osd_effective_percent(&cfg.osd);
+    let node = match action {
+        Action::Nav(page) => {
+            let label = match page {
+                Page::General => t(lang, "nav.general"),
+                Page::Osd => t(lang, "nav.osd"),
+                Page::About => t(lang, "nav.about"),
+            };
+            let mut n = a11y_node(action, A11yRole::TabItem, label, "", h);
+            n.selected = Some(state.page == page);
+            n
+        }
+        Action::Minimize => a11y_node(action, A11yRole::Button, t(lang, "a11y.minimize"), "", h),
+        Action::Maximize => {
+            let key = if state.maximized {
+                "a11y.restore"
+            } else {
+                "a11y.maximize"
+            };
+            a11y_node(action, A11yRole::Button, t(lang, key), "", h)
+        }
+        Action::Close => a11y_node(action, A11yRole::Button, t(lang, "a11y.close"), "", h),
+        Action::ToggleAutoStart => a11y_toggle(
+            action,
+            t(lang, "general.autostart"),
+            cfg.general.auto_start,
+            h,
+        ),
+        Action::ToggleRunAsAdmin => a11y_toggle(
+            action,
+            t(lang, "general.run_as_admin"),
+            cfg.general.run_as_admin,
+            h,
+        ),
+        Action::ToggleHideTray => a11y_toggle(
+            action,
+            t(lang, "general.hide_tray"),
+            cfg.general.hide_tray_icon,
+            h,
+        ),
+        Action::ToggleAutoCheckUpdates => a11y_toggle(
+            action,
+            t(lang, "general.auto_check_updates"),
+            cfg.general.auto_check_updates,
+            h,
+        ),
+        Action::ToggleAutoDownloadUpdates => a11y_toggle(
+            action,
+            t(lang, "general.auto_download_updates"),
+            cfg.general.auto_download_updates,
+            h,
+        ),
+        Action::ToggleLanguageMenu => a11y_combo(
+            action,
+            t(lang, "general.language"),
+            state.lang.native_name(),
+            state.language_open,
+            h,
+        ),
+        Action::SelectLanguage(i) => {
+            let option = *Lang::ALL.get(i)?;
+            a11y_item(action, option.native_name(), "", option == state.lang, h)
+        }
+        Action::Theme(mode) | Action::GeneralTheme(mode) => {
+            let is_theme = matches!(action, Action::Theme(_));
+            let selected = if is_theme {
+                cfg.osd.theme == mode
+            } else {
+                cfg.general.theme == mode
+            };
+            a11y_radio(action, theme_label(lang, mode), selected, h)
+        }
+        Action::ToggleChannelMenu => a11y_combo(
+            action,
+            t(lang, "general.update_channel"),
+            channel_label(lang, cfg.general.update_channel),
+            state.channel_open,
+            h,
+        ),
+        Action::SelectChannel(i) => {
+            let channel = match i {
+                0 => UpdateChannel::Stable,
+                1 => UpdateChannel::Preview,
+                _ => return None,
+            };
+            a11y_item(
+                action,
+                channel_label(lang, channel),
+                "",
+                cfg.general.update_channel == channel,
+                h,
+            )
+        }
+        Action::ToggleSourceMenu => a11y_combo(
+            action,
+            t(lang, "general.update_source"),
+            source_label(lang, cfg.general.update_source),
+            state.source_open,
+            h,
+        ),
+        Action::SelectSource(i) => {
+            let source = match i {
+                0 => UpdateSource::GitHub,
+                1 => UpdateSource::Gitee,
+                _ => return None,
+            };
+            a11y_item(
+                action,
+                source_label(lang, source),
+                "",
+                cfg.general.update_source == source,
+                h,
+            )
+        }
+        Action::FocusFontSize => {
+            let mut n = a11y_node(action, A11yRole::Edit, t(lang, "general.font_size"), "", h);
+            n.value = Some(if state.editing_font_size {
+                state.font_size_buffer.to_string()
+            } else {
+                cfg.general.font_size.to_string()
+            });
+            n
+        }
+        Action::ToggleSidebar => {
+            let key = if state.sidebar_collapsed {
+                "a11y.expand_sidebar"
+            } else {
+                "a11y.collapse_sidebar"
+            };
+            let label = t(lang, key);
+            a11y_node(action, A11yRole::Button, label, label, h)
+        }
+        Action::ToggleKey(key) => {
+            a11y_toggle(action, key_title(lang, key), key_enabled(cfg, key), h)
+        }
+        Action::ToggleRealGlass => {
+            a11y_toggle(action, t(lang, "osd.real_glass"), cfg.osd.real_glass, h)
+        }
+        Action::Slider(kind) => match kind {
+            SliderKind::Scale => a11y_slider(
+                action,
+                t(lang, "osd.scale"),
+                A11yRange {
+                    min: 80.0,
+                    max: 150.0,
+                    value: (cfg.osd.scale as f64 * 100.0).round(),
+                    small_change: 5.0,
+                    large_change: 10.0,
+                },
+                h,
+            ),
+            SliderKind::Opacity => a11y_slider(
+                action,
+                t(lang, "osd.opacity"),
+                A11yRange {
+                    min: 30.0,
+                    max: 100.0,
+                    value: (cfg.osd.opacity as f64 * 100.0).round(),
+                    small_change: 1.0,
+                    large_change: 10.0,
+                },
+                h,
+            ),
+            SliderKind::Blur => a11y_slider(
+                action,
+                t(lang, "osd.blur"),
+                A11yRange {
+                    min: 0.0,
+                    max: 100.0,
+                    value: cfg.osd.blur_percent as f64,
+                    small_change: 1.0,
+                    large_change: 10.0,
+                },
+                h,
+            ),
+            SliderKind::Duration => a11y_slider(
+                action,
+                t(lang, "osd.duration"),
+                A11yRange {
+                    min: 400.0,
+                    max: 3000.0,
+                    value: cfg.osd.duration_ms as f64,
+                    small_change: 100.0,
+                    large_change: 500.0,
+                },
+                h,
+            ),
+            SliderKind::PosX => a11y_slider(
+                action,
+                t(lang, "a11y.pos_x"),
+                A11yRange {
+                    min: 0.0,
+                    max: 100.0,
+                    value: pos_x as f64,
+                    small_change: 1.0,
+                    large_change: 10.0,
+                },
+                h,
+            ),
+            SliderKind::PosY => a11y_slider(
+                action,
+                t(lang, "a11y.pos_y"),
+                A11yRange {
+                    min: 0.0,
+                    max: 100.0,
+                    value: pos_y as f64,
+                    small_change: 1.0,
+                    large_change: 10.0,
+                },
+                h,
+            ),
+        },
+        Action::ToggleMonitorMenu => a11y_combo(
+            action,
+            t(lang, "osd.monitor"),
+            &monitor_label(lang, cfg, state.monitors),
+            state.monitor_open,
+            h,
+        ),
+        Action::SelectMonitor(i) => {
+            let selected_idx = selected_monitor_index(cfg, state.monitors);
+            if state.monitors.is_empty() {
+                if i != 0 {
+                    return None;
+                }
+                a11y_item(
+                    action,
+                    &tf(lang, "osd.monitor_n", &[("n", "1")]),
+                    "",
+                    selected_idx == Some(0),
+                    h,
+                )
+            } else {
+                let m = state.monitors.get(i)?;
+                let name = tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]);
+                let mut help = format!("{}×{}", m.width, m.height);
+                if m.primary {
+                    help = format!("{} · {}", t(lang, "osd.monitor_primary"), help);
+                }
+                a11y_item(action, &name, &help, selected_idx == Some(i), h)
+            }
+        }
+        Action::TogglePositionMenu => {
+            let label = match active_position_preset(cfg, state.monitors) {
+                Some(preset) => t(lang, preset.key()),
+                None => t(lang, "osd.position.custom"),
+            };
+            a11y_combo(
+                action,
+                t(lang, "osd.position"),
+                label,
+                state.position_open,
+                h,
+            )
+        }
+        Action::SelectPositionPreset(i) => {
+            let preset = *PositionPreset::ALL.get(i)?;
+            a11y_item(
+                action,
+                t(lang, preset.key()),
+                "",
+                active_position_preset(cfg, state.monitors) == Some(preset),
+                h,
+            )
+        }
+        Action::PreviewKey(key) => {
+            a11y_radio(action, key_title(lang, key), state.preview_key == key, h)
+        }
+        Action::DesktopPreview => a11y_node(
+            action,
+            A11yRole::Button,
+            t(lang, "action.desktop_preview"),
+            "",
+            h,
+        ),
+        Action::OpenGithub => a11y_node(action, A11yRole::Hyperlink, "GitHub", "", h),
+        Action::OpenChangelog => a11y_node(
+            action,
+            A11yRole::Hyperlink,
+            t(lang, "about.changelog"),
+            "",
+            h,
+        ),
+        Action::OpenFeedback => a11y_node(
+            action,
+            A11yRole::Hyperlink,
+            t(lang, "about.feedback"),
+            "",
+            h,
+        ),
+        Action::CheckUpdates => a11y_node(
+            action,
+            A11yRole::Button,
+            t(lang, "action.check_updates"),
+            "",
+            h,
+        ),
+        Action::DownloadUpdate => a11y_node(
+            action,
+            A11yRole::Button,
+            t(lang, "action.download_update"),
+            "",
+            h,
+        ),
+        Action::CancelDownload => a11y_node(
+            action,
+            A11yRole::Button,
+            t(lang, "action.cancel_download"),
+            "",
+            h,
+        ),
+        Action::RetryUpdate => a11y_node(action, A11yRole::Button, t(lang, "action.retry"), "", h),
+        Action::InstallUpdate => {
+            let key = match state.update_status {
+                UpdateStatus::ReadyPortable { .. } => "action.restart_update",
+                _ => "action.restart_install",
+            };
+            a11y_node(action, A11yRole::Button, t(lang, key), "", h)
+        }
+    };
+    Some(node)
+}
+
 pub fn paint_settings(
     ctx: &ID2D1DeviceContext,
     dwrite: &IDWriteFactory,
     state: &ViewState<'_>,
-) -> Vec<Hotspot> {
+) -> PaintOutput {
     let mut p = Painter {
         ctx,
         dwrite,
-        p: palette(state.ui_light),
+        p: palette_for(state),
         hover: state.hover,
         active: state.active,
         hotspots: Vec::new(),
@@ -5049,6 +5852,11 @@ pub fn paint_settings(
             .clamp(FONT_SIZE_MIN, FONT_SIZE_MAX) as f32
             / BODY_FONT_BASE_DP,
     };
+    if state.high_contrast.is_some() {
+        // High contrast: an opaque system-colour backdrop replaces the DWM
+        // glass so content never relies on translucency for legibility.
+        p.fill_rect(0.0, 0.0, state.view_w, state.view_h, p.p.window_bg);
+    }
     draw_titlebar(&mut p, state);
     draw_sidebar(&mut p, state);
     let page_start = p.hotspots.len();
@@ -5075,6 +5883,7 @@ pub fn paint_settings(
         Page::Osd => draw_osd_page(&mut p, state),
         Page::About => draw_about_page(&mut p, state),
     }
+    let page_end = p.hotspots.len();
     if state.channel_open && state.page == Page::General {
         draw_channel_dropdown(&mut p, state);
     }
@@ -5093,6 +5902,31 @@ pub fn paint_settings(
     unsafe {
         p.ctx.PopAxisAlignedClip();
         p.ctx.SetTransform(&base);
+    }
+    // Record the keyboard focus order before hotspots are clipped to the
+    // viewport; caption buttons are mouse-only and never take focus.
+    let mut focus_order: Vec<FocusTarget> = Vec::new();
+    for (idx, h) in p.hotspots.iter().enumerate() {
+        if matches!(
+            h.action,
+            Action::Minimize | Action::Maximize | Action::Close
+        ) {
+            continue;
+        }
+        if h.w <= 1.0 || h.h <= 1.0 {
+            continue;
+        }
+        if focus_order.iter().any(|f| f.action == h.action) {
+            continue;
+        }
+        let scrollable = (page_start..page_end).contains(&idx);
+        let y = if scrollable { h.y + scroll } else { h.y };
+        focus_order.push(FocusTarget {
+            action: h.action,
+            y,
+            h: h.h,
+            scrollable,
+        });
     }
     // Convert page hotspots from content coordinates to window coordinates,
     // clipping them to the visible content viewport.
@@ -5116,20 +5950,47 @@ pub fn paint_settings(
             i += 1;
         }
     }
+    let mut a11y: Vec<A11yNode> = Vec::new();
+    for h in &p.hotspots {
+        if h.w <= 1.0 || h.h <= 1.0 {
+            continue;
+        }
+        if a11y.iter().any(|n| n.action == h.action) {
+            continue;
+        }
+        if let Some(node) = describe_action(h.action, state, h) {
+            a11y.push(node);
+        }
+    }
+    // Keyboard focus ring: an accent outline offset around the focused hotspot.
+    if let Some(focus) = state.focus {
+        if let Some(h) = p.hotspots.iter().rev().find(|h| h.action == focus) {
+            if h.w > 2.0 && h.h > 2.0 {
+                p.stroke_round(
+                    h.x - 2.5,
+                    h.y - 2.5,
+                    h.w + 5.0,
+                    h.h + 5.0,
+                    9.0,
+                    p.p.accent,
+                    2.4,
+                );
+            }
+        }
+    }
     // Slim vertical scrollbar when the content exceeds the viewport.
     let content_bottom = page_content_bottom(state.page, state.config.general.font_size);
-    let max_scroll = (content_bottom + 16.0 - state.view_h).max(0.0);
-    if max_scroll > 0.0 {
-        let tx = state.view_w - 9.0;
-        let ty = TITLE_H + 12.0;
-        let th = (state.view_h - TITLE_H - 24.0).max(20.0);
-        p.fill_round(tx, ty, 3.0, th, 1.5, p.p.track);
-        let visible = (state.view_h - TITLE_H).max(1.0);
-        let frac = (visible / (visible + max_scroll)).clamp(0.1, 1.0);
-        let thumb_h = (th * frac).max(24.0);
-        let thumb_y = ty + (th - thumb_h) * (scroll / max_scroll).clamp(0.0, 1.0);
-        p.fill_round(tx, thumb_y, 3.0, thumb_h, 1.5, p.p.text2);
+    if let Some(m) = scroll_bar_metrics(state.view_w, state.view_h, content_bottom, scroll) {
+        p.fill_round(m.track_x, m.track_y, 3.0, m.track_h, 1.5, p.p.track);
+        p.fill_round(m.track_x, m.thumb_y, 3.0, m.thumb_h, 1.5, p.p.text2);
     }
     draw_toast(&p, state);
-    p.hotspots
+    if let Some(tip) = state.tooltip {
+        draw_tooltip(&p, state, tip);
+    }
+    PaintOutput {
+        hotspots: p.hotspots,
+        focus_order,
+        a11y,
+    }
 }
