@@ -725,6 +725,7 @@ struct RenderThread {
     magnifier: Option<MagnifierHost>,
     magnifier_active: bool,
     magnifier_failed: bool,
+    refraction_frame_logged: bool,
     current_target: Option<TargetInfo>,
     last_tick: Instant,
 }
@@ -814,6 +815,7 @@ impl RenderThread {
             magnifier: None,
             magnifier_active: false,
             magnifier_failed: false,
+            refraction_frame_logged: false,
             current_target: None,
             last_tick: Instant::now(),
         };
@@ -1035,17 +1037,25 @@ impl RenderThread {
             Ok(true) => {
                 let srv = self.refract.as_ref().and_then(|cap| cap.srv()).cloned();
                 if let Some(srv) = srv {
-                    if let Err(e) = self.graphics.update_refraction(
+                    match self.graphics.update_refraction(
                         target.width as u32,
                         target.height as u32,
                         &srv,
                         target.px_scale,
                         blur,
                     ) {
-                        self.fail_refraction(
-                            target,
-                            format!("实时折射绘制失败，回退实时玻璃: {e}"),
-                        );
+                        Ok(()) => {
+                            if !self.refraction_frame_logged {
+                                self.refraction_frame_logged = true;
+                                log_error("液态玻璃实时折射首帧已生效");
+                            }
+                        }
+                        Err(e) => {
+                            self.fail_refraction(
+                                target,
+                                format!("实时折射绘制失败，回退实时玻璃: {e}"),
+                            );
+                        }
                     }
                 }
             }
@@ -1485,10 +1495,10 @@ impl RenderThread {
                             .as_ref()
                             .is_some_and(|cap| cap.frame_time().is_none())
                             && self.refract_started.is_some_and(|started| {
-                                now.saturating_duration_since(started) > Duration::from_millis(1200)
+                                now.saturating_duration_since(started) > Duration::from_millis(450)
                             });
                         if never_got_frame {
-                            log_error("液态玻璃背景采样超过 1.2 秒未收到新帧，回退窗口采样");
+                            log_error("液态玻璃背景采样超过 0.45 秒未收到首帧，回退窗口采样");
                             self.refract = None;
                             self.refract_key = None;
                             self.refract_started = None;

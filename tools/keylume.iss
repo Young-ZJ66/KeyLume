@@ -1,5 +1,5 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "0.1.0-rc.2"
+  #define MyAppVersion "0.1.0-rc.3"
 #endif
 
 #define MyAppName "KeyLume"
@@ -15,7 +15,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\KeyLume
 DefaultGroupName=KeyLume
 DisableProgramGroupPage=yes
-UninstallFilesDir={app}\uninstall
+UninstallFilesDir={localappdata}\KeyLume
 PrivilegesRequired=lowest
 OutputDir=..\dist
 OutputBaseFilename=KeyLume-{#MyAppVersion}-setup
@@ -52,6 +52,9 @@ Source: "..\target\release\keylume.exe"; DestDir: "{app}"; Flags: ignoreversion
 [InstallDelete]
 Type: files; Name: "{app}\LICENSE"
 Type: files; Name: "{app}\README.md"
+Type: files; Name: "{app}\unins*.exe"
+Type: files; Name: "{app}\unins*.dat"
+Type: filesandordirs; Name: "{app}\uninstall"
 
 [Icons]
 Name: "{group}\KeyLume"; Filename: "{app}\{#MyAppExeName}"
@@ -62,6 +65,10 @@ Name: "{autodesktop}\KeyLume"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktop
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""KeyLume AutoStart"" /F"; Flags: runhidden; RunOnceId: "KeyLumeRemoveTask"
 Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v KeyLume /f"; Flags: runhidden; RunOnceId: "KeyLumeRemoveRun"
 Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v SmartKey /f"; Flags: runhidden; RunOnceId: "KeyLumeRemoveLegacyRun"
+
+[UninstallDelete]
+Type: dirifempty; Name: "{app}"
+Type: dirifempty; Name: "{localappdata}\KeyLume"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchKeyLume}"; Flags: nowait postinstall
