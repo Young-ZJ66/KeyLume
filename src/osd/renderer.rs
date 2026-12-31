@@ -873,11 +873,11 @@ impl RenderThread {
         if self.magnifier.is_none() {
             match MagnifierHost::new() {
                 Ok(mag) => {
-                    log_error("放大镜镜像初始化成功");
+                    log_error("液态玻璃背景采样初始化成功");
                     self.magnifier = Some(mag);
                 }
                 Err(e) => {
-                    log_error(&format!("放大镜背景初始化失败，回退窗口捕获: {e}"));
+                    log_error(&format!("液态玻璃背景采样初始化失败，回退窗口采样: {e}"));
                     self.magnifier_failed = true;
                     self.magnifier_active = false;
                     return None;
@@ -898,7 +898,7 @@ impl RenderThread {
                 self.hwnd,
                 self.glass_hwnd,
             ) {
-                log_error("放大镜镜像启动失败，回退窗口捕获");
+                log_error("液态玻璃背景采样启动失败，回退窗口采样");
                 mag.hide();
                 self.magnifier_failed = true;
                 self.magnifier_active = false;
@@ -926,7 +926,7 @@ impl RenderThread {
                 if self.ensure_refraction_capture(target, mag) {
                     return;
                 }
-                log_error("放大镜捕获创建失败，回退窗口捕获");
+                log_error("液态玻璃背景采样捕获创建失败，回退窗口采样");
                 self.magnifier_failed = true;
                 self.magnifier_active = false;
                 if let Some(m) = &self.magnifier {
@@ -1488,7 +1488,7 @@ impl RenderThread {
                                 now.saturating_duration_since(started) > Duration::from_millis(1200)
                             });
                         if never_got_frame {
-                            log_error("放大镜捕获超过 1.2 秒未收到新帧，回退窗口捕获");
+                            log_error("液态玻璃背景采样超过 1.2 秒未收到新帧，回退窗口采样");
                             self.refract = None;
                             self.refract_key = None;
                             self.refract_started = None;

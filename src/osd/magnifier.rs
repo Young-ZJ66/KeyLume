@@ -1,7 +1,9 @@
 //! Invisible live desktop mirror for the OSD region using the Windows
 //! Magnification API.
 //!
-//! A fully transparent (`alpha = 0`) topmost `Magnifier` control window is
+//! This is an internal background-sampling helper for the liquid-glass
+//! refraction shader, not a user-facing magnifier feature. A fully transparent
+//! topmost `Magnifier` control window is
 //! kept outside its own source rectangle (otherwise the mirror feeds back into
 //! itself and leaves echo rings). It mirrors the live composited desktop area
 //! behind the OSD card, with our own OSD windows excluded via
@@ -60,9 +62,9 @@ impl MagnifierHost {
                 None,
             )
         }
-        .map_err(|e| format!("创建放大镜窗口失败: {e}"))?;
+        .map_err(|e| format!("创建液态玻璃背景采样窗口失败: {e}"))?;
         if hwnd.0.is_null() {
-            return Err("创建放大镜窗口失败: 空句柄".to_string());
+            return Err("创建液态玻璃背景采样窗口失败: 空句柄".to_string());
         }
         unsafe {
             // Effectively invisible (1/255 alpha) and click-through, but still
@@ -145,7 +147,7 @@ impl MagnifierHost {
             };
             let source_ok = MagSetWindowSource(self.hwnd, source).as_bool();
             if !source_ok {
-                crate::platform::log_line("MagSetWindowSource 失败");
+                crate::platform::log_line("液态玻璃背景采样失败（MagSetWindowSource）");
             }
             filters_ok && transform_ok && source_ok
         }
@@ -168,7 +170,7 @@ impl MagnifierHost {
             .as_bool()
         };
         if !ok {
-            crate::platform::log_line("MagSetWindowFilterList 失败");
+            crate::platform::log_line("液态玻璃背景采样失败（MagSetWindowFilterList）");
         }
         ok
     }
