@@ -81,7 +81,7 @@ impl LockStates {
 /// Raw Input only tells us that a key was pressed locally; it does not prove
 /// the local OS toggle state changed (remote-control tools can consume the
 /// key before Windows toggles it). Callers therefore verify fresh presses
-/// against `GetAsyncKeyState` through [`LockStateMachine::verify_key`] and
+/// against `GetKeyState` through [`LockStateMachine::verify_key`] and
 /// only display an OSD when the authoritative state really changed.
 #[derive(Debug, Clone)]
 pub struct LockStateMachine {

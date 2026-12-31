@@ -32,7 +32,7 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     MDT_EFFECTIVE_DPI,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, SW_SHOWNORMAL};
 
@@ -243,14 +243,15 @@ pub fn monitor_for_selection(device: &str) -> HMONITOR {
 
 pub fn system_lock_states() -> LockStates {
     unsafe {
-        // GetKeyState reflects keyboard state only as of the last keyboard
-        // message processed by the calling thread, which is stale/unreliable
-        // for a hidden Raw Input sink. GetAsyncKeyState reads the live global
-        // toggle bit instead.
+        // The low-order bit of GetKeyState is the toggle state (Caps/Num/
+        // Scroll Lock on/off). GetAsyncKeyState's low bit means "pressed since
+        // the last call", not the toggle state, so it must not be used here.
+        // The hidden UI thread runs a full message loop, so its key state is
+        // kept up to date even while another window is in the foreground.
         LockStates {
-            caps: (GetAsyncKeyState(VK_CAPITAL as i32) & 1) != 0,
-            num: (GetAsyncKeyState(0x90) & 1) != 0,
-            scroll: (GetAsyncKeyState(0x91) & 1) != 0,
+            caps: (GetKeyState(VK_CAPITAL as i32) & 1) != 0,
+            num: (GetKeyState(0x90) & 1) != 0,
+            scroll: (GetKeyState(0x91) & 1) != 0,
         }
     }
 }

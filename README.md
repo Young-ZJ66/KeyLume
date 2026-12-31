@@ -7,7 +7,7 @@
 [![CI](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml/badge.svg)](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml)
 [![Windows 11](https://img.shields.io/badge/Windows-11%2022H2%2B-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Young-ZJ66/KeyLume)
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-0.1.0--rc.6-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
+[![Version](https://img.shields.io/badge/version-0.1.0--rc.7-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue?style=flat-square)](LICENSE)
 [![Size](https://img.shields.io/badge/binary-~1.0%20MB-7c5cff?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![Languages](https://img.shields.io/badge/languages-12-0ea5e9?style=flat-square)](#-为什么选择-keylume)
@@ -77,7 +77,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 - 每个 Release 均附带 `SHA256SUMS.txt`，下载后可用 PowerShell 校验：
 
 ```powershell
-Get-FileHash .\KeyLume-0.1.0-rc.6-setup.exe -Algorithm SHA256
+Get-FileHash .\KeyLume-0.1.0-rc.7-setup.exe -Algorithm SHA256
 # 与 SHA256SUMS.txt 中对应行比对（忽略大小写）
 ```
 
@@ -196,7 +196,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 - **自启组合**：`runAsAdmin = true` 时，自启通过任务计划程序创建 `KeyLume AutoStart`（`ONLOGON` + `RL HIGHEST`），并清理 HKCU Run 中的 `KeyLume` / 旧 `SmartKey` 值；`runAsAdmin = false` 时仅写 HKCU Run 并删除计划任务。
 - **卸载清理**：安装版卸载时自动删除 `KeyLume AutoStart` 计划任务及 HKCU Run 中的 `KeyLume` / `SmartKey` 自启值。
 - **UIPI 兼容**：当其他管理员权限窗口处于前台时，系统可能不会向普通权限进程转发锁键事件；可在常规页开启“以管理员身份启动”。
-- **远控/按键拦截兼容**：Raw Input 只作为按键触发信号，OSD 显示前会以系统实际锁定状态（`GetAsyncKeyState` 的开关位）校验；如果远程控制软件截获了 Caps Lock / Num Lock / Scroll Lock，使本机真实锁定状态没有变化，则不会误显示 OSD、也不会污染内部缓存。应用每 400ms 静默校正一次缓存，前台切换、锁屏解锁或外部程序改变锁定状态后都会自动恢复一致。
+- **远控/按键拦截兼容**：Raw Input 只作为按键触发信号，OSD 显示前会以系统实际锁定状态（`GetKeyState` 的开关位）校验；如果远程控制软件截获了 Caps Lock / Num Lock / Scroll Lock，使本机真实锁定状态没有变化，则不会误显示 OSD、也不会污染内部缓存。应用每 400ms 静默校正一次缓存，前台切换、锁屏解锁或外部程序改变锁定状态后都会自动恢复一致。
 - **已知限制**：
   - 仅支持 Windows 11 22H2+ x64；ARM64 未验证。
   - 安全桌面（UAC 提示、锁屏、登录界面）上不显示 OSD；锁屏/安全桌面上的按键不会被捕获。
@@ -213,6 +213,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 - [x] **V0.1.0-rc.4** — 卸载程序 `unins000.exe` / `unins000.dat` 移回安装目录（与 `keylume.exe` 同目录，README/LICENSE 仍不安装）；升级时自动清理 `%LOCALAPPDATA%\KeyLume` 中旧版卸载文件，卸载后清理安装目录与空的 `%LOCALAPPDATA%\KeyLume`
 - [x] **V0.1.0-rc.5** — 修复 Intel 核显等环境下液态玻璃着色器因 D3D11 图元拓扑未显式设置而静默不绘制的问题（每次折射绘制前强制设置 TriangleList 拓扑、清空输入布局与深度模板状态）
 - [x] **V0.1.0-rc.6** — Raw Input 改为“按键触发 + 系统真实锁定状态校验”：远程控制软件截获锁键、本机锁定状态未变化时不再误显示 OSD 或翻转缓存；25ms 延迟复核本地状态变化，400ms 周期静默同步修复 UIPI/远控/锁屏后的状态漂移
+- [x] **V0.1.0-rc.7** — 修正锁定状态读取 API：改用 `GetKeyState` 的开关键位（`GetAsyncKeyState` 最低位表示“自上次调用以来是否按下”，并非 Caps/Num/Scroll 的开关状态），修复连续按两次 Caps Lock 时 OSD 仍显示大写、双击才切回小写的问题
 - [ ] **V1.0** — 根据预览版反馈修正问题后发布首个正式版
 - [ ] **V1.1** — 液态玻璃视觉增强、音量 OSD 评估
 - [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）
