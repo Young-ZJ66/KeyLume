@@ -150,10 +150,34 @@ pub fn t(lang: Lang, key: &'static str) -> &'static str {
         Lang::Ru => UPDATE_RU,
         Lang::Vi => UPDATE_VI,
     };
-    if let Some((_, value)) = table.iter().chain(extra.iter()).find(|(k, _)| *k == key) {
+    let mirror: &'static [(&'static str, &'static str)] = match lang {
+        Lang::ZhCn => MIRROR_ZH_CN,
+        Lang::ZhTw => MIRROR_ZH_TW,
+        Lang::En => MIRROR_EN,
+        Lang::Ja => MIRROR_JA,
+        Lang::Ko => MIRROR_KO,
+        Lang::De => MIRROR_DE,
+        Lang::Fr => MIRROR_FR,
+        Lang::Es => MIRROR_ES,
+        Lang::PtBr => MIRROR_PT_BR,
+        Lang::It => MIRROR_IT,
+        Lang::Ru => MIRROR_RU,
+        Lang::Vi => MIRROR_VI,
+    };
+    if let Some((_, value)) = table
+        .iter()
+        .chain(extra.iter())
+        .chain(mirror.iter())
+        .find(|(k, _)| *k == key)
+    {
         return value;
     }
-    if let Some((_, value)) = EN.iter().chain(UPDATE_EN.iter()).find(|(k, _)| *k == key) {
+    if let Some((_, value)) = EN
+        .iter()
+        .chain(UPDATE_EN.iter())
+        .chain(MIRROR_EN.iter())
+        .find(|(k, _)| *k == key)
+    {
         return value;
     }
     key
@@ -1877,5 +1901,113 @@ const UPDATE_VI: &[(&str, &str)] = &[
     (
         "toast.install_cancelled",
         "Đã hủy cài đặt. Trình cài đặt đã được giữ lại.",
+    ),
+];
+
+const MIRROR_ZH_CN: &[(&str, &str)] = &[
+    ("general.update_mirror", "更新镜像"),
+    ("general.update_mirror_placeholder", "GitHub 官方"),
+    (
+        "toast.mirror_invalid",
+        "镜像地址无效，需为不含端口的公网 HTTPS 仓库根地址",
+    ),
+];
+
+const MIRROR_ZH_TW: &[(&str, &str)] = &[
+    ("general.update_mirror", "更新鏡像"),
+    ("general.update_mirror_placeholder", "GitHub 官方"),
+    (
+        "toast.mirror_invalid",
+        "鏡像位址無效，需為不含連接埠的公網 HTTPS 倉庫根位址",
+    ),
+];
+
+const MIRROR_EN: &[(&str, &str)] = &[
+    ("general.update_mirror", "Update mirror"),
+    ("general.update_mirror_placeholder", "GitHub official"),
+    (
+        "toast.mirror_invalid",
+        "Invalid mirror URL. Use a public HTTPS repository root without a port.",
+    ),
+];
+
+const MIRROR_JA: &[(&str, &str)] = &[
+    ("general.update_mirror", "更新ミラー"),
+    ("general.update_mirror_placeholder", "GitHub 公式"),
+    (
+        "toast.mirror_invalid",
+        "ミラー URL が無効です。ポートなしの公開 HTTPS リポジトリ URL を入力してください",
+    ),
+];
+
+const MIRROR_KO: &[(&str, &str)] = &[
+    ("general.update_mirror", "업데이트 미러"),
+    ("general.update_mirror_placeholder", "GitHub 공식"),
+    (
+        "toast.mirror_invalid",
+        "미러 URL이 올바르지 않습니다. 포트 없는 공용 HTTPS 저장소 주소를 입력하세요",
+    ),
+];
+
+const MIRROR_DE: &[(&str, &str)] = &[
+    ("general.update_mirror", "Update-Spiegel"),
+    ("general.update_mirror_placeholder", "GitHub (offiziell)"),
+    (
+        "toast.mirror_invalid",
+        "Ungültige Spiegel-URL. Bitte eine öffentliche HTTPS-Repository-Adresse ohne Port eingeben.",
+    ),
+];
+
+const MIRROR_FR: &[(&str, &str)] = &[
+    ("general.update_mirror", "Miroir de mise à jour"),
+    ("general.update_mirror_placeholder", "GitHub officiel"),
+    (
+        "toast.mirror_invalid",
+        "URL de miroir non valide. Saisissez l’adresse HTTPS publique d’un dépôt, sans port.",
+    ),
+];
+
+const MIRROR_ES: &[(&str, &str)] = &[
+    ("general.update_mirror", "Espejo de actualización"),
+    ("general.update_mirror_placeholder", "GitHub oficial"),
+    (
+        "toast.mirror_invalid",
+        "URL de espejo no válida. Introduce la URL HTTPS pública de un repositorio, sin puerto.",
+    ),
+];
+
+const MIRROR_PT_BR: &[(&str, &str)] = &[
+    ("general.update_mirror", "Espelho de atualização"),
+    ("general.update_mirror_placeholder", "GitHub oficial"),
+    (
+        "toast.mirror_invalid",
+        "URL de espelho inválida. Informe a URL HTTPS pública de um repositório, sem porta.",
+    ),
+];
+
+const MIRROR_IT: &[(&str, &str)] = &[
+    ("general.update_mirror", "Mirror aggiornamenti"),
+    ("general.update_mirror_placeholder", "GitHub ufficiale"),
+    (
+        "toast.mirror_invalid",
+        "URL mirror non valida. Inserisci l’URL HTTPS pubblico di un repository, senza porta.",
+    ),
+];
+
+const MIRROR_RU: &[(&str, &str)] = &[
+    ("general.update_mirror", "Зеркало обновлений"),
+    ("general.update_mirror_placeholder", "GitHub (официальный)"),
+    (
+        "toast.mirror_invalid",
+        "Неверный адрес зеркала. Укажите публичный HTTPS-адрес репозитория без порта.",
+    ),
+];
+
+const MIRROR_VI: &[(&str, &str)] = &[
+    ("general.update_mirror", "Máy chủ phản chiếu cập nhật"),
+    ("general.update_mirror_placeholder", "GitHub chính thức"),
+    (
+        "toast.mirror_invalid",
+        "URL máy chủ phản chiếu không hợp lệ. Nhập địa chỉ HTTPS công khai của kho, không có cổng.",
     ),
 ];

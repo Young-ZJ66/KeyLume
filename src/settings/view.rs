@@ -126,6 +126,7 @@ pub enum Action {
     GeneralTheme(ThemeMode),
     ToggleChannelMenu,
     SelectChannel(usize),
+    FocusUpdateMirror,
     ToggleSidebar,
     ToggleKey(LockKey),
     ToggleRealGlass,
@@ -180,6 +181,8 @@ pub struct ViewState<'a> {
     pub monitor_open: bool,
     pub position_open: bool,
     pub channel_open: bool,
+    pub editing_mirror: bool,
+    pub mirror_buffer: &'a str,
     pub toggles: [ToggleAnim; TOGGLE_COUNT],
     pub checking_update: bool,
     pub update_phase: u32,
@@ -215,7 +218,7 @@ fn osd_card_geometry(font_size: u32) -> (f32, f32, f32, f32, f32, f32) {
 pub fn page_content_bottom(page: Page, font_size: u32) -> f32 {
     let sp = spacing_scale(font_size);
     match page {
-        Page::General => 52.0 + 480.0 * sp + 16.0,
+        Page::General => 52.0 + 528.0 * sp,
         Page::Osd => {
             let (_, _, _, _, y3, h3) = osd_card_geometry(font_size);
             y3 + h3
@@ -1673,7 +1676,7 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let lang = p.lang;
     let sp = spacing_scale(cfg.general.font_size);
     let y = 52.0;
-    let h = 480.0 * sp;
+    let h = 528.0 * sp;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "nav.general"));
 
@@ -1909,6 +1912,110 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         cfg.general.hide_tray_icon,
         Action::ToggleHideTray,
     );
+    p.fill_rect(cx + 16.0, y + 472.0 * sp, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 10: update mirror URL (editable field).
+    let cy_mirror = y + 496.0 * sp;
+    let mirror_label = t(lang, "general.update_mirror");
+    p.row_label(cx + 16.0, cy_mirror, mirror_label);
+    let label_w = p.text_width(mirror_label, 11.5, DWRITE_FONT_WEIGHT_MEDIUM);
+    let editing = state.editing_mirror;
+    let hovered = p.hovered(Action::FocusUpdateMirror);
+    let max_field_w = 280.0 * p.font_scale.max(1.0);
+    let avail_w = (cw - 32.0 - label_w - 20.0).max(150.0);
+    let fw = max_field_w.min(avail_w);
+    let fx = cx + cw - 16.0 - fw;
+    let fy = cy_mirror - 16.0;
+    let field_bg = if editing {
+        scale_alpha(p.p.accent, 0.10)
+    } else if hovered {
+        scale_alpha(p.p.accent, 0.08)
+    } else {
+        p.p.chip_bg
+    };
+    let field_border = if editing {
+        scale_alpha(p.p.accent, 0.80)
+    } else if hovered {
+        scale_alpha(p.p.accent, 0.50)
+    } else {
+        p.p.chip_border
+    };
+    p.fill_round(fx, fy, fw, 32.0, 8.0, field_bg);
+    p.stroke_round(
+        fx,
+        fy,
+        fw,
+        32.0,
+        8.0,
+        field_border,
+        if editing { 1.4 } else { 1.0 },
+    );
+    let field_fs = 10.5;
+    let (mirror_text, mirror_color) = if editing {
+        (state.mirror_buffer.to_string(), p.p.text)
+    } else if cfg.general.update_mirror.is_empty() {
+        (
+            t(lang, "general.update_mirror_placeholder").to_string(),
+            p.p.text2,
+        )
+    } else {
+        (cfg.general.update_mirror.clone(), p.p.text)
+    };
+    let mirror_shown = truncate_to_width(
+        p,
+        &mirror_text,
+        field_fs,
+        DWRITE_FONT_WEIGHT_MEDIUM,
+        (fw - 24.0).max(1.0),
+    );
+    p.text(
+        &mirror_shown,
+        fx + 12.0,
+        fy,
+        (fw - 24.0).max(1.0),
+        32.0,
+        field_fs,
+        DWRITE_FONT_WEIGHT_MEDIUM,
+        mirror_color,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    if editing {
+        let tw = p.text_width(&mirror_shown, field_fs, DWRITE_FONT_WEIGHT_MEDIUM);
+        let caret_x = (fx + 12.0 + tw + 1.0).min(fx + fw - 9.0);
+        p.fill_rect(caret_x, fy + 9.0, 1.4, 14.0, p.p.accent_text);
+    }
+    p.hotspots.push(Hotspot {
+        x: fx,
+        y: fy,
+        w: fw,
+        h: 32.0,
+        action: Action::FocusUpdateMirror,
+        track: None,
+    });
+}
+
+fn truncate_to_width(
+    p: &Painter<'_>,
+    text: &str,
+    size: f32,
+    weight: DWRITE_FONT_WEIGHT,
+    max_w: f32,
+) -> String {
+    if p.text_width(text, size, weight) <= max_w {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        out.push(ch);
+        if p.text_width(&format!("{out}…"), size, weight) > max_w {
+            out.pop();
+            break;
+        }
+    }
+    out.push('…');
+    out
 }
 
 fn key_glyph(key: LockKey, on: bool) -> &'static str {

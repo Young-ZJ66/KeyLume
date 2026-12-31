@@ -203,6 +203,7 @@ fn general_theme_and_hide_tray_roundtrip() {
     assert!(defaults.general.auto_check_updates);
     assert!(defaults.general.auto_download_updates);
     assert_eq!(defaults.general.update_channel, UpdateChannel::Stable);
+    assert!(defaults.general.update_mirror.is_empty());
 
     store
         .update(|cfg| {
@@ -213,6 +214,8 @@ fn general_theme_and_hide_tray_roundtrip() {
             cfg.general.auto_check_updates = false;
             cfg.general.auto_download_updates = false;
             cfg.general.update_channel = UpdateChannel::Preview;
+            cfg.general.update_mirror =
+                " https://mirror.example.com/Young-ZJ66/KeyLume/ ".to_string();
         })
         .unwrap();
     let reloaded = ConfigStore::load(&path);
@@ -227,10 +230,15 @@ fn general_theme_and_hide_tray_roundtrip() {
         reloaded.snapshot().general.update_channel,
         UpdateChannel::Preview
     );
+    assert_eq!(
+        reloaded.snapshot().general.update_mirror,
+        "https://mirror.example.com/Young-ZJ66/KeyLume"
+    );
     let raw = fs::read_to_string(&path).unwrap();
     assert!(raw.contains("autoCheckUpdates"));
     assert!(raw.contains("autoDownloadUpdates"));
     assert!(raw.contains("\"updateChannel\": \"preview\""));
+    assert!(raw.contains("\"updateMirror\""));
     let _ = fs::remove_dir_all(dir);
 }
 

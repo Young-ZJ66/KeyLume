@@ -318,9 +318,11 @@ impl App {
         self.notify_settings_update();
         let tx = self.update_tx.clone();
         let kind = self.update_kind();
-        let channel = self.store.snapshot().general.update_channel;
+        let snapshot = self.store.snapshot();
+        let channel = snapshot.general.update_channel;
+        let mirror = snapshot.general.update_mirror;
         std::thread::spawn(move || {
-            let outcome = update::check_for_update(kind, channel);
+            let outcome = update::check_for_update(kind, channel, &mirror);
             let _ = tx.send(UpdateEvent::Checked {
                 generation,
                 manual,
@@ -348,6 +350,27 @@ impl App {
         self.notify_settings_update();
         // Treat an explicit channel switch like a manual check: never start a
         // download automatically, just present the "update available" state.
+        self.request_update_check(true);
+    }
+
+    fn on_update_mirror_changed(&mut self) {
+        if self.update_state.pending.is_some() {
+            // Keep an already downloaded update; the mirror only affects
+            // future checks/downloads.
+            self.notify_settings_update();
+            return;
+        }
+        if let Some(cancel) = self.update_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        self.update_generation = self.update_generation.wrapping_add(1);
+        self.update_busy = false;
+        self.update_check_started = None;
+        self.deferred_check = None;
+        self.update_offer = None;
+        update::cleanup_update_artifacts();
+        self.set_update_status(UpdateStatus::UpToDate);
+        self.notify_settings_update();
         self.request_update_check(true);
     }
 
@@ -862,6 +885,8 @@ impl App {
         }
         if previous.general.update_channel != updated.general.update_channel {
             self.on_update_channel_changed();
+        } else if previous.general.update_mirror != updated.general.update_mirror {
+            self.on_update_mirror_changed();
         }
         if previous.general.auto_check_updates != updated.general.auto_check_updates {
             self.schedule_update_timer();

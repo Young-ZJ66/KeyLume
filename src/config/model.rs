@@ -128,6 +128,9 @@ pub struct GeneralConfig {
     pub auto_check_updates: bool,
     pub auto_download_updates: bool,
     pub update_channel: UpdateChannel,
+    /// Optional update mirror base URL mirroring GitHub release paths; empty
+    /// uses the official GitHub release source.
+    pub update_mirror: String,
 }
 
 impl Default for GeneralConfig {
@@ -142,6 +145,7 @@ impl Default for GeneralConfig {
             auto_check_updates: true,
             auto_download_updates: true,
             update_channel: UpdateChannel::Stable,
+            update_mirror: String::new(),
         }
     }
 }
@@ -326,6 +330,19 @@ impl Config {
                 "general.fontSize {} -> {}",
                 old, self.general.font_size
             ));
+        }
+
+        let normalized_mirror: String = self
+            .general
+            .update_mirror
+            .trim()
+            .trim_end_matches('/')
+            .chars()
+            .take(256)
+            .collect();
+        if self.general.update_mirror != normalized_mirror {
+            fixed.push("general.updateMirror -> normalized".to_string());
+            self.general.update_mirror = normalized_mirror;
         }
 
         let trimmed_monitor = self.osd.monitor.trim().to_string();

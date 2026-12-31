@@ -1,8 +1,10 @@
+use std::cell::Cell;
 use std::cmp::Ordering as CmpOrdering;
 use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::mem::size_of;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,20 +19,19 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WinHttpSetOption, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT,
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
-    WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
 };
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_PAGE_URL: &str = "https://github.com/Young-ZJ66/KeyLume/releases";
-const RELEASES_API_URL: &str =
-    "https://api.github.com/repos/Young-ZJ66/KeyLume/releases?per_page=30";
-const LATEST_API_HOST: &str = "api.github.com";
+const OFFICIAL_BASE_URL: &str = "https://github.com/Young-ZJ66/KeyLume";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
 const MAX_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024;
 const MAX_PORTABLE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
+const MAX_MIRROR_URL_LEN: usize = 256;
 pub const AUTO_CHECK_DELAY_SECS: u64 = 8;
 const AUTO_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const AUTO_RETRY_INTERVAL_SECS: u64 = 6 * 60 * 60;
@@ -248,6 +249,43 @@ fn parse_https_host_path(url: &str) -> Option<(&str, &str)> {
     Some((authority, path))
 }
 
+fn ipv4_is_forbidden(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || (o[0] == 100 && (64..128).contains(&o[1]))
+        || o[0] >= 240
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+}
+
+fn ipv6_is_forbidden(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return ipv4_is_forbidden(v4);
+    }
+    let seg = ip.segments();
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (seg[0] & 0xfe00) == 0xfc00
+        || (seg[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xffc0) == 0xfec0
+        || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+        || (seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
+}
+
+fn ip_is_forbidden(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => ipv4_is_forbidden(v4),
+        IpAddr::V6(v6) => ipv6_is_forbidden(v6),
+    }
+}
+
 fn host_is_forbidden(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();
     if lower == "localhost"
@@ -257,34 +295,93 @@ fn host_is_forbidden(host: &str) -> bool {
     {
         return true;
     }
-    match lower.parse::<std::net::Ipv4Addr>() {
-        Ok(ip) => {
-            let o = ip.octets();
-            ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || ip.is_broadcast()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.is_documentation()
-                || (o[0] == 100 && (64..128).contains(&o[1]))
-                || o[0] >= 240
-                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-        }
+    match lower.parse::<IpAddr>() {
+        Ok(ip) => ip_is_forbidden(ip),
         Err(_) => false,
     }
 }
 
-pub fn validate_api_url(url: &str) -> Result<(), String> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or_else(|| "update endpoint must use HTTPS".to_string())?;
-    let host = rest.split('/').next().unwrap_or_default();
-    if !host.eq_ignore_ascii_case(LATEST_API_HOST) {
-        return Err(format!("unexpected update host: {host}"));
+fn host_is_official(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    lower == "github.com"
+        || lower == "objects.githubusercontent.com"
+        || lower == "release-assets.githubusercontent.com"
+}
+
+/// Resolve a custom mirror host and reject any address in loopback, private,
+/// link-local or reserved ranges before a request is made.
+fn host_resolves_public(host: &str) -> bool {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return !ip_is_forbidden(ip);
     }
-    Ok(())
+    let Ok(addrs) = (host, 443u16).to_socket_addrs() else {
+        return false;
+    };
+    let mut any = false;
+    for addr in addrs {
+        any = true;
+        if ip_is_forbidden(addr.ip()) {
+            return false;
+        }
+    }
+    any
+}
+
+/// Validate any HTTPS URL used for update traffic: HTTPS only, no credentials
+/// or explicit port, and never loopback/private/reserved hosts. Official
+/// GitHub hosts are allow-listed; custom mirror hosts must resolve only to
+/// public addresses.
+pub fn validate_public_https_url(url: &str) -> bool {
+    let Some((host, _)) = parse_https_host_path(url) else {
+        return false;
+    };
+    if host_is_forbidden(host) {
+        return false;
+    }
+    if host_is_official(host) {
+        return true;
+    }
+    host_resolves_public(host)
+}
+
+/// Validate and normalize a user-provided mirror base URL. An empty value is
+/// valid and selects the official GitHub release source. Mirrors must expose
+/// `{base}/releases.atom` (optional fallback to GitHub's feed) and
+/// `{base}/releases/download/<tag>/<asset>`.
+pub fn validate_mirror_base_url(input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().count() > MAX_MIRROR_URL_LEN {
+        return Err("更新镜像地址过长".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_ascii_whitespace() || c.is_control())
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+    {
+        return Err("更新镜像地址格式无效".to_string());
+    }
+    let Some((host, path)) = parse_https_host_path(trimmed) else {
+        return Err("更新镜像必须使用 HTTPS 地址且不能包含端口或用户信息".to_string());
+    };
+    if host_is_forbidden(host) {
+        return Err("更新镜像不能指向本机、内网或保留地址".to_string());
+    }
+    if path.split('/').any(|seg| seg == "." || seg == "..") {
+        return Err("更新镜像路径无效".to_string());
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with("/releases")
+        || lower.ends_with("/releases.atom")
+        || lower.contains("/releases/download/")
+        || lower.contains("/releases/tag/")
+    {
+        return Err("更新镜像应填写仓库根地址，不要包含 releases 路径".to_string());
+    }
+    Ok(trimmed.trim_end_matches('/').to_string())
 }
 
 /// Download URLs must be HTTPS, use one of the allow-listed GitHub hosts and
@@ -303,6 +400,10 @@ pub fn validate_download_url(url: &str) -> bool {
     }
     host.eq_ignore_ascii_case("objects.githubusercontent.com")
         || host.eq_ignore_ascii_case("release-assets.githubusercontent.com")
+}
+
+fn validate_any_update_url(url: &str) -> bool {
+    validate_download_url(url) || validate_public_https_url(url)
 }
 
 pub fn validate_release_url(url: &str) -> bool {
@@ -462,189 +563,172 @@ impl Drop for WinHttpHandle {
     }
 }
 
-fn read_releases() -> Result<Vec<ReleaseInfo>, String> {
-    validate_api_url(RELEASES_API_URL)?;
+fn xml_unescape(text: &str) -> String {
+    text.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
 
-    unsafe {
-        let session = WinHttpOpen(
-            w!("KeyLume"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        );
-        if session.is_null() {
-            return Err("WinHttpOpen 失败".to_string());
-        }
-        let session = WinHttpHandle(session);
-        let _ = WinHttpSetTimeouts(session.0, 4000, 4000, 5000, 8000);
+fn is_safe_release_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 64
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+}
 
-        let connect = WinHttpConnect(
-            session.0,
-            w!("api.github.com"),
-            INTERNET_DEFAULT_HTTPS_PORT,
-            0,
-        );
-        if connect.is_null() {
-            return Err("无法连接 GitHub API".to_string());
-        }
-        let connect = WinHttpHandle(connect);
-
-        let request = WinHttpOpenRequest(
-            connect.0,
-            w!("GET"),
-            w!("/repos/Young-ZJ66/KeyLume/releases?per_page=30"),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        );
-        if request.is_null() {
-            return Err("创建更新请求失败".to_string());
-        }
-        let request = WinHttpHandle(request);
-
-        let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        let _ = WinHttpSetOption(
-            Some(request.0 as *const c_void),
-            WINHTTP_OPTION_REDIRECT_POLICY,
-            Some(std::slice::from_raw_parts(
-                &policy as *const u32 as *const u8,
-                size_of::<u32>(),
-            )),
-        );
-
-        let headers: Vec<u16> = format!(
-            "Accept: application/vnd.github+json\r\nUser-Agent: KeyLume/{CURRENT_VERSION}\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
-        )
-        .encode_utf16()
-        .collect();
-        WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0)
-            .map_err(|e| format!("发送更新请求失败: {e}"))?;
-        WinHttpReceiveResponse(request.0, ptr::null_mut())
-            .map_err(|e| format!("接收更新响应失败: {e}"))?;
-
-        let mut status = 0u32;
-        let mut status_len = size_of::<u32>() as u32;
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some(&mut status as *mut u32 as *mut c_void),
-            &mut status_len,
-            ptr::null_mut(),
-        )
-        .map_err(|e| format!("读取更新状态码失败: {e}"))?;
-
-        if status == 404 {
-            return Ok(Vec::new());
-        }
-        if status == 403 || status == 429 {
-            return Err("GitHub API 请求过于频繁".to_string());
-        }
-        if status != 200 {
-            return Err(format!("GitHub API 返回 HTTP {status}"));
-        }
-
-        let mut body = Vec::new();
-        loop {
-            let mut available = 0u32;
-            WinHttpQueryDataAvailable(request.0, &mut available)
-                .map_err(|e| format!("读取更新数据失败: {e}"))?;
-            if available == 0 {
-                break;
-            }
-            let chunk = available.min(16 * 1024);
-            let mut buffer = vec![0u8; chunk as usize];
-            let mut read = 0u32;
-            WinHttpReadData(
-                request.0,
-                buffer.as_mut_ptr() as *mut c_void,
-                chunk,
-                &mut read,
-            )
-            .map_err(|e| format!("读取更新内容失败: {e}"))?;
-            if read == 0 {
-                break;
-            }
-            body.extend_from_slice(&buffer[..read as usize]);
-            if body.len() > MAX_RESPONSE_BYTES {
-                return Err("更新响应过大".to_string());
-            }
-        }
-
-        let value: serde_json::Value =
-            serde_json::from_slice(&body).map_err(|e| format!("解析更新响应失败: {e}"))?;
-        let mut releases = Vec::new();
-        if let Some(items) = value.as_array() {
-            for item in items {
-                if item.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    continue;
+fn atom_entry_tag(entry: &str) -> Option<String> {
+    let mut rest = entry;
+    while let Some(pos) = rest.find("<link") {
+        let after = &rest[pos..];
+        let end = after.find('>')?;
+        let tag = &after[..=end];
+        if tag.contains("rel=\"alternate\"") {
+            if let Some(href_pos) = tag.find("href=\"") {
+                let value = &tag[href_pos + 6..];
+                if let Some(q) = value.find('"') {
+                    let href = xml_unescape(&value[..q]);
+                    if let Some(found) = href.split("/releases/tag/").nth(1) {
+                        let found = found.split(['?', '#']).next().unwrap_or(found).trim();
+                        if is_safe_release_tag(found) {
+                            return Some(found.to_string());
+                        }
+                        // The feed explicitly names an unsafe tag: skip the
+                        // entry instead of falling back to its id.
+                        return None;
+                    }
                 }
-                let Some(tag) = item
-                    .get("tag_name")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|tag| !tag.is_empty())
-                else {
-                    continue;
-                };
-                let version = normalize_version(tag);
-                let prerelease_flag = item
-                    .get("prerelease")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let is_prerelease = prerelease_flag || is_prerelease_version(&version);
-                let assets: Vec<ReleaseAsset> = item
-                    .get("assets")
-                    .and_then(|v| v.as_array())
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| {
-                                let name = item.get("name")?.as_str()?.trim().to_string();
-                                let url = item
-                                    .get("browser_download_url")?
-                                    .as_str()?
-                                    .trim()
-                                    .to_string();
-                                let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-                                if validate_download_url(&url) {
-                                    Some(ReleaseAsset { name, url, size })
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let find = |name: String| {
-                    assets
-                        .iter()
-                        .find(|asset| asset.name.eq_ignore_ascii_case(&name))
-                        .cloned()
-                };
-                let setup = find(UpdateKind::Installer.asset_name(&version));
-                let portable = find(UpdateKind::Portable.asset_name(&version));
-                let checksum = find("SHA256SUMS.txt".to_string());
-                releases.push(ReleaseInfo {
-                    version,
-                    is_prerelease,
-                    setup,
-                    portable,
-                    checksum,
-                });
             }
         }
-        Ok(releases)
+        rest = &after[end..];
     }
+    // Fallback: tag:github.com,2008:Repository/<id>/<tag>
+    if let Some(start) = entry.find("<id>") {
+        let after = &entry[start + 4..];
+        if let Some(end) = after.find("</id>") {
+            let id = xml_unescape(after[..end].trim());
+            if let Some(tag) = id.rsplit('/').next() {
+                if is_safe_release_tag(tag) {
+                    return Some(tag.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parse the GitHub Releases Atom feed. Unlike the REST API this endpoint is
+/// served by github.com itself, has no API rate limit, and lists prereleases
+/// alongside stable releases. Asset filenames are deterministic for a tag, so
+/// download URLs are constructed against `download_base` (official GitHub or
+/// the user's mirror).
+fn parse_atom_feed(xml: &str, download_base: &str) -> Vec<ReleaseInfo> {
+    let mut releases = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<entry") {
+        let after = &rest[start..];
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        let body_start = open_end + 1;
+        let Some(close) = after[body_start..].find("</entry>") else {
+            break;
+        };
+        let entry = &after[body_start..body_start + close];
+        rest = &after[body_start + close + "</entry>".len()..];
+        let Some(tag) = atom_entry_tag(entry) else {
+            continue;
+        };
+        let version = normalize_version(&tag);
+        if parse_version(&version).is_none() {
+            continue;
+        }
+        let is_prerelease = is_prerelease_version(&version);
+        let asset = |name: String| ReleaseAsset {
+            url: format!("{download_base}/releases/download/{tag}/{name}"),
+            name,
+            size: 0,
+        };
+        releases.push(ReleaseInfo {
+            version: version.clone(),
+            is_prerelease,
+            setup: Some(asset(UpdateKind::Installer.asset_name(&version))),
+            portable: Some(asset(UpdateKind::Portable.asset_name(&version))),
+            checksum: Some(asset("SHA256SUMS.txt".to_string())),
+        });
+    }
+    releases
+}
+
+fn read_releases_atom(feed_base: &str, download_base: &str) -> Result<Vec<ReleaseInfo>, String> {
+    let feed_url = format!("{feed_base}/releases.atom");
+    if !validate_public_https_url(&feed_url) {
+        return Err("不安全的更新源地址".to_string());
+    }
+    let cancel = AtomicBool::new(false);
+    let mut body = Vec::new();
+    http_get(
+        &feed_url,
+        MAX_RESPONSE_BYTES,
+        &cancel,
+        validate_public_https_url,
+        |_| {},
+        |chunk| {
+            body.extend_from_slice(chunk);
+            if body.len() > MAX_RESPONSE_BYTES {
+                Err("更新源响应过大".to_string())
+            } else {
+                Ok(())
+            }
+        },
+    )?;
+    let xml = String::from_utf8_lossy(&body);
+    if !xml.contains("<feed") {
+        return Err("更新源不是有效的 Atom 源".to_string());
+    }
+    Ok(parse_atom_feed(&xml, download_base))
 }
 
 /// Checks published releases for an update matching `kind` and `channel`.
+/// Release metadata comes from the Atom feed (no GitHub REST API / API rate
+/// limit); when a mirror is configured its feed is tried first, then the
+/// official GitHub feed, while downloads always go to the configured mirror.
 /// Unavailable assets or network/host problems are treated as up to date by
 /// the caller.
-pub fn check_for_update(kind: UpdateKind, channel: UpdateChannel) -> Result<CheckOutcome, String> {
-    let releases = read_releases()?;
+pub fn check_for_update(
+    kind: UpdateKind,
+    channel: UpdateChannel,
+    mirror: &str,
+) -> Result<CheckOutcome, String> {
+    let mirror_base = match validate_mirror_base_url(mirror) {
+        Ok(base) if !base.is_empty() => Some(base),
+        Ok(_) => None,
+        Err(e) => {
+            crate::platform::log_line(&format!("更新镜像配置无效，回退 GitHub 官方: {e}"));
+            None
+        }
+    };
+    let download_base = mirror_base.as_deref().unwrap_or(OFFICIAL_BASE_URL);
+    let mut feeds: Vec<String> = Vec::new();
+    if let Some(base) = &mirror_base {
+        feeds.push(base.clone());
+    }
+    feeds.push(OFFICIAL_BASE_URL.to_string());
+    let mut last_error = None;
+    let mut releases = None;
+    for feed in feeds {
+        match read_releases_atom(&feed, download_base) {
+            Ok(list) => {
+                releases = Some(list);
+                break;
+            }
+            Err(e) => last_error = Some(e),
+        }
+    }
+    let releases =
+        releases.ok_or_else(|| last_error.unwrap_or_else(|| "无法获取更新源".to_string()))?;
     let Some(info) = select_release(&releases, channel, CURRENT_VERSION) else {
         return Ok(CheckOutcome::UpToDate);
     };
@@ -688,6 +772,8 @@ fn http_get(
     url: &str,
     max_bytes: usize,
     cancel: &AtomicBool,
+    validate: impl Fn(&str) -> bool,
+    mut on_total: impl FnMut(Option<u64>),
     mut sink: impl FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut current = url.to_string();
@@ -695,8 +781,8 @@ fn http_get(
         if cancel.load(Ordering::SeqCst) {
             return Err("已取消".to_string());
         }
-        if !validate_download_url(&current) {
-            return Err("不安全的更新下载地址".to_string());
+        if !validate(&current) {
+            return Err("不安全的更新地址".to_string());
         }
         let (host, path) = parse_https_host_path(&current).ok_or("更新地址格式无效")?;
         let host_wide = crate::platform::wide_null(host);
@@ -793,6 +879,21 @@ fn http_get(
             }
             if status != 200 {
                 return Err(format!("下载返回 HTTP {status}"));
+            }
+            let mut content_length = 0u32;
+            let mut content_length_size = size_of::<u32>() as u32;
+            if WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut content_length as *mut u32 as *mut c_void),
+                &mut content_length_size,
+                ptr::null_mut(),
+            )
+            .is_ok()
+                && content_length > 0
+            {
+                on_total(Some(content_length as u64));
             }
 
             let mut total = 0usize;
@@ -916,14 +1017,21 @@ pub fn download_update(
     fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
 
     let mut sums = Vec::new();
-    http_get(&offer.checksum.url, MAX_CHECKSUM_BYTES, cancel, |chunk| {
-        sums.extend_from_slice(chunk);
-        if sums.len() > MAX_CHECKSUM_BYTES {
-            Err("校验文件过大".to_string())
-        } else {
-            Ok(())
-        }
-    })?;
+    http_get(
+        &offer.checksum.url,
+        MAX_CHECKSUM_BYTES,
+        cancel,
+        validate_any_update_url,
+        |_| {},
+        |chunk| {
+            sums.extend_from_slice(chunk);
+            if sums.len() > MAX_CHECKSUM_BYTES {
+                Err("校验文件过大".to_string())
+            } else {
+                Ok(())
+            }
+        },
+    )?;
     let expected = parse_sha256sums(&String::from_utf8_lossy(&sums), &offer.asset.name)
         .ok_or_else(|| "校验文件中未找到更新包".to_string())?;
 
@@ -932,26 +1040,40 @@ pub fn download_update(
     let part_path = dir.join(format!("{file_name}.part"));
     let _ = fs::remove_file(&part_path);
     let mut file = File::create(&part_path).map_err(|e| format!("创建更新文件失败: {e}"))?;
-    let expected_size = offer.asset.size;
+    // Atom feeds do not carry asset sizes; use the download response's
+    // Content-Length header when available for accurate progress.
+    let expected_size = Cell::new(offer.asset.size);
     let mut written = 0u64;
     let mut last_pct = 0u32;
-    let result = http_get(&offer.asset.url, MAX_DOWNLOAD_BYTES, cancel, |chunk| {
-        if written + chunk.len() as u64 > MAX_DOWNLOAD_BYTES as u64 {
-            return Err("更新包过大".to_string());
-        }
-        file.write_all(chunk)
-            .map_err(|e| format!("写入更新包失败: {e}"))?;
-        written += chunk.len() as u64;
-        let pct = ((written.min(expected_size) * 90)
-            .checked_div(expected_size)
-            .unwrap_or(0) as u32)
-            .min(90);
-        if pct != last_pct {
-            last_pct = pct;
-            progress(pct);
-        }
-        Ok(())
-    });
+    let result = http_get(
+        &offer.asset.url,
+        MAX_DOWNLOAD_BYTES,
+        cancel,
+        validate_any_update_url,
+        |total| {
+            if let Some(total) = total {
+                expected_size.set(total);
+            }
+        },
+        |chunk| {
+            if written + chunk.len() as u64 > MAX_DOWNLOAD_BYTES as u64 {
+                return Err("更新包过大".to_string());
+            }
+            file.write_all(chunk)
+                .map_err(|e| format!("写入更新包失败: {e}"))?;
+            written += chunk.len() as u64;
+            let expected = expected_size.get();
+            let pct = (written.min(expected) * 90)
+                .checked_div(expected)
+                .unwrap_or(0) as u32;
+            let pct = pct.min(90);
+            if pct != last_pct {
+                last_pct = pct;
+                progress(pct);
+            }
+            Ok(())
+        },
+    );
     drop(file);
     if let Err(e) = result {
         let _ = fs::remove_file(&part_path);
@@ -1406,20 +1528,96 @@ mod tests {
     }
 
     #[test]
-    fn update_host_validation() {
-        assert!(validate_api_url(
-            "https://api.github.com/repos/Young-ZJ66/KeyLume/releases?per_page=30"
-        )
-        .is_ok());
-        assert!(validate_api_url("http://api.github.com/x").is_err());
-        assert!(validate_api_url("https://localhost/releases").is_err());
-        assert!(validate_api_url("https://evil.example/api.github.com").is_err());
+    fn update_source_validation() {
+        assert_eq!(validate_mirror_base_url("").unwrap(), "");
+        assert_eq!(
+            validate_mirror_base_url(" https://mirror.example.com/Young-ZJ66/KeyLume/ ").unwrap(),
+            "https://mirror.example.com/Young-ZJ66/KeyLume"
+        );
+        for bad in [
+            "http://mirror.example.com/Young-ZJ66/KeyLume",
+            "https://localhost/Young-ZJ66/KeyLume",
+            "https://127.0.0.1/Young-ZJ66/KeyLume",
+            "https://192.168.1.2/Young-ZJ66/KeyLume",
+            "https://10.0.0.1/Young-ZJ66/KeyLume",
+            "https://user:pass@mirror.example.com/Young-ZJ66/KeyLume",
+            "https://mirror.example.com:8443/Young-ZJ66/KeyLume",
+            "https://mirror.example.com/Young-ZJ66/KeyLume?x=1",
+            "https://mirror.example.com/Young-ZJ66/KeyLume/releases",
+            "https://mirror.example.com/Young-ZJ66/KeyLume/releases.atom",
+            "https://mirror.example.com/Young-ZJ66/KeyLume/releases/download/v1/a.exe",
+            "https://mirror.example.com/Young-ZJ66/../KeyLume",
+        ] {
+            assert!(
+                validate_mirror_base_url(bad).is_err(),
+                "should reject {bad}"
+            );
+        }
+        assert!(validate_public_https_url(
+            "https://github.com/Young-ZJ66/KeyLume/releases.atom"
+        ));
+        assert!(validate_public_https_url(
+            "https://93.184.216.34/releases.atom"
+        ));
+        assert!(!validate_public_https_url("http://github.com/a"));
+        assert!(!validate_public_https_url("https://localhost/a"));
+        assert!(!validate_public_https_url("https://127.0.0.1/a"));
+        assert!(!validate_public_https_url("https://10.0.0.1/a"));
+        assert!(!validate_public_https_url("https://[::1]/a"));
+        assert!(!validate_public_https_url("https://user@github.com/a"));
         assert!(validate_release_url(
             "https://github.com/Young-ZJ66/KeyLume/releases/tag/v0.1.0"
         ));
         assert!(!validate_release_url(
             "http://github.com/Young-ZJ66/KeyLume"
         ));
+    }
+
+    #[test]
+    fn atom_feed_parsing() {
+        let xml = r#"<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
+<entry>
+  <id>tag:github.com,2008:Repository/1515194907/v0.1.0-rc.8</id>
+  <link rel="alternate" type="text/html" href="https://github.com/Young-ZJ66/KeyLume/releases/tag/v0.1.0-rc.8"/>
+  <title>KeyLume v0.1.0-rc.8</title>
+</entry>
+<entry>
+  <id>tag:github.com,2008:Repository/1515194907/v0.2.0</id>
+  <link rel="alternate" type="text/html" href="https://github.com/Young-ZJ66/KeyLume/releases/tag/v0.2.0"/>
+  <title>KeyLume v0.2.0</title>
+</entry>
+<entry>
+  <id>tag:github.com,2008:Repository/1515194907/v9.9.9</id>
+  <link rel="alternate" type="text/html" href="https://github.com/Young-ZJ66/KeyLume/releases/tag/..%2Fevil"/>
+</entry>
+</feed>"#;
+        let base = "https://mirror.example.com/Young-ZJ66/KeyLume";
+        let releases = parse_atom_feed(xml, base);
+        assert_eq!(releases.len(), 2);
+        assert_eq!(releases[0].version, "0.1.0-rc.8");
+        assert!(releases[0].is_prerelease);
+        assert_eq!(
+            releases[0].setup.as_ref().unwrap().url,
+            format!("{base}/releases/download/v0.1.0-rc.8/KeyLume-0.1.0-rc.8-setup.exe")
+        );
+        assert_eq!(
+            releases[0].checksum.as_ref().unwrap().url,
+            format!("{base}/releases/download/v0.1.0-rc.8/SHA256SUMS.txt")
+        );
+        assert_eq!(releases[1].version, "0.2.0");
+        assert!(!releases[1].is_prerelease);
+        assert_eq!(
+            select_release(&releases, UpdateChannel::Stable, "0.1.0")
+                .unwrap()
+                .version,
+            "0.2.0"
+        );
+        assert_eq!(
+            select_release(&releases, UpdateChannel::Preview, "0.1.0-rc.7")
+                .unwrap()
+                .version,
+            "0.2.0"
+        );
     }
 
     #[test]
@@ -1588,11 +1786,26 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires network access to GitHub API"]
+    #[ignore = "requires network access to the GitHub Releases Atom feed"]
     fn live_github_release_lookup() {
-        let outcome = check_for_update(UpdateKind::Installer, UpdateChannel::Preview);
+        let outcome = check_for_update(UpdateKind::Installer, UpdateChannel::Preview, "");
         println!("live update outcome: {outcome:?}");
         assert!(outcome.is_ok());
-        assert!(check_for_update(UpdateKind::Installer, UpdateChannel::Stable).is_ok());
+        assert!(check_for_update(UpdateKind::Installer, UpdateChannel::Stable, "").is_ok());
+        // Mirror code path (using the official repository root as a mirror).
+        let mirror = check_for_update(
+            UpdateKind::Portable,
+            UpdateChannel::Preview,
+            "https://github.com/Young-ZJ66/KeyLume",
+        );
+        println!("mirror update outcome: {mirror:?}");
+        assert!(mirror.is_ok());
+        // Invalid mirror config falls back to the official source.
+        assert!(check_for_update(
+            UpdateKind::Installer,
+            UpdateChannel::Preview,
+            "http://insecure.example"
+        )
+        .is_ok());
     }
 }
