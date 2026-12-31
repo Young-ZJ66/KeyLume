@@ -80,6 +80,7 @@ pub struct App {
     taskbar_created_message: u32,
     last_foreground: HWND,
     sync_due: Option<Instant>,
+    last_raw_toggle: Option<Instant>,
     update_shared: Arc<Mutex<UpdateStatus>>,
     update_state: UpdateStateFile,
     update_offer: Option<UpdateOffer>,
@@ -219,6 +220,7 @@ impl App {
             taskbar_created_message,
             last_foreground,
             sync_due: None,
+            last_raw_toggle: None,
             update_shared,
             update_state,
             update_offer: None,
@@ -673,12 +675,21 @@ impl App {
             self.sync_due = Some(Instant::now() + Duration::from_millis(SYNC_DELAY_MS));
         }
         if self.sync_due.is_some_and(|due| Instant::now() >= due) {
+            // Never race a foreground-change resync against a fresh raw input
+            // event; wait until the key toggle has settled in the system state.
+            if self
+                .last_raw_toggle
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(900))
+            {
+                self.sync_due = Some(Instant::now() + Duration::from_millis(200));
+                return;
+            }
             self.sync_due = None;
             let system = system_lock_states();
-            let events = self.input.sync_from_system(system);
-            for event in events {
-                self.on_lock_event(event);
-            }
+            // Reconcile silently: this only repairs the cached state after keys
+            // pressed in elevated/UIPI windows; it must not emit extra OSD
+            // toggles on its own.
+            let _ = self.input.sync_from_system(system);
         }
     }
 
@@ -812,7 +823,12 @@ impl App {
     /// Spawns an elevated copy of KeyLume (UAC) and schedules this instance to
     /// exit so the new process can take over the single-instance mutex.
     pub fn restart_elevated(&mut self) -> Result<(), String> {
-        crate::platform::launch_elevated_self()?;
+        log_line("请求以管理员身份重启");
+        if let Err(e) = crate::platform::launch_elevated_self() {
+            log_line(&format!("请求管理员重启失败: {e}"));
+            return Err(e);
+        }
+        log_line("已启动管理员实例，当前实例即将退出");
         unsafe {
             let _ = PostMessageW(Some(self.hidden_hwnd), WM_APP_QUIT, WPARAM(0), LPARAM(0));
         }
@@ -870,6 +886,7 @@ impl App {
         match msg {
             WM_INPUT => {
                 if let Some(event) = self.input.handle_raw_input(lparam) {
+                    self.last_raw_toggle = Some(Instant::now());
                     self.on_lock_event(event);
                 }
                 LRESULT(0)

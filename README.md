@@ -7,7 +7,7 @@
 [![CI](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml/badge.svg)](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml)
 [![Windows 11](https://img.shields.io/badge/Windows-11%2022H2%2B-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Young-ZJ66/KeyLume)
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-0.1.0--rc.1-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
+[![Version](https://img.shields.io/badge/version-0.1.0--rc.2-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue?style=flat-square)](LICENSE)
 [![Size](https://img.shields.io/badge/binary-~1.0%20MB-7c5cff?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![Languages](https://img.shields.io/badge/languages-12-0ea5e9?style=flat-square)](#-为什么选择-keylume)
@@ -77,7 +77,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 - 每个 Release 均附带 `SHA256SUMS.txt`，下载后可用 PowerShell 校验：
 
 ```powershell
-Get-FileHash .\KeyLume-0.1.0-rc.1-setup.exe -Algorithm SHA256
+Get-FileHash .\KeyLume-0.1.0-rc.2-setup.exe -Algorithm SHA256
 # 与 SHA256SUMS.txt 中对应行比对（忽略大小写）
 ```
 
@@ -207,6 +207,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 ## 🗺️ 路线图
 
 - [x] **V0.1.0-rc.1** — 首个公开预览版：锁键 OSD（Caps Lock / Num Lock / Scroll Lock）、HostBackdropBrush 实时玻璃、无色液态玻璃默认外观、液态玻璃实时折射（实验）、9 种位置预设 + X/Y 百分比自定义、Raw Input 监听、UIPI 状态同步、托盘与单实例、管理员启动 + 自启组合、界面主题/侧栏收起/隐藏托盘、自动检查/下载/安装更新（正式版/预览版通道，便携版自动解压替换）、原生设置窗口、12 种语言、安装包与便携版、AGPL-3.0 许可、CI 与 Release 自动化
+- [x] **V0.1.0-rc.2** — 修复液态玻璃在部分电脑上的采样兼容性并增加窗口捕获回退；改用异步键状态并静默校正锁键状态，消除 OSD 反复切换；修复管理员重启时单实例互斥量句柄泄漏导致无法自动重启；安装目录不再放置 README/LICENSE，卸载文件移入 `uninstall` 子目录
 - [ ] **V1.0** — 根据预览版反馈修正问题后发布首个正式版
 - [ ] **V1.1** — 液态玻璃视觉增强、音量 OSD 评估
 - [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）

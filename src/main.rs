@@ -26,7 +26,7 @@ fn main() {
     let instance = if elevated_restart || after_update {
         // Give the old instance time to release the mutex after spawning us.
         let mut acquired = None;
-        for _ in 0..80 {
+        for _ in 0..300 {
             if let Some(instance) = acquire_single_instance() {
                 acquired = Some(instance);
                 break;
@@ -36,6 +36,7 @@ fn main() {
         match acquired {
             Some(instance) => instance,
             None => {
+                log_line("等待旧实例退出超时，尝试唤醒现有实例");
                 notify_existing_instance();
                 return;
             }

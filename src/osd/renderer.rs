@@ -721,8 +721,10 @@ struct RenderThread {
     refract: Option<RefractionCapture>,
     refract_key: Option<(HWND, i32, i32, i32, i32)>,
     refract_attempt: Option<(HWND, i32, i32, i32, i32)>,
+    refract_started: Option<Instant>,
     magnifier: Option<MagnifierHost>,
     magnifier_active: bool,
+    magnifier_failed: bool,
     current_target: Option<TargetInfo>,
     last_tick: Instant,
 }
@@ -748,7 +750,10 @@ impl RenderThread {
             None
         } else {
             match HostBackdrop::new(glass_hwnd) {
-                Ok(glass) => Some(glass),
+                Ok(glass) => {
+                    log_error("实时玻璃 HostBackdrop 初始化成功");
+                    Some(glass)
+                }
                 Err(e) => {
                     log_error(&format!("实时玻璃初始化失败，回退抓屏玻璃: {e}"));
                     None
@@ -805,8 +810,10 @@ impl RenderThread {
             refract: None,
             refract_key: None,
             refract_attempt: None,
+            refract_started: None,
             magnifier: None,
             magnifier_active: false,
+            magnifier_failed: false,
             current_target: None,
             last_tick: Instant::now(),
         };
@@ -840,6 +847,7 @@ impl RenderThread {
 
     fn clear_refraction_layer(&mut self) {
         self.refract_attempt = None;
+        self.refract_started = None;
         if self.refract.is_some() {
             self.refract = None;
             self.graphics.disable_refraction();
@@ -849,6 +857,7 @@ impl RenderThread {
     fn stop_refraction(&mut self) {
         self.refract_key = None;
         self.refract_attempt = None;
+        self.refract_started = None;
         self.magnifier_active = false;
         if let Some(mag) = &self.magnifier {
             mag.hide();
@@ -858,11 +867,18 @@ impl RenderThread {
     }
 
     fn prepare_magnifier(&mut self, target: &TargetInfo) -> Option<HWND> {
+        if self.magnifier_failed {
+            return None;
+        }
         if self.magnifier.is_none() {
             match MagnifierHost::new() {
-                Ok(mag) => self.magnifier = Some(mag),
+                Ok(mag) => {
+                    log_error("放大镜镜像初始化成功");
+                    self.magnifier = Some(mag);
+                }
                 Err(e) => {
                     log_error(&format!("放大镜背景初始化失败，回退窗口捕获: {e}"));
+                    self.magnifier_failed = true;
                     self.magnifier_active = false;
                     return None;
                 }
@@ -874,14 +890,20 @@ impl RenderThread {
             .map(|m| m.hwnd())
             .unwrap_or_default();
         if let Some(mag) = &self.magnifier {
-            mag.show(
+            if !mag.show(
                 target.x,
                 target.y,
                 target.width,
                 target.height,
                 self.hwnd,
                 self.glass_hwnd,
-            );
+            ) {
+                log_error("放大镜镜像启动失败，回退窗口捕获");
+                mag.hide();
+                self.magnifier_failed = true;
+                self.magnifier_active = false;
+                return None;
+            }
             self.magnifier_active = true;
             Some(hwnd)
         } else {
@@ -890,10 +912,45 @@ impl RenderThread {
         }
     }
 
-    fn ensure_refraction_capture(&mut self, target: &TargetInfo, window: HWND) {
+    /// Starts refraction capture, preferring the invisible Magnifier mirror and
+    /// falling back to capturing a covering window whenever the mirror or its
+    /// WGC capture fails on the current machine.
+    fn begin_refraction(&mut self, target: &TargetInfo, foreground: HWND, allow_mirror: bool) {
+        let fg = if foreground.0.is_null() {
+            foreground_window()
+        } else {
+            foreground
+        };
+        if allow_mirror && !self.magnifier_failed {
+            if let Some(mag) = self.prepare_magnifier(target) {
+                if self.ensure_refraction_capture(target, mag) {
+                    return;
+                }
+                log_error("放大镜捕获创建失败，回退窗口捕获");
+                self.magnifier_failed = true;
+                self.magnifier_active = false;
+                if let Some(m) = &self.magnifier {
+                    m.hide();
+                }
+                self.refract = None;
+                self.refract_key = None;
+                self.refract_attempt = None;
+                self.refract_started = None;
+                self.graphics.disable_refraction();
+            }
+        }
+        let window = pick_capture_window(target, fg, self.hwnd, self.glass_hwnd);
+        if window.0.is_null() {
+            self.stop_refraction();
+        } else {
+            self.ensure_refraction_capture(target, window);
+        }
+    }
+
+    fn ensure_refraction_capture(&mut self, target: &TargetInfo, window: HWND) -> bool {
         if window.0.is_null() || window == self.hwnd || window == self.glass_hwnd {
             self.stop_refraction();
-            return;
+            return false;
         }
         let is_mirror = self
             .magnifier
@@ -917,13 +974,14 @@ impl RenderThread {
         };
         let key = (window, cap_x, cap_y, cap_w as i32, cap_h as i32);
         if self.refract.is_some() && self.refract_key == Some(key) {
-            return;
+            return true;
         }
         if self.refract.is_none() && self.refract_attempt == Some(key) {
-            return;
+            return false;
         }
         self.refract = None;
         self.refract_key = None;
+        self.refract_started = None;
         self.graphics.disable_refraction();
         self.refract_attempt = Some(key);
         match RefractionCapture::start(
@@ -937,12 +995,34 @@ impl RenderThread {
             Ok(cap) => {
                 self.refract = Some(cap);
                 self.refract_key = Some(key);
+                self.refract_started = Some(Instant::now());
+                true
             }
             Err(e) => {
                 log_error(&format!("实时折射初始化失败，继续使用实时玻璃: {e}"));
+                false
             }
         }
     }
+
+    fn fail_refraction(&mut self, target: &TargetInfo, message: String) {
+        log_error(&message);
+        let was_mirror = self.magnifier_active;
+        self.refract = None;
+        self.refract_key = None;
+        self.refract_started = None;
+        self.graphics.disable_refraction();
+        if was_mirror {
+            self.magnifier_failed = true;
+            self.magnifier_active = false;
+            if let Some(mag) = &self.magnifier {
+                mag.hide();
+            }
+            self.refract_attempt = None;
+            self.begin_refraction(target, foreground_window(), false);
+        }
+    }
+
     fn poll_refraction(&mut self, target: &TargetInfo, blur: u32) {
         if self.refract.is_none() {
             return;
@@ -962,19 +1042,16 @@ impl RenderThread {
                         target.px_scale,
                         blur,
                     ) {
-                        log_error(&format!("实时折射绘制失败，回退实时玻璃: {e}"));
-                        self.refract = None;
-                        self.refract_key = None;
-                        self.graphics.disable_refraction();
+                        self.fail_refraction(
+                            target,
+                            format!("实时折射绘制失败，回退实时玻璃: {e}"),
+                        );
                     }
                 }
             }
             Ok(false) => {}
             Err(e) => {
-                log_error(&format!("实时折射帧获取失败，回退实时玻璃: {e}"));
-                self.refract = None;
-                self.refract_key = None;
-                self.graphics.disable_refraction();
+                self.fail_refraction(target, format!("实时折射帧获取失败，回退实时玻璃: {e}"));
             }
         }
     }
@@ -1275,16 +1352,7 @@ impl RenderThread {
         }
         self.current_target = Some(target);
         if cfg.osd.real_glass {
-            let fg = if foreground.0.is_null() {
-                foreground_window()
-            } else {
-                foreground
-            };
-            let capture_window = match self.prepare_magnifier(&target) {
-                Some(mag) => mag,
-                None => pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd),
-            };
-            self.ensure_refraction_capture(&target, capture_window);
+            self.begin_refraction(&target, foreground, true);
             self.poll_refraction(&target, blur);
         } else {
             self.stop_refraction();
@@ -1380,16 +1448,7 @@ impl RenderThread {
         }
         self.current_target = Some(target);
         if cfg.osd.real_glass {
-            let fg = if self.last_foreground.0.is_null() {
-                foreground_window()
-            } else {
-                self.last_foreground
-            };
-            let capture_window = match self.prepare_magnifier(&target) {
-                Some(mag) => mag,
-                None => pick_capture_window(&target, fg, self.hwnd, self.glass_hwnd),
-            };
-            self.ensure_refraction_capture(&target, capture_window);
+            self.begin_refraction(&target, self.last_foreground, true);
             self.poll_refraction(&target, blur);
         } else {
             self.stop_refraction();
@@ -1410,6 +1469,38 @@ impl RenderThread {
                 if self.magnifier_active {
                     if let Some(mag) = &self.magnifier {
                         mag.refresh_source(target.x, target.y, target.width, target.height);
+                    }
+                    if self.refract.is_none() {
+                        self.magnifier_failed = true;
+                        self.magnifier_active = false;
+                        if let Some(mag) = &self.magnifier {
+                            mag.hide();
+                        }
+                        self.refract_attempt = None;
+                        self.refract_key = None;
+                        self.begin_refraction(&target, foreground_window(), false);
+                    } else {
+                        let never_got_frame = self
+                            .refract
+                            .as_ref()
+                            .is_some_and(|cap| cap.frame_time().is_none())
+                            && self.refract_started.is_some_and(|started| {
+                                now.saturating_duration_since(started) > Duration::from_millis(1200)
+                            });
+                        if never_got_frame {
+                            log_error("放大镜捕获超过 1.2 秒未收到新帧，回退窗口捕获");
+                            self.refract = None;
+                            self.refract_key = None;
+                            self.refract_started = None;
+                            self.magnifier_failed = true;
+                            self.magnifier_active = false;
+                            if let Some(mag) = &self.magnifier {
+                                mag.hide();
+                            }
+                            self.refract_attempt = None;
+                            self.graphics.disable_refraction();
+                            self.begin_refraction(&target, foreground_window(), false);
+                        }
                     }
                 } else {
                     // Fallback: re-evaluate the window behind the OSD every tick

@@ -1,5 +1,5 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "0.1.0-rc.1"
+  #define MyAppVersion "0.1.0-rc.2"
 #endif
 
 #define MyAppName "KeyLume"
@@ -15,6 +15,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\KeyLume
 DefaultGroupName=KeyLume
 DisableProgramGroupPage=yes
+UninstallFilesDir={app}\uninstall
 PrivilegesRequired=lowest
 OutputDir=..\dist
 OutputBaseFilename=KeyLume-{#MyAppVersion}-setup
@@ -47,8 +48,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\target\release\keylume.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{app}\LICENSE"
+Type: files; Name: "{app}\README.md"
 
 [Icons]
 Name: "{group}\KeyLume"; Filename: "{app}\{#MyAppExeName}"

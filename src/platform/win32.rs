@@ -31,7 +31,7 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     MDT_EFFECTIVE_DPI,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, SW_SHOWNORMAL};
 
@@ -242,10 +242,14 @@ pub fn monitor_for_selection(device: &str) -> HMONITOR {
 
 pub fn system_lock_states() -> LockStates {
     unsafe {
+        // GetKeyState reflects keyboard state only as of the last keyboard
+        // message processed by the calling thread, which is stale/unreliable
+        // for a hidden Raw Input sink. GetAsyncKeyState reads the live global
+        // toggle bit instead.
         LockStates {
-            caps: (GetKeyState(VK_CAPITAL as i32) & 1) != 0,
-            num: (GetKeyState(0x90) & 1) != 0,
-            scroll: (GetKeyState(0x91) & 1) != 0,
+            caps: (GetAsyncKeyState(VK_CAPITAL as i32) & 1) != 0,
+            num: (GetAsyncKeyState(0x90) & 1) != 0,
+            scroll: (GetAsyncKeyState(0x91) & 1) != 0,
         }
     }
 }
@@ -729,19 +733,37 @@ pub struct SingleInstance {
     _mutex: HANDLE,
 }
 
-/// Acquire the per-session single-instance mutex. Returns `None` when another
-/// instance already owns it.
-pub fn acquire_single_instance() -> Option<SingleInstance> {
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        if !self._mutex.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self._mutex);
+            }
+        }
+    }
+}
+fn acquire_single_instance_named(name: PCWSTR) -> Option<SingleInstance> {
     unsafe {
-        let handle =
-            CreateMutexW(None, false, windows::core::w!("Local\\KeyLume.Singleton")).ok()?;
+        let handle = CreateMutexW(None, false, name).ok()?;
         let already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
         if already_exists {
+            // Close our duplicate handle; otherwise the named mutex stays alive
+            // even after the original owner exits, and handoff retries never
+            // succeed.
+            let _ = CloseHandle(handle);
             return None;
         }
         Some(SingleInstance { _mutex: handle })
     }
 }
+
+/// Acquire the per-session single-instance mutex. Returns `None` when another
+/// instance already owns it.
+pub fn acquire_single_instance() -> Option<SingleInstance> {
+    acquire_single_instance_named(windows::core::w!("Local\\KeyLume.Singleton"))
+}
+
+pub fn unnecessary_placeholder() {}
 
 pub fn wide_null(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -775,3 +797,21 @@ pub fn log_line(message: &str) {
 }
 
 pub fn unused(_: &REG_VALUE_TYPE) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_instance_mutex_handoff_does_not_leak_handles() {
+        let name = format!("Local\\KeyLume.Test.{}.{}", std::process::id(), 1);
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let pcwstr = PCWSTR(wide.as_ptr());
+        let first = acquire_single_instance_named(pcwstr).expect("first acquire");
+        assert!(acquire_single_instance_named(pcwstr).is_none());
+        assert!(acquire_single_instance_named(pcwstr).is_none());
+        drop(first);
+        let second = acquire_single_instance_named(pcwstr).expect("acquire after release");
+        drop(second);
+    }
+}
