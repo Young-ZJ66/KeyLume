@@ -29,9 +29,9 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 | 🪟 **真正的实时毛玻璃** | 默认基于 Windows.UI.Composition **HostBackdropBrush** 实时采样并模糊窗口后方，叠加普通玻璃外观（白色 3% 底色、顶部内高光、内描边、底部内高光与柔和外阴影）。开启「液态玻璃」后，软件在后台使用 Windows Magnification API 创建一个不可见的背景采样窗口，实时采样 OSD 后方整个桌面（排除 OSD 自身），经 Windows Graphics Capture 送入 D3D11 着色器复刻 SVG 位移图折射与三通道色散（中心清晰、边缘弯曲与轻微彩边），全局生效且背景变化即时更新；背景采样不可用时回退窗口捕获，再回退默认玻璃。 |
 | ⚡ **毫秒级响应** | 通过 Raw Input（`RIDEV_INPUTSINK`）监听锁键，不安装键盘钩子；6 张状态表面启动时预渲染。本机实测首次显示约 **4 ms**，后续 **< 1 ms**。 |
 | 🪶 **原生轻量** | Rust + Win32 + Direct2D / DirectWrite / DirectComposition 全原生实现，静态链接 CRT，单文件约 **1.0 MB**，无 VC++ 运行库依赖。 |
-| 🎨 **为细节而生** | 自绘玻璃卡片、预乘 alpha 圆角、淡入淡出与交叉过渡、弹簧阻尼开关；支持 OSD 颜色模式（跟随系统 / 深色 / 浅色）、尺寸、透明度、模糊度（0~100% 连续）、停留时长、显示器选择，以及 9 种贴边位置预设 + X/Y 百分比滑块自定义（0% 起始贴边，非预设自动显示“自定义”）。 |
+| 🎨 **为细节而生** | 自绘玻璃卡片、预乘 alpha 圆角、淡入淡出与交叉过渡、弹簧阻尼开关；支持 OSD 颜色模式（跟随系统 / 深色 / 浅色）、尺寸、透明度、模糊度（0~100% 连续）、停留时长、显示器选择，以及 9 种贴边位置预设（左上贴边 / 顶部居中 / 右上贴边 / 左侧居中 / 屏幕居中 / 右侧居中 / 左下贴边 / 底部居中 / 右下贴边）+ X/Y 百分比滑块自定义（0% 起始贴边，非预设自动显示“自定义”）。 |
 | 🌍 **12 种语言** | 简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español、Português、Italiano、Русский、Tiếng Việt，界面 / OSD / 托盘即时切换。 |
-| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、界面字体大小（10~18 px，默认 13 px，实时生效，布局随字号自适应）、实时预览舞台与“在桌面预览”；关于页提供 GitHub、更新日志与意见反馈入口。 |
+| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、界面字体大小（数字输入框，10~18 px，默认 13 px；低于 10 自动按 10、高于 18 自动按 18，布局随字号自适应）、实时预览舞台与“在桌面预览”；关于页提供 GitHub、更新日志与意见反馈入口。 |
 | 🧩 **安静地待命** | 系统托盘常驻（可隐藏，隐藏时会提示如何重新打开设置）、单实例运行、可选开机自启；空闲 CPU 约 **0.00 ms / 5 s**，空闲 Working Set 约 **1~3 MB**。 |
 | 🛡️ **管理员启动 + 自启组合** | 可选“以管理员身份启动”（UAC 提权重启）；开启后开机自启自动改用任务计划程序 `KeyLume AutoStart`（登录时以最高权限运行），避免注册表 Run 与 UAC 冲突。卸载时自动清理计划任务与注册表自启项。 |
 | 🔄 **自动更新** | 通过 WinHTTP 检查新版本，支持 **GitHub** 与 **Gitee** 两种更新源（常规页“更新源”下拉切换）：GitHub 读取 Releases Atom Feed（`github.com/.../releases.atom`，不调用 `api.github.com`，不受 GitHub REST API 频率限制）；Gitee 读取 Gitee v5 Release API（`gitee.com/api/v5/...`，国内直连），下载附件会经 `gitee.com` → `foruda.gitee.com` 重定向，软件自动跟随并校验每个跳转。默认启动后 8 秒自动检查、之后每 24 小时一次，也可在关于页手动检查（检查动画至少显示约 2 秒）。常规页可选择更新通道（**正式版**只接收正式版本，**预览版**包含 `rc`、`alpha`、`beta` 等预发布版本）。后台自动检查在开启“自动下载更新”且条件满足时会自动开始下载；**手动点击“检查更新”发现新版本后不会自动下载，始终停在“发现新版本”并等待点击“下载更新”**。下载后校验 `SHA256SUMS.txt`，显示进度、支持取消与失败重试。便携版下载校验后自动解压，点击“立即重启更新”或下次退出时自动替换程序文件（保留配置与用户文件）；安装版下载校验后在软件内提示“重启并安装”。权限模式遵循 `runAsAdmin`，检查更新异常静默按已是最新版本处理。 |
@@ -65,7 +65,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 
 | 版本 | 说明 |
 | :--- | :--- |
-| **安装版** `KeyLume-<version>-setup.exe` | Inno Setup 安装包（安装向导支持简体中文 / English），自动创建开始菜单与桌面快捷方式，按用户安装，无需管理员权限（“以管理员身份启动”通过 UAC 按需提权）。安装目录包含 `keylume.exe` 及卸载程序 `unins000.exe` / `unins000.dat`（不包含 README/LICENSE）；卸载时清理自启项、计划任务与安装目录。 |
+| **安装版** `KeyLume-<version>-setup.exe` | Inno Setup 安装包（安装向导支持简体中文 / English），自动创建开始菜单与桌面快捷方式，按用户安装，无需管理员权限（“以管理员身份启动”通过 UAC 按需提权）。安装目录包含 `keylume.exe` 及卸载程序 `unins000.exe` / `unins000.dat`（不包含 README/LICENSE）；卸载时清理卸载程序、安装目录、自启项、计划任务、开始菜单/桌面快捷方式，以及 `%APPDATA%\KeyLume`、`%LOCALAPPDATA%\KeyLume` 等全部用户数据（配置、日志、更新缓存与旧版 `SmartKey` 遗留目录），卸载后不残留。 |
 | **便携版** `KeyLume-<version>-portable.zip` | 解压即用，目录内含 `portable.flag`，配置保存在同目录 `config.json`，不写入系统。 |
 
 **系统要求**：Windows 11 22H2（Build 22621）及以上（x64）。Windows 10 不支持（缺少 Mica / HostBackdrop / 圆角与 Fluent 图标等能力）。
@@ -169,7 +169,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 | `general.autoStart` | 是否开机自启，默认 `false`。未启用管理员启动时写入 HKCU Run；启用管理员启动时改用任务计划程序 `KeyLume AutoStart`（登录时最高权限运行） |
 | `general.language` | 界面语言，默认 `zh-CN`，支持 12 种语言 |
 | `general.theme` | 软件界面主题：`system`（跟随系统）/ `dark` / `light`，默认 `system` |
-| `general.fontSize` | 设置界面正文（行标签）字体大小，`10 ~ 18` px，默认 `13` px；拖动“字体大小”滑块时界面实时缩放，松手自动保存 |
+| `general.fontSize` | 设置界面正文（行标签）字体大小，`10 ~ 18` px，默认 `13` px；在“字体大小”数字输入框中输入数字，按 Enter 或点击别处保存（Esc 取消）；小于 10 自动按 10 处理，大于 18 自动按 18 处理，界面布局随字号实时自适应 |
 | `general.hideTrayIcon` | 是否隐藏托盘图标，默认 `false`（隐藏后可通过再次启动或开始菜单快捷方式打开设置） |
 | `general.runAsAdmin` | 是否以管理员身份启动；切换时请求 UAC 重启提权，取消则回滚并提示，默认 `false`；更新安装/重启后的新进程也遵循该设置 |
 | `general.autoCheckUpdates` | 是否自动检查更新，默认 `true`。启动约 8 秒后检查一次，之后每 24 小时最多一次；自动检查失败静默处理并在 6 小时后重试 |
@@ -184,7 +184,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 | `osd.durationMs` | 停留时长，`400 ~ 3000` ms，默认 `1000` |
 | `osd.theme` | OSD 颜色模式：`system`（跟随系统）/ `dark` / `light`，默认 `system` |
 | `osd.monitor` | 实际显示器设备名（如 `\\.\DISPLAY1`），空字符串表示主屏 |
-| `osd.posXPercent` / `osd.posYPercent` | OSD 位置百分比 `0 ~ 100`，原点为显示器工作区左下角（X 向右增大、Y 向上增大；默认 `50, 0` 即底部居中贴边）。`0%`/`100%` 为贴边；设置页提供 9 种预设（左上/顶部居中/右上/左侧居中/居中/右侧居中/左下/底部居中/右下）与 X/Y 滑块拖动，手动调整成非预设组合时自动显示为“自定义”；调整坐标或切换预设时会在目标位置实时预览 OSD |
+| `osd.posXPercent` / `osd.posYPercent` | OSD 位置百分比 `0 ~ 100`，原点为显示器工作区左下角（X 向右增大、Y 向上增大；默认 `50, 0` 即底部居中贴边）。`0%`/`100%` 为贴边；设置页提供 9 种预设（左上贴边/顶部居中/右上贴边/左侧居中/屏幕居中/右侧居中/左下贴边/底部居中/右下贴边）与 X/Y 滑块拖动，手动调整成非预设组合时自动显示为“自定义”；调整坐标或切换预设时会在目标位置实时预览 OSD |
 | `osd.realGlass` | 「液态玻璃」开关（默认关闭）：开启后通过 Windows Magnification API 的透明镜像窗口实时采样 OSD 后方整个桌面（排除 OSD 自身），再经 WGC 送入 D3D11 位移/色散着色器实现全局 SVG 液态折射；Magnification 不可用时回退 WGC 窗口捕获，再回退默认实时玻璃；不会让 OSD 从系统截图/录屏中消失 |
 | `advanced.logLevel` | 日志级别，默认 `info` |
 
@@ -196,7 +196,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 
 - **管理员启动**：设置页“以管理员身份启动”会保存配置并以 `runas` 启动新实例，原实例退出；UAC 被取消则自动回滚开关并提示。
 - **自启组合**：`runAsAdmin = true` 时，自启通过任务计划程序创建 `KeyLume AutoStart`（`ONLOGON` + `RL HIGHEST`），并清理 HKCU Run 中的 `KeyLume` / 旧 `SmartKey` 值；`runAsAdmin = false` 时仅写 HKCU Run 并删除计划任务。
-- **卸载清理**：安装版卸载时自动删除 `KeyLume AutoStart` 计划任务及 HKCU Run 中的 `KeyLume` / `SmartKey` 自启值。
+- **卸载清理**：安装版卸载时自动删除 `KeyLume AutoStart` 计划任务、HKCU Run 中的 `KeyLume` / `SmartKey` 自启值、开始菜单与桌面快捷方式、安装目录（`keylume.exe` / `unins000.exe` / `unins000.dat`），以及全部用户数据目录 `%APPDATA%\KeyLume`（配置、日志、更新状态、损坏配置备份）、`%LOCALAPPDATA%\KeyLume`（下载缓存与解压目录）和旧版 `%APPDATA%\SmartKey` / `%LOCALAPPDATA%\SmartKey`；卸载后不保留任何文件或注册表残留。
 - **UIPI 兼容**：当其他管理员权限窗口处于前台时，系统可能不会向普通权限进程转发锁键事件；可在常规页开启“以管理员身份启动”。
 - **远控/按键拦截兼容**：Raw Input 只作为按键触发信号，OSD 显示前会以系统实际锁定状态（`GetKeyState` 的开关位）校验；如果远程控制软件截获了 Caps Lock / Num Lock / Scroll Lock，使本机真实锁定状态没有变化，则不会误显示 OSD、也不会污染内部缓存。应用每 400ms 静默校正一次缓存，前台切换、锁屏解锁或外部程序改变锁定状态后都会自动恢复一致。
 - **已知限制**：

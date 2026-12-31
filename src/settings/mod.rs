@@ -62,10 +62,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IMAGE_ICON,
     LR_DEFAULTCOLOR, MINMAXINFO, SC_MAXIMIZE, SC_RESTORE, SM_CXICON, SM_CXSMICON, SM_CYICON,
     SM_CYSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE,
+    WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_THICKFRAME,
 };
 
@@ -93,6 +93,7 @@ const UPDATE_TIMER_ID: usize = 3;
 const SIDEBAR_TIMER_ID: usize = 4;
 const SIDEBAR_ANIM_MS: f32 = 200.0;
 const VK_ESCAPE: usize = 0x1B;
+const VK_RETURN: usize = 0x0D;
 
 fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     let levels = [
@@ -365,6 +366,9 @@ struct SettingsState {
     position_open: bool,
     channel_open: bool,
     source_open: bool,
+    editing_font_size: bool,
+    font_size_buffer: String,
+    font_size_select_all: bool,
     toggles: [ToggleAnim; TOGGLE_COUNT],
     toggle_timer_active: bool,
     update_phase: u32,
@@ -422,6 +426,8 @@ impl SettingsState {
         let position_open = self.position_open;
         let channel_open = self.channel_open;
         let source_open = self.source_open;
+        let editing_font_size = self.editing_font_size;
+        let font_size_buffer = self.font_size_buffer.clone();
         let toggles = self.toggles;
         let state = ViewState {
             config: &cfg,
@@ -442,6 +448,8 @@ impl SettingsState {
             position_open,
             channel_open,
             source_open,
+            editing_font_size,
+            font_size_buffer: font_size_buffer.as_str(),
             toggles,
             checking_update: matches!(self.update_status, UpdateStatus::Checking),
             update_phase: self.update_phase,
@@ -561,6 +569,9 @@ impl SettingsState {
     }
 
     fn hide(&mut self) {
+        if self.editing_font_size {
+            self.finish_font_size_edit(true);
+        }
         self.tracking_mouse = false;
         self.hover = None;
         self.language_open = false;
@@ -583,6 +594,9 @@ impl SettingsState {
     }
 
     fn minimize(&mut self) {
+        if self.editing_font_size {
+            self.finish_font_size_edit(true);
+        }
         self.tracking_mouse = false;
         self.hover = None;
         self.language_open = false;
@@ -617,6 +631,9 @@ impl SettingsState {
             let _ = SetForegroundWindow(self.hwnd);
             let _ = BringWindowToTop(self.hwnd);
         }
+        self.editing_font_size = false;
+        self.font_size_select_all = false;
+        self.font_size_buffer.clear();
         self.monitors = list_monitors();
         self.snap_toggle_targets();
         self.paint();
@@ -707,7 +724,91 @@ impl SettingsState {
         }
     }
 
+    fn begin_font_size_edit(&mut self) {
+        self.language_open = false;
+        self.monitor_open = false;
+        self.position_open = false;
+        self.channel_open = false;
+        self.source_open = false;
+        self.active_slider = None;
+        if self.editing_font_size {
+            self.font_size_select_all = true;
+            self.paint();
+            return;
+        }
+        self.editing_font_size = true;
+        self.font_size_buffer = self
+            .store
+            .snapshot()
+            .general
+            .font_size
+            .clamp(FONT_SIZE_MIN, FONT_SIZE_MAX)
+            .to_string();
+        self.font_size_select_all = true;
+        self.paint();
+    }
+
+    fn finish_font_size_edit(&mut self, commit: bool) {
+        if !self.editing_font_size {
+            return;
+        }
+        self.editing_font_size = false;
+        self.font_size_select_all = false;
+        let buffer = std::mem::take(&mut self.font_size_buffer);
+        if commit {
+            let trimmed = buffer.trim();
+            if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+                let clamped = trimmed
+                    .parse::<u64>()
+                    .unwrap_or(u64::MAX)
+                    .clamp(FONT_SIZE_MIN as u64, FONT_SIZE_MAX as u64)
+                    as u32;
+                if self.store.snapshot().general.font_size != clamped {
+                    let _ = self.apply_config(|cfg| cfg.general.font_size = clamped);
+                }
+            }
+        }
+        self.paint();
+    }
+
+    fn handle_font_size_char(&mut self, code: u32) {
+        match code {
+            0x08 => {
+                if self.font_size_select_all {
+                    self.font_size_buffer.clear();
+                    self.font_size_select_all = false;
+                } else {
+                    self.font_size_buffer.pop();
+                }
+                self.paint();
+            }
+            0x0D => self.finish_font_size_edit(true),
+            0x1B => self.finish_font_size_edit(false),
+            0x01 => {
+                self.font_size_select_all = true;
+                self.paint();
+            }
+            _ => {
+                if let Some(c) = char::from_u32(code) {
+                    if c.is_ascii_digit() {
+                        if self.font_size_select_all {
+                            self.font_size_buffer.clear();
+                            self.font_size_select_all = false;
+                        }
+                        if self.font_size_buffer.len() < 5 {
+                            self.font_size_buffer.push(c);
+                        }
+                        self.paint();
+                    }
+                }
+            }
+        }
+    }
+
     fn perform_action(&mut self, action: Action) {
+        if self.editing_font_size && !matches!(action, Action::FocusFontSize) {
+            self.finish_font_size_edit(true);
+        }
         if !matches!(
             action,
             Action::ToggleLanguageMenu
@@ -755,6 +856,7 @@ impl SettingsState {
             Action::ToggleLanguageMenu => {
                 self.language_open = !self.language_open;
                 self.monitor_open = false;
+                self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
                 self.paint();
@@ -766,6 +868,8 @@ impl SettingsState {
                     });
                 }
                 self.language_open = false;
+                self.monitor_open = false;
+                self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
                 self.paint();
@@ -773,6 +877,7 @@ impl SettingsState {
             Action::ToggleMonitorMenu => {
                 self.monitor_open = !self.monitor_open;
                 self.language_open = false;
+                self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
                 self.monitors = list_monitors();
@@ -791,7 +896,11 @@ impl SettingsState {
                     })
                     .unwrap_or_default();
                 let _ = self.apply_config(|cfg| cfg.osd.monitor = device);
+                self.language_open = false;
                 self.monitor_open = false;
+                self.position_open = false;
+                self.channel_open = false;
+                self.source_open = false;
                 self.paint();
             }
             Action::TogglePositionMenu => {
@@ -812,7 +921,11 @@ impl SettingsState {
                     });
                     self.preview_position_osd();
                 }
+                self.language_open = false;
+                self.monitor_open = false;
                 self.position_open = false;
+                self.channel_open = false;
+                self.source_open = false;
                 self.paint();
             }
             Action::Theme(mode) => {
@@ -828,6 +941,7 @@ impl SettingsState {
                 self.language_open = false;
                 self.monitor_open = false;
                 self.position_open = false;
+                self.source_open = false;
                 self.paint();
             }
             Action::ToggleSourceMenu => {
@@ -847,8 +961,11 @@ impl SettingsState {
                     let _ = self.apply_config(|cfg| cfg.general.update_source = source);
                     self.refresh_update();
                 }
-                self.source_open = false;
+                self.language_open = false;
+                self.monitor_open = false;
+                self.position_open = false;
                 self.channel_open = false;
+                self.source_open = false;
                 self.paint();
             }
             Action::SelectChannel(index) => {
@@ -860,6 +977,9 @@ impl SettingsState {
                     let _ = self.apply_config(|cfg| cfg.general.update_channel = channel);
                     self.refresh_update();
                 }
+                self.language_open = false;
+                self.monitor_open = false;
+                self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
                 self.paint();
@@ -904,6 +1024,9 @@ impl SettingsState {
                 }
                 self.sync_toggle_targets();
                 self.paint();
+            }
+            Action::FocusFontSize => {
+                self.begin_font_size_edit();
             }
             Action::ToggleSidebar => {
                 self.sidebar_collapsed = !self.sidebar_collapsed;
@@ -1059,11 +1182,6 @@ impl SettingsState {
                 });
                 self.preview_position_osd();
             }
-            SliderKind::FontSize => {
-                let steps = (FONT_SIZE_MAX - FONT_SIZE_MIN) as f32;
-                let size = FONT_SIZE_MIN + (f * steps).round().clamp(0.0, steps) as u32;
-                self.apply_live(|cfg| cfg.general.font_size = size);
-            }
         }
         self.paint();
     }
@@ -1074,6 +1192,9 @@ impl SettingsState {
         }
         let (dx, dy) = self.to_dp(x, y);
         let action = self.hit_test(dx, dy).map(|h| h.action);
+        if self.editing_font_size && !matches!(action, Some(Action::FocusFontSize)) {
+            self.finish_font_size_edit(true);
+        }
         self.hover = action;
         let Some(action) = action else {
             self.active_slider = None;
@@ -1318,8 +1439,23 @@ impl SettingsState {
                 }
             }
             WM_KEYDOWN => {
-                if wparam.0 == VK_ESCAPE {
-                    self.hide();
+                if wparam.0 == VK_RETURN && self.editing_font_size {
+                    self.finish_font_size_edit(true);
+                    LRESULT(0)
+                } else if wparam.0 == VK_ESCAPE {
+                    if self.editing_font_size {
+                        self.finish_font_size_edit(false);
+                    } else {
+                        self.hide();
+                    }
+                    LRESULT(0)
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_CHAR => {
+                if self.editing_font_size {
+                    self.handle_font_size_char(wparam.0 as u32);
                     LRESULT(0)
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1468,6 +1604,9 @@ impl SettingsWindow {
             position_open: false,
             channel_open: false,
             source_open: false,
+            editing_font_size: false,
+            font_size_buffer: String::new(),
+            font_size_select_all: false,
             toggles: [
                 ToggleAnim::at(false),
                 ToggleAnim::at(true),

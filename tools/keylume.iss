@@ -69,8 +69,11 @@ Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows
 Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v SmartKey /f"; Flags: runhidden; RunOnceId: "KeyLumeRemoveLegacyRun"
 
 [UninstallDelete]
+Type: filesandordirs; Name: "{userappdata}\KeyLume"
+Type: filesandordirs; Name: "{userappdata}\SmartKey"
+Type: filesandordirs; Name: "{localappdata}\KeyLume"
+Type: filesandordirs; Name: "{localappdata}\SmartKey"
 Type: dirifempty; Name: "{app}"
-Type: dirifempty; Name: "{localappdata}\KeyLume"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchKeyLume}"; Flags: nowait postinstall

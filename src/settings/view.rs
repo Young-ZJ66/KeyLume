@@ -71,7 +71,6 @@ pub enum SliderKind {
     Duration,
     PosX,
     PosY,
-    FontSize,
 }
 
 pub const TOGGLE_COUNT: usize = 9;
@@ -128,6 +127,7 @@ pub enum Action {
     SelectChannel(usize),
     ToggleSourceMenu,
     SelectSource(usize),
+    FocusFontSize,
     ToggleSidebar,
     ToggleKey(LockKey),
     ToggleRealGlass,
@@ -183,6 +183,8 @@ pub struct ViewState<'a> {
     pub position_open: bool,
     pub channel_open: bool,
     pub source_open: bool,
+    pub editing_font_size: bool,
+    pub font_size_buffer: &'a str,
     pub toggles: [ToggleAnim; TOGGLE_COUNT],
     pub checking_update: bool,
     pub update_phase: u32,
@@ -1060,9 +1062,8 @@ impl<'a> Painter<'a> {
     ) {
         let center_y = y + 14.0;
         let fs = self.font_scale.max(1.0);
-        let fixed_geometry = kind == SliderKind::FontSize;
-        let track_x = card_x + if fixed_geometry { 160.0 } else { 106.0 * fs };
-        let value_w = if fixed_geometry { 52.0 } else { 42.0 * fs };
+        let track_x = card_x + 106.0 * fs;
+        let value_w = 42.0 * fs;
         let value_x = card_x + card_w - 16.0 - value_w;
         let track_w = (value_x - 10.0 - track_x).max(24.0);
         let frac = fraction.clamp(0.0, 1.0);
@@ -1299,7 +1300,7 @@ fn preview_fraction(kind: SliderKind, cfg: &OsdView) -> f32 {
         SliderKind::Duration => {
             ((cfg.duration_ms.saturating_sub(400) as f32) / 2600.0).clamp(0.0, 1.0)
         }
-        SliderKind::PosX | SliderKind::PosY | SliderKind::FontSize => 0.0,
+        SliderKind::PosX | SliderKind::PosY => 0.0,
     }
 }
 
@@ -1702,8 +1703,19 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
     p.fill_rect(cx + 16.0, y + 136.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 3: language.
-    let cy_lang = y + 160.0 * sp;
+    // Row 3: hide tray icon.
+    let cy_hide = y + 160.0 * sp;
+    p.row_label(cx + 16.0, cy_hide, t(lang, "general.hide_tray"));
+    p.toggle(
+        cx + cw - 16.0 - 42.0,
+        cy_hide - 12.0,
+        cfg.general.hide_tray_icon,
+        Action::ToggleHideTray,
+    );
+    p.fill_rect(cx + 16.0, y + 184.0 * sp, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 4: language (dropdown).
+    let cy_lang = y + 208.0 * sp;
     p.row_label(cx + 16.0, cy_lang, t(lang, "general.language"));
     let bw = 176.0 * p.font_scale.max(1.0);
     let bx = cx + cw - 16.0 - bw;
@@ -1761,10 +1773,10 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         action: Action::ToggleLanguageMenu,
         track: None,
     });
-    p.fill_rect(cx + 16.0, y + 184.0 * sp, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 232.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 4: application theme.
-    let cy_theme = y + 208.0 * sp;
+    // Row 5: application theme.
+    let cy_theme = y + 256.0 * sp;
     p.row_label(cx + 16.0, cy_theme, t(lang, "general.theme"));
     let seg_w = 216.0 * p.font_scale.max(1.0);
     p.segmented(
@@ -1790,26 +1802,89 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
             ),
         ],
     );
-    p.fill_rect(cx + 16.0, y + 232.0 * sp, cw - 32.0, 1.0, p.p.divider);
-
-    // Row 5: UI font size.
-    let cy_font = y + 256.0 * sp;
-    let font_size = cfg.general.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
-    let font_text = format!("{font_size} px");
-    let font_frac = (font_size - FONT_SIZE_MIN) as f32 / (FONT_SIZE_MAX - FONT_SIZE_MIN) as f32;
-    p.slider_row(
-        cx,
-        cw,
-        cy_font - 14.0,
-        t(lang, "general.font_size"),
-        SliderKind::FontSize,
-        &font_text,
-        font_frac,
-    );
     p.fill_rect(cx + 16.0, y + 280.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 6: automatic update check.
-    let cy_auto_check = y + 304.0 * sp;
+    // Row 6: UI font size (numeric input).
+    let cy_font = y + 304.0 * sp;
+    p.row_label(cx + 16.0, cy_font, t(lang, "general.font_size"));
+    let fw = 88.0 * p.font_scale.max(1.0);
+    let fx = cx + cw - 16.0 - fw;
+    let fy = cy_font - 16.0;
+    let editing = state.editing_font_size;
+    let hovered = p.hovered(Action::FocusFontSize);
+    let bg = if editing {
+        scale_alpha(p.p.accent, 0.10)
+    } else if hovered {
+        scale_alpha(p.p.accent, 0.08)
+    } else {
+        p.p.chip_bg
+    };
+    let border = if editing {
+        scale_alpha(p.p.accent, 0.80)
+    } else if hovered {
+        scale_alpha(p.p.accent, 0.50)
+    } else {
+        p.p.chip_border
+    };
+    p.fill_round(fx, fy, fw, 32.0, 8.0, bg);
+    p.stroke_round(
+        fx,
+        fy,
+        fw,
+        32.0,
+        8.0,
+        border,
+        if editing { 1.4 } else { 1.0 },
+    );
+    let font_size = cfg.general.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+    let shown = if editing {
+        state.font_size_buffer.to_string()
+    } else {
+        font_size.to_string()
+    };
+    p.text(
+        &shown,
+        fx + 12.0,
+        fy,
+        (fw - 46.0).max(1.0),
+        32.0,
+        10.8,
+        DWRITE_FONT_WEIGHT_MEDIUM,
+        p.p.text,
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    p.text(
+        "px",
+        fx + fw - 34.0,
+        fy,
+        22.0,
+        32.0,
+        9.6,
+        DWRITE_FONT_WEIGHT_REGULAR,
+        p.p.text2,
+        DWRITE_TEXT_ALIGNMENT_TRAILING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    if editing {
+        let tw = p.text_width(&shown, 10.8, DWRITE_FONT_WEIGHT_MEDIUM);
+        let caret_x = (fx + 12.0 + tw + 1.0).min(fx + fw - 44.0);
+        p.fill_rect(caret_x, fy + 9.0, 1.4, 14.0, p.p.accent_text);
+    }
+    p.hotspots.push(Hotspot {
+        x: fx,
+        y: fy,
+        w: fw,
+        h: 32.0,
+        action: Action::FocusFontSize,
+        track: None,
+    });
+    p.fill_rect(cx + 16.0, y + 328.0 * sp, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 7: automatic update check.
+    let cy_auto_check = y + 352.0 * sp;
     p.row_label(
         cx + 16.0,
         cy_auto_check,
@@ -1821,10 +1896,10 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         cfg.general.auto_check_updates,
         Action::ToggleAutoCheckUpdates,
     );
-    p.fill_rect(cx + 16.0, y + 328.0 * sp, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 376.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 7: automatic update download.
-    let cy_auto_download = y + 352.0 * sp;
+    // Row 8: automatic update download.
+    let cy_auto_download = y + 400.0 * sp;
     p.row_label(
         cx + 16.0,
         cy_auto_download,
@@ -1836,10 +1911,10 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         cfg.general.auto_download_updates,
         Action::ToggleAutoDownloadUpdates,
     );
-    p.fill_rect(cx + 16.0, y + 376.0 * sp, cw - 32.0, 1.0, p.p.divider);
+    p.fill_rect(cx + 16.0, y + 424.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 8: update channel (dropdown).
-    let cy_channel = y + 400.0 * sp;
+    // Row 9: update channel (dropdown).
+    let cy_channel = y + 448.0 * sp;
     p.row_label(cx + 16.0, cy_channel, t(lang, "general.update_channel"));
     let bw = 176.0 * p.font_scale.max(1.0);
     let bx = cx + cw - 16.0 - bw;
@@ -1901,17 +1976,6 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         action: Action::ToggleChannelMenu,
         track: None,
     });
-    p.fill_rect(cx + 16.0, y + 424.0 * sp, cw - 32.0, 1.0, p.p.divider);
-
-    // Row 9: hide tray icon.
-    let cy_hide = y + 448.0 * sp;
-    p.row_label(cx + 16.0, cy_hide, t(lang, "general.hide_tray"));
-    p.toggle(
-        cx + cw - 16.0 - 42.0,
-        cy_hide - 12.0,
-        cfg.general.hide_tray_icon,
-        Action::ToggleHideTray,
-    );
     p.fill_rect(cx + 16.0, y + 472.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
     // Row 10: update source (dropdown).
@@ -1977,6 +2041,33 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         action: Action::ToggleSourceMenu,
         track: None,
     });
+}
+
+/// Place a dropdown panel below its anchor button when enough space is
+/// available, otherwise open above it. Coordinates are content-space (before
+/// scroll), matching the dropdown and page geometry.
+fn dropdown_panel_y(
+    anchor_top: f32,
+    anchor_bottom: f32,
+    panel_h: f32,
+    state: &ViewState<'_>,
+) -> f32 {
+    const GAP: f32 = 2.0;
+    const MARGIN: f32 = 2.0;
+    let scroll = state.scroll_y.max(0.0);
+    let visible_top = TITLE_H + scroll;
+    let visible_bottom = state.view_h + scroll;
+    let down_y = anchor_bottom + GAP;
+    let up_y = anchor_top - GAP - panel_h;
+    if down_y + panel_h <= visible_bottom - MARGIN {
+        down_y
+    } else if up_y >= visible_top + MARGIN {
+        up_y
+    } else if visible_bottom - anchor_bottom >= anchor_top - visible_top {
+        down_y.min((visible_bottom - MARGIN - panel_h).max(visible_top + MARGIN))
+    } else {
+        up_y.max(visible_top + MARGIN)
+    }
 }
 
 fn key_glyph(key: LockKey, on: bool) -> &'static str {
@@ -3967,17 +4058,8 @@ fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let panel_h = pad * 2.0 + count as f32 * item_h;
     let (_, _, _, _, y3, _) = osd_card_geometry(state.config.general.font_size);
     let sp = spacing_scale(state.config.general.font_size);
-    // Open upward above the display selector.
-    let panel_y = (y3 + 112.0 * sp - 16.0 - 8.0 - panel_h).max(50.0);
+    let panel_y = dropdown_panel_y(y3 + 96.0 * sp, y3 + 128.0 * sp, panel_h, state);
 
-    p.fill_round(
-        panel_x,
-        panel_y + 4.0,
-        panel_w,
-        panel_h,
-        12.0,
-        rgba(0, 0, 0, 0.18),
-    );
     p.fill_round(panel_x, panel_y, panel_w, panel_h, 12.0, p.p.panel_bg);
     p.stroke_round(
         panel_x,
@@ -4115,16 +4197,8 @@ fn draw_position_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let panel_h = pad * 2.0 + count as f32 * item_h;
     let (_, _, _, _, y3, _) = osd_card_geometry(state.config.general.font_size);
     let sp = spacing_scale(state.config.general.font_size);
-    let panel_y = (y3 + 160.0 * sp - 16.0 - 8.0 - panel_h).max(50.0);
+    let panel_y = dropdown_panel_y(y3 + 144.0 * sp, y3 + 176.0 * sp, panel_h, state);
 
-    p.fill_round(
-        panel_x,
-        panel_y + 4.0,
-        panel_w,
-        panel_h,
-        12.0,
-        rgba(0, 0, 0, 0.18),
-    );
     p.fill_round(panel_x, panel_y, panel_w, panel_h, 12.0, p.p.panel_bg);
     p.stroke_round(
         panel_x,
@@ -4692,22 +4766,14 @@ fn draw_language_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let (cx, cw) = content_rect(state);
     let panel_w = (252.0 * p.font_scale.max(1.0)).min((cw - 28.0).max(252.0));
     let panel_x = cx + cw - 14.0 - panel_w;
-    let panel_y = 52.0 + 130.0 * spacing_scale(state.config.general.font_size);
+    let sp = spacing_scale(state.config.general.font_size);
     let cols = 2usize;
     let rows = Lang::ALL.len().div_ceil(cols);
     let item_h = 32.0;
     let pad = 8.0;
     let panel_h = pad * 2.0 + rows as f32 * item_h;
+    let panel_y = dropdown_panel_y(52.0 + 192.0 * sp, 52.0 + 224.0 * sp, panel_h, state);
 
-    // Soft shadow + panel.
-    p.fill_round(
-        panel_x,
-        panel_y + 4.0,
-        panel_w,
-        panel_h,
-        14.0,
-        rgba(0, 0, 0, 0.18),
-    );
     p.fill_round(panel_x, panel_y, panel_w, panel_h, 14.0, p.p.panel_bg);
     p.stroke_round(
         panel_x,
@@ -4779,19 +4845,11 @@ fn draw_channel_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let sp = spacing_scale(state.config.general.font_size);
     let panel_w = (176.0 * p.font_scale.max(1.0)).min((cw - 28.0).max(160.0));
     let panel_x = cx + cw - 16.0 - panel_w;
-    let panel_y = 52.0 + 416.0 * sp;
     let item_h = 34.0;
     let pad = 6.0;
     let panel_h = pad * 2.0 + item_h * 2.0;
+    let panel_y = dropdown_panel_y(52.0 + 432.0 * sp, 52.0 + 464.0 * sp, panel_h, state);
 
-    p.fill_round(
-        panel_x,
-        panel_y + 4.0,
-        panel_w,
-        panel_h,
-        12.0,
-        rgba(0, 0, 0, 0.18),
-    );
     p.fill_round(panel_x, panel_y, panel_w, panel_h, 12.0, p.p.panel_bg);
     p.stroke_round(
         panel_x,
@@ -4867,18 +4925,8 @@ fn draw_source_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let item_h = 34.0;
     let pad = 6.0;
     let panel_h = pad * 2.0 + item_h * 2.0;
-    // Row 10 is the last row: open upwards so the panel stays inside the card
-    // and clear of the row above.
-    let panel_y = 52.0 + 480.0 * sp - panel_h - 8.0;
+    let panel_y = dropdown_panel_y(52.0 + 480.0 * sp, 52.0 + 512.0 * sp, panel_h, state);
 
-    p.fill_round(
-        panel_x,
-        panel_y + 4.0,
-        panel_w,
-        panel_h,
-        12.0,
-        rgba(0, 0, 0, 0.18),
-    );
     p.fill_round(panel_x, panel_y, panel_w, panel_h, 12.0, p.p.panel_bg);
     p.stroke_round(
         panel_x,
