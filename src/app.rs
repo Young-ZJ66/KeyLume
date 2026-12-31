@@ -347,7 +347,9 @@ impl App {
         self.set_update_status(UpdateStatus::UpToDate);
         self.schedule_update_timer();
         self.notify_settings_update();
-        self.request_update_check(false);
+        // Treat an explicit channel switch like a manual check: never start a
+        // download automatically, just present the "update available" state.
+        self.request_update_check(true);
     }
 
     pub fn start_update_download(&mut self) {
@@ -509,7 +511,9 @@ impl App {
                             let version = offer.version.clone();
                             self.update_offer = Some(offer.clone());
                             let auto_download = self.store.snapshot().general.auto_download_updates;
-                            if auto_download && update::can_auto_download(&offer) {
+                            // Manual checks always stop at "update available" and
+                            // wait for an explicit click on the download button.
+                            if !manual && auto_download && update::can_auto_download(&offer) {
                                 self.start_update_download();
                             } else {
                                 self.set_update_status(UpdateStatus::Available { version });
