@@ -1,5 +1,5 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "0.1.0-rc.3"
+  #define MyAppVersion "0.1.0-rc.4"
 #endif
 
 #define MyAppName "KeyLume"
@@ -15,7 +15,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\KeyLume
 DefaultGroupName=KeyLume
 DisableProgramGroupPage=yes
-UninstallFilesDir={localappdata}\KeyLume
+UninstallFilesDir={app}
 PrivilegesRequired=lowest
 OutputDir=..\dist
 OutputBaseFilename=KeyLume-{#MyAppVersion}-setup
@@ -55,6 +55,8 @@ Type: files; Name: "{app}\README.md"
 Type: files; Name: "{app}\unins*.exe"
 Type: files; Name: "{app}\unins*.dat"
 Type: filesandordirs; Name: "{app}\uninstall"
+Type: files; Name: "{localappdata}\KeyLume\unins*.exe"
+Type: files; Name: "{localappdata}\KeyLume\unins*.dat"
 
 [Icons]
 Name: "{group}\KeyLume"; Filename: "{app}\{#MyAppExeName}"
