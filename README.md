@@ -7,7 +7,7 @@
 [![CI](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml/badge.svg)](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml)
 [![Windows 11](https://img.shields.io/badge/Windows-11%2022H2%2B-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Young-ZJ66/KeyLume)
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-0.1.0--rc.4-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
+[![Version](https://img.shields.io/badge/version-0.1.0--rc.5-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue?style=flat-square)](LICENSE)
 [![Size](https://img.shields.io/badge/binary-~1.0%20MB-7c5cff?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![Languages](https://img.shields.io/badge/languages-12-0ea5e9?style=flat-square)](#-为什么选择-keylume)
@@ -77,7 +77,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 - 每个 Release 均附带 `SHA256SUMS.txt`，下载后可用 PowerShell 校验：
 
 ```powershell
-Get-FileHash .\KeyLume-0.1.0-rc.4-setup.exe -Algorithm SHA256
+Get-FileHash .\KeyLume-0.1.0-rc.5-setup.exe -Algorithm SHA256
 # 与 SHA256SUMS.txt 中对应行比对（忽略大小写）
 ```
 
@@ -210,6 +210,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 - [x] **V0.1.0-rc.2** — 修复液态玻璃在部分电脑上的采样兼容性并增加窗口捕获回退；改用异步键状态并静默校正锁键状态，消除 OSD 反复切换；修复管理员重启时单实例互斥量句柄泄漏导致无法自动重启；安装目录不再放置 README/LICENSE，卸载文件移入 `uninstall` 子目录
 - [x] **V0.1.0-rc.3** — 手动检查更新后不再自动下载，必须点击“下载更新”；日志改用本地可读时间；液态玻璃首帧超时缩短至 0.45 秒以更快回退窗口采样并增加首帧成功/回退诊断日志；安装目录仅保留 `keylume.exe`，卸载程序移至 `%LOCALAPPDATA%\KeyLume`，升级时自动清理旧版 `unins000.*` 与 `uninstall` 残留
 - [x] **V0.1.0-rc.4** — 卸载程序 `unins000.exe` / `unins000.dat` 移回安装目录（与 `keylume.exe` 同目录，README/LICENSE 仍不安装）；升级时自动清理 `%LOCALAPPDATA%\KeyLume` 中旧版卸载文件，卸载后清理安装目录与空的 `%LOCALAPPDATA%\KeyLume`
+- [x] **V0.1.0-rc.5** — 修复 Intel 核显等环境下液态玻璃着色器因 D3D11 图元拓扑未显式设置而静默不绘制的问题（每次折射绘制前强制设置 TriangleList 拓扑、清空输入布局与深度模板状态）
 - [ ] **V1.0** — 根据预览版反馈修正问题后发布首个正式版
 - [ ] **V1.1** — 液态玻璃视觉增强、音量 OSD 评估
 - [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）

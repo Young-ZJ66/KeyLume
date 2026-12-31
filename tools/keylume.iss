@@ -1,5 +1,5 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "0.1.0-rc.4"
+  #define MyAppVersion "0.1.0-rc.5"
 #endif
 
 #define MyAppName "KeyLume"

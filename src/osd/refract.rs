@@ -17,7 +17,7 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::{
     D3DCompile, D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3,
 };
-use windows::Win32::Graphics::Direct3D::ID3DBlob;
+use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext,
     ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
@@ -587,7 +587,14 @@ impl RefractionPipeline {
             context.RSSetViewports(Some(&[viewport]));
             context.RSSetState(&self.raster);
             context.OMSetBlendState(&self.blend, None, u32::MAX);
+            context.OMSetDepthStencilState(None, 0);
             context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None::<&ID3D11DepthStencilView>);
+            // The immediate context is also used by Direct2D for the card
+            // surfaces. Never assume the IA topology left behind by another
+            // driver/D2D backend: Intel drivers can leave it undefined, which
+            // makes Draw(3, 0) silently render nothing.
+            context.IASetInputLayout(None);
+            context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context.VSSetShader(&self.vs, None);
             context.PSSetShader(&self.ps, None);
             context.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
