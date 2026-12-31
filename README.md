@@ -7,7 +7,7 @@
 [![CI](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml/badge.svg)](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml)
 [![Windows 11](https://img.shields.io/badge/Windows-11%2022H2%2B-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Young-ZJ66/KeyLume)
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-0.1.0--rc.9-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
+[![Version](https://img.shields.io/badge/version-0.1.0-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue?style=flat-square)](LICENSE)
 [![Size](https://img.shields.io/badge/binary-~1.0%20MB-7c5cff?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![Languages](https://img.shields.io/badge/languages-12-0ea5e9?style=flat-square)](#-为什么选择-keylume)
@@ -77,7 +77,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 - 每个 Release 均附带 `SHA256SUMS.txt`，下载后可用 PowerShell 校验：
 
 ```powershell
-Get-FileHash .\KeyLume-0.1.0-rc.9-setup.exe -Algorithm SHA256
+Get-FileHash .\KeyLume-0.1.0-setup.exe -Algorithm SHA256
 # 与 SHA256SUMS.txt 中对应行比对（忽略大小写）
 ```
 
@@ -126,7 +126,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 **CI / 发布自动化**
 
 - `.github/workflows/ci.yml`：push 到 `main` 或 PR 时执行 fmt / clippy / test / release build / 打包并上传产物。
-- `.github/workflows/release.yml`：推送 `v*` 标签时校验标签与 `Cargo.toml` 版本一致，执行检查、构建、打包、生成 `SHA256SUMS.txt` 并创建 GitHub Release；带预发布后缀的标签（如 `v0.1.0-rc.1`）会自动标记为 Pre-release。
+- `.github/workflows/release.yml`：推送 `v*` 标签时校验标签与 `Cargo.toml` 版本一致，执行检查、构建、打包、生成 `SHA256SUMS.txt`；从 `CHANGELOG.md` 读取与标签版本对应的章节作为发布说明（章节缺失或为空会令发布失败），写入 GitHub Release 并同步到 Gitee Release；带预发布后缀的标签（如 `v0.1.0-rc.1`）会自动标记为 Pre-release。
 
 ## ⚙️ 配置说明
 
@@ -218,7 +218,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 - [x] **V0.1.0-rc.7** — 修正锁定状态读取 API：改用 `GetKeyState` 的开关键位（`GetAsyncKeyState` 最低位表示“自上次调用以来是否按下”，并非 Caps/Num/Scroll 的开关状态），修复连续按两次 Caps Lock 时 OSD 仍显示大写、双击才切回小写的问题
 - [x] **V0.1.0-rc.8** — 更新检查改用 GitHub Releases Atom Feed（不再请求 `api.github.com`，避免 REST API 限流/单位未放行 API）；下载进度改由响应 `Content-Length` 计算；所有更新 URL 与重定向均做公网 HTTPS 校验（拒绝本机/环回/私有/保留地址）
 - [x] **V0.1.0-rc.9** — 更新源改为 GitHub / Gitee 二选一（常规页“更新源”下拉，`general.updateSource`），替代 rc.8 的自定义镜像：Gitee 走 v5 Release API 并自动跟随 `gitee.com` → `foruda.gitee.com` 附件重定向；更新包只允许从所选源的官方域名下载
-- [ ] **V1.0** — 根据预览版反馈修正问题后发布首个正式版
+- [x] **V0.1.0** — 首个正式版：整合 rc.1–rc.9 的全部预览版能力，并完成下拉菜单展开方向与阴影、字体大小数字输入、OSD 位置四字命名、隐藏托盘图标排序与彻底卸载清理等反馈修正
 - [ ] **V1.1** — 液态玻璃视觉增强、音量 OSD 评估
 - [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）
 

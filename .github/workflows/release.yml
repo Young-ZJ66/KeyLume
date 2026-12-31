@@ -70,6 +70,21 @@ jobs:
           }
           $lines | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
 
+      - name: Extract release notes
+        shell: pwsh
+        run: |
+          $line = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $version = $line.Matches[0].Groups[1].Value
+          $changelog = Get-Content CHANGELOG.md -Raw -Encoding UTF8
+          $pattern = '(?ms)^## \[' + [regex]::Escape($version) + '\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)'
+          $match = [regex]::Match($changelog, $pattern)
+          if (-not $match.Success) { throw "CHANGELOG.md has no section for $version" }
+          $notes = $match.Groups[1].Value.Trim()
+          if (-not $notes) { throw "CHANGELOG.md section for $version is empty" }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText("dist/release-notes.md", $notes + "`n", $utf8NoBom)
+          Write-Host "Extracted release notes for $version ($($notes.Length) chars)."
+
       - name: Create GitHub Release
         shell: pwsh
         env:
@@ -83,7 +98,7 @@ jobs:
             "dist/KeyLume-$version-portable.zip",
             "dist/SHA256SUMS.txt",
             "--title", "KeyLume ${{ github.ref_name }}",
-            "--generate-notes"
+            "--notes-file", "dist/release-notes.md"
           )
           if ("${{ github.ref_name }}" -match "-") {
             $releaseArgs += "--prerelease"
@@ -104,4 +119,4 @@ jobs:
             exit 0
           }
           $prerelease = "${{ github.ref_name }}" -match "-"
-          ./tools/gitee-sync.ps1 -Tag "${{ github.ref_name }}" -DistDir "dist" -Prerelease $prerelease
+          ./tools/gitee-sync.ps1 -Tag "${{ github.ref_name }}" -DistDir "dist" -Prerelease $prerelease -NotesFile "dist/release-notes.md"

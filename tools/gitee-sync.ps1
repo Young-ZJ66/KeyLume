@@ -4,7 +4,8 @@
 param(
   [Parameter(Mandatory)] [string] $Tag,
   [Parameter(Mandatory)] [string] $DistDir,
-  [string] $Prerelease = "false"
+  [string] $Prerelease = "false",
+  [string] $NotesFile = ""
 )
 $ErrorActionPreference = "Stop"
 $headers = @{ "Authorization" = "token $env:GITEE_TOKEN" }
@@ -24,6 +25,13 @@ $files = @(
 )
 foreach ($f in $files) { if (-not (Test-Path $f)) { throw "Missing asset $f" } }
 
+$releaseBody = "KeyLume $Tag. Assets are identical to the GitHub release; verify with SHA256SUMS.txt."
+if ($NotesFile) {
+  if (-not (Test-Path $NotesFile)) { throw "Missing notes file $NotesFile" }
+  $releaseBody = (Get-Content $NotesFile -Raw -Encoding UTF8).Trim()
+  if (-not $releaseBody) { throw "Release notes file $NotesFile is empty" }
+}
+
 # Find an existing release for this tag (release list API has no tag filter).
 $release = $null
 $page = 1
@@ -37,11 +45,16 @@ while (-not $release) {
 
 if ($release) {
   Write-Host "Release $Tag exists on Gitee (id $($release.id)); verifying assets."
+  if ($NotesFile -and $release.body -ne $releaseBody) {
+    $patch = @{ body = $releaseBody } | ConvertTo-Json
+    Invoke-WebRequest -Uri "$base/releases/$($release.id)" -Method Patch -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($patch)) -UseBasicParsing | Out-Null
+    Write-Host "Updated Gitee release notes for $Tag."
+  }
 } else {
   $body = @{
     tag_name   = $Tag
     name       = "KeyLume $Tag"
-    body       = "KeyLume $Tag. Assets are identical to the GitHub release; verify with SHA256SUMS.txt."
+    body       = $releaseBody
     prerelease = ($Prerelease -eq "true")
     target_commitish = "main"
   } | ConvertTo-Json
