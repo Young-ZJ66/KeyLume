@@ -9,9 +9,7 @@ use parking_lot::Mutex;
 
 use windows::core::{w, Interface, BOOL, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{
-    GetLastError, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
-};
+use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
@@ -50,9 +48,6 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -67,17 +62,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IMAGE_ICON,
     LR_DEFAULTCOLOR, MINMAXINFO, SC_MAXIMIZE, SC_RESTORE, SM_CXICON, SM_CXSMICON, SM_CYICON,
     SM_CYSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_THICKFRAME,
 };
 
 use crate::app::App;
 use crate::config::{
     osd_effective_percent, Config, ConfigStore, PositionPreset, ThemeMode, UpdateChannel,
-    FONT_SIZE_MAX, FONT_SIZE_MIN,
+    UpdateSource, FONT_SIZE_MAX, FONT_SIZE_MIN,
 };
 use crate::i18n::{t, Lang};
 use crate::input::LockKey;
@@ -98,33 +93,6 @@ const UPDATE_TIMER_ID: usize = 3;
 const SIDEBAR_TIMER_ID: usize = 4;
 const SIDEBAR_ANIM_MS: f32 = 200.0;
 const VK_ESCAPE: usize = 0x1B;
-const VK_RETURN: usize = 0x0D;
-
-fn read_clipboard_text() -> Option<String> {
-    unsafe {
-        OpenClipboard(None).ok()?;
-        let text = (|| {
-            let handle = GetClipboardData(u32::from(CF_UNICODETEXT.0)).ok()?;
-            if handle.0.is_null() {
-                return None;
-            }
-            let hglobal = HGLOBAL(handle.0);
-            let ptr = GlobalLock(hglobal) as *const u16;
-            if ptr.is_null() {
-                return None;
-            }
-            let mut len = 0usize;
-            while len < 4096 && *ptr.add(len) != 0 {
-                len += 1;
-            }
-            let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
-            let _ = GlobalUnlock(hglobal);
-            Some(text)
-        })();
-        let _ = CloseClipboard();
-        text
-    }
-}
 
 fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     let levels = [
@@ -396,9 +364,7 @@ struct SettingsState {
     monitor_open: bool,
     position_open: bool,
     channel_open: bool,
-    editing_mirror: bool,
-    mirror_buffer: String,
-    mirror_select_all: bool,
+    source_open: bool,
     toggles: [ToggleAnim; TOGGLE_COUNT],
     toggle_timer_active: bool,
     update_phase: u32,
@@ -455,8 +421,7 @@ impl SettingsState {
         let monitor_open = self.monitor_open;
         let position_open = self.position_open;
         let channel_open = self.channel_open;
-        let editing_mirror = self.editing_mirror;
-        let mirror_buffer = self.mirror_buffer.clone();
+        let source_open = self.source_open;
         let toggles = self.toggles;
         let state = ViewState {
             config: &cfg,
@@ -476,8 +441,7 @@ impl SettingsState {
             monitor_open,
             position_open,
             channel_open,
-            editing_mirror,
-            mirror_buffer: mirror_buffer.as_str(),
+            source_open,
             toggles,
             checking_update: matches!(self.update_status, UpdateStatus::Checking),
             update_phase: self.update_phase,
@@ -597,15 +561,13 @@ impl SettingsState {
     }
 
     fn hide(&mut self) {
-        if self.editing_mirror {
-            self.finish_mirror_edit(true);
-        }
         self.tracking_mouse = false;
         self.hover = None;
         self.language_open = false;
         self.monitor_open = false;
         self.position_open = false;
         self.channel_open = false;
+        self.source_open = false;
         self.finish_sidebar_anim();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
@@ -621,15 +583,13 @@ impl SettingsState {
     }
 
     fn minimize(&mut self) {
-        if self.editing_mirror {
-            self.finish_mirror_edit(true);
-        }
         self.tracking_mouse = false;
         self.hover = None;
         self.language_open = false;
         self.monitor_open = false;
         self.position_open = false;
         self.channel_open = false;
+        self.source_open = false;
         self.finish_sidebar_anim();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
@@ -657,9 +617,6 @@ impl SettingsState {
             let _ = SetForegroundWindow(self.hwnd);
             let _ = BringWindowToTop(self.hwnd);
         }
-        self.editing_mirror = false;
-        self.mirror_select_all = false;
-        self.mirror_buffer.clear();
         self.monitors = list_monitors();
         self.snap_toggle_targets();
         self.paint();
@@ -750,104 +707,7 @@ impl SettingsState {
         }
     }
 
-    fn begin_mirror_edit(&mut self) {
-        self.language_open = false;
-        self.monitor_open = false;
-        self.position_open = false;
-        self.channel_open = false;
-        self.active_slider = None;
-        if self.editing_mirror {
-            self.mirror_select_all = true;
-            self.paint();
-            return;
-        }
-        self.editing_mirror = true;
-        self.mirror_buffer = self.store.snapshot().general.update_mirror;
-        self.mirror_select_all = true;
-        self.paint();
-    }
-
-    fn finish_mirror_edit(&mut self, commit: bool) {
-        if !self.editing_mirror {
-            return;
-        }
-        self.editing_mirror = false;
-        self.mirror_select_all = false;
-        let buffer = std::mem::take(&mut self.mirror_buffer);
-        if commit {
-            let current = self.store.snapshot().general.update_mirror;
-            let trimmed = buffer.trim().to_string();
-            if trimmed != current {
-                match crate::update::validate_mirror_base_url(&trimmed) {
-                    Ok(normalized) => {
-                        if normalized != current {
-                            let _ = self.apply_config(|cfg| {
-                                cfg.general.update_mirror = normalized;
-                            });
-                        }
-                    }
-                    Err(_) => {
-                        let text = t(self.current_lang(), "toast.mirror_invalid").to_string();
-                        self.show_toast(&text);
-                    }
-                }
-            }
-        }
-        self.paint();
-    }
-
-    fn handle_mirror_char(&mut self, code: u32) {
-        match code {
-            0x08 => {
-                if self.mirror_select_all {
-                    self.mirror_buffer.clear();
-                    self.mirror_select_all = false;
-                } else {
-                    self.mirror_buffer.pop();
-                }
-                self.paint();
-            }
-            0x0D => self.finish_mirror_edit(true),
-            0x1B => self.finish_mirror_edit(false),
-            0x01 => {
-                self.mirror_select_all = true;
-                self.paint();
-            }
-            0x16 => {
-                if let Some(text) = read_clipboard_text() {
-                    if self.mirror_select_all {
-                        self.mirror_buffer.clear();
-                        self.mirror_select_all = false;
-                    }
-                    for c in text.chars() {
-                        if c.is_ascii_graphic() && self.mirror_buffer.len() < 256 {
-                            self.mirror_buffer.push(c);
-                        }
-                    }
-                    self.paint();
-                }
-            }
-            _ => {
-                if let Some(c) = char::from_u32(code) {
-                    if c.is_ascii_graphic() {
-                        if self.mirror_select_all {
-                            self.mirror_buffer.clear();
-                            self.mirror_select_all = false;
-                        }
-                        if self.mirror_buffer.len() < 256 {
-                            self.mirror_buffer.push(c);
-                        }
-                        self.paint();
-                    }
-                }
-            }
-        }
-    }
-
     fn perform_action(&mut self, action: Action) {
-        if self.editing_mirror && !matches!(action, Action::FocusUpdateMirror) {
-            self.finish_mirror_edit(true);
-        }
         if !matches!(
             action,
             Action::ToggleLanguageMenu
@@ -858,11 +718,14 @@ impl SettingsState {
                 | Action::SelectPositionPreset(_)
                 | Action::ToggleChannelMenu
                 | Action::SelectChannel(_)
+                | Action::ToggleSourceMenu
+                | Action::SelectSource(_)
         ) {
             self.language_open = false;
             self.monitor_open = false;
             self.position_open = false;
             self.channel_open = false;
+            self.source_open = false;
         }
         match action {
             Action::Nav(page) => {
@@ -893,6 +756,7 @@ impl SettingsState {
                 self.language_open = !self.language_open;
                 self.monitor_open = false;
                 self.channel_open = false;
+                self.source_open = false;
                 self.paint();
             }
             Action::SelectLanguage(index) => {
@@ -903,12 +767,14 @@ impl SettingsState {
                 }
                 self.language_open = false;
                 self.channel_open = false;
+                self.source_open = false;
                 self.paint();
             }
             Action::ToggleMonitorMenu => {
                 self.monitor_open = !self.monitor_open;
                 self.language_open = false;
                 self.channel_open = false;
+                self.source_open = false;
                 self.monitors = list_monitors();
                 self.paint();
             }
@@ -933,6 +799,7 @@ impl SettingsState {
                 self.language_open = false;
                 self.monitor_open = false;
                 self.channel_open = false;
+                self.source_open = false;
                 self.monitors = list_monitors();
                 self.paint();
             }
@@ -963,6 +830,27 @@ impl SettingsState {
                 self.position_open = false;
                 self.paint();
             }
+            Action::ToggleSourceMenu => {
+                self.source_open = !self.source_open;
+                self.language_open = false;
+                self.monitor_open = false;
+                self.position_open = false;
+                self.channel_open = false;
+                self.paint();
+            }
+            Action::SelectSource(index) => {
+                let source = match index {
+                    0 => UpdateSource::GitHub,
+                    _ => UpdateSource::Gitee,
+                };
+                if self.store.snapshot().general.update_source != source {
+                    let _ = self.apply_config(|cfg| cfg.general.update_source = source);
+                    self.refresh_update();
+                }
+                self.source_open = false;
+                self.channel_open = false;
+                self.paint();
+            }
             Action::SelectChannel(index) => {
                 let channel = match index {
                     0 => UpdateChannel::Stable,
@@ -973,6 +861,7 @@ impl SettingsState {
                     self.refresh_update();
                 }
                 self.channel_open = false;
+                self.source_open = false;
                 self.paint();
             }
             Action::ToggleHideTray => {
@@ -1016,9 +905,6 @@ impl SettingsState {
                 self.sync_toggle_targets();
                 self.paint();
             }
-            Action::FocusUpdateMirror => {
-                self.begin_mirror_edit();
-            }
             Action::ToggleSidebar => {
                 self.sidebar_collapsed = !self.sidebar_collapsed;
                 self.sidebar_anim_from = self.sidebar_progress;
@@ -1031,6 +917,7 @@ impl SettingsState {
                 self.monitor_open = false;
                 self.position_open = false;
                 self.channel_open = false;
+                self.source_open = false;
                 self.paint();
             }
             Action::ToggleKey(key) => {
@@ -1187,9 +1074,6 @@ impl SettingsState {
         }
         let (dx, dy) = self.to_dp(x, y);
         let action = self.hit_test(dx, dy).map(|h| h.action);
-        if self.editing_mirror && !matches!(action, Some(Action::FocusUpdateMirror)) {
-            self.finish_mirror_edit(true);
-        }
         self.hover = action;
         let Some(action) = action else {
             self.active_slider = None;
@@ -1197,6 +1081,7 @@ impl SettingsState {
             self.monitor_open = false;
             self.position_open = false;
             self.channel_open = false;
+            self.source_open = false;
             self.paint();
             return;
         };
@@ -1206,6 +1091,7 @@ impl SettingsState {
                 self.monitor_open = false;
                 self.position_open = false;
                 self.channel_open = false;
+                self.source_open = false;
                 self.active_slider = Some(kind);
                 unsafe {
                     SetCapture(self.hwnd);
@@ -1432,23 +1318,8 @@ impl SettingsState {
                 }
             }
             WM_KEYDOWN => {
-                if wparam.0 == VK_RETURN && self.editing_mirror {
-                    self.finish_mirror_edit(true);
-                    LRESULT(0)
-                } else if wparam.0 == VK_ESCAPE {
-                    if self.editing_mirror {
-                        self.finish_mirror_edit(false);
-                    } else {
-                        self.hide();
-                    }
-                    LRESULT(0)
-                } else {
-                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-                }
-            }
-            WM_CHAR => {
-                if self.editing_mirror {
-                    self.handle_mirror_char(wparam.0 as u32);
+                if wparam.0 == VK_ESCAPE {
+                    self.hide();
                     LRESULT(0)
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1596,9 +1467,7 @@ impl SettingsWindow {
             monitor_open: false,
             position_open: false,
             channel_open: false,
-            editing_mirror: false,
-            mirror_buffer: String::new(),
-            mirror_select_all: false,
+            source_open: false,
             toggles: [
                 ToggleAnim::at(false),
                 ToggleAnim::at(true),

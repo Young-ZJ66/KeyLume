@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use windows::core::{w, PCWSTR};
 
-use crate::config::UpdateChannel;
+use crate::config::{UpdateChannel, UpdateSource};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
@@ -26,16 +26,17 @@ use windows::Win32::Networking::WinHttp::{
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_PAGE_URL: &str = "https://github.com/Young-ZJ66/KeyLume/releases";
 const OFFICIAL_BASE_URL: &str = "https://github.com/Young-ZJ66/KeyLume";
+const GITEE_RELEASES_API: &str = "https://gitee.com/api/v5/repos/young-zj66/keylume/releases";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
 const MAX_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024;
 const MAX_PORTABLE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
-const MAX_MIRROR_URL_LEN: usize = 256;
 pub const AUTO_CHECK_DELAY_SECS: u64 = 8;
 const AUTO_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const AUTO_RETRY_INTERVAL_SECS: u64 = 6 * 60 * 60;
 const GITHUB_DOWNLOAD_PREFIX: &str = "/young-zj66/keylume/releases/download/";
+const GITEE_DOWNLOAD_PREFIX: &str = "/young-zj66/keylume/releases/download/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateKind {
@@ -121,6 +122,8 @@ pub struct UpdateOffer {
     pub kind: UpdateKind,
     pub asset: ReleaseAsset,
     pub checksum: ReleaseAsset,
+    /// Source the offer was discovered on; downloads must stay on it.
+    pub source: UpdateSource,
 }
 
 #[derive(Debug, Clone)]
@@ -301,15 +304,36 @@ fn host_is_forbidden(host: &str) -> bool {
     }
 }
 
+/// Hosts the two supported update sources are allowed to redirect to. Every
+/// other host must resolve to a public address before a request is made.
 fn host_is_official(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();
     lower == "github.com"
         || lower == "objects.githubusercontent.com"
         || lower == "release-assets.githubusercontent.com"
+        || lower == "gitee.com"
+        || lower == "foruda.gitee.com"
 }
 
-/// Resolve a custom mirror host and reject any address in loopback, private,
-/// link-local or reserved ranges before a request is made.
+/// Validate any HTTPS URL used for update traffic: HTTPS only, no credentials
+/// or explicit port, and never loopback/private/reserved hosts. Official
+/// GitHub/Gitee hosts are allow-listed; any other host must resolve only to
+/// public addresses.
+pub fn validate_public_https_url(url: &str) -> bool {
+    let Some((host, _)) = parse_https_host_path(url) else {
+        return false;
+    };
+    if host_is_forbidden(host) {
+        return false;
+    }
+    if host_is_official(host) {
+        return true;
+    }
+    host_resolves_public(host)
+}
+
+/// Resolve a host and reject any address in loopback, private, link-local or
+/// reserved ranges before a request is made.
 fn host_resolves_public(host: &str) -> bool {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return !ip_is_forbidden(ip);
@@ -327,65 +351,18 @@ fn host_resolves_public(host: &str) -> bool {
     any
 }
 
-/// Validate any HTTPS URL used for update traffic: HTTPS only, no credentials
-/// or explicit port, and never loopback/private/reserved hosts. Official
-/// GitHub hosts are allow-listed; custom mirror hosts must resolve only to
-/// public addresses.
-pub fn validate_public_https_url(url: &str) -> bool {
+/// Validate a fixed update-service URL (API endpoint or Atom feed). HTTPS
+/// only, no credentials or explicit port, never loopback/private/reserved
+/// hosts.
+fn validate_update_service_url(url: &str) -> bool {
     let Some((host, _)) = parse_https_host_path(url) else {
         return false;
     };
-    if host_is_forbidden(host) {
-        return false;
-    }
-    if host_is_official(host) {
-        return true;
-    }
-    host_resolves_public(host)
+    !host_is_forbidden(host) && host_is_official(host)
 }
 
-/// Validate and normalize a user-provided mirror base URL. An empty value is
-/// valid and selects the official GitHub release source. Mirrors must expose
-/// `{base}/releases.atom` (optional fallback to GitHub's feed) and
-/// `{base}/releases/download/<tag>/<asset>`.
-pub fn validate_mirror_base_url(input: &str) -> Result<String, String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Ok(String::new());
-    }
-    if trimmed.chars().count() > MAX_MIRROR_URL_LEN {
-        return Err("更新镜像地址过长".to_string());
-    }
-    if trimmed
-        .chars()
-        .any(|c| c.is_ascii_whitespace() || c.is_control())
-        || trimmed.contains('?')
-        || trimmed.contains('#')
-    {
-        return Err("更新镜像地址格式无效".to_string());
-    }
-    let Some((host, path)) = parse_https_host_path(trimmed) else {
-        return Err("更新镜像必须使用 HTTPS 地址且不能包含端口或用户信息".to_string());
-    };
-    if host_is_forbidden(host) {
-        return Err("更新镜像不能指向本机、内网或保留地址".to_string());
-    }
-    if path.split('/').any(|seg| seg == "." || seg == "..") {
-        return Err("更新镜像路径无效".to_string());
-    }
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with("/releases")
-        || lower.ends_with("/releases.atom")
-        || lower.contains("/releases/download/")
-        || lower.contains("/releases/tag/")
-    {
-        return Err("更新镜像应填写仓库根地址，不要包含 releases 路径".to_string());
-    }
-    Ok(trimmed.trim_end_matches('/').to_string())
-}
-
-/// Download URLs must be HTTPS, use one of the allow-listed GitHub hosts and
-/// never target loopback, private or reserved hosts.
+/// Download URLs must be HTTPS, use the allow-listed update hosts for the
+/// selected source and never target loopback, private or reserved hosts.
 pub fn validate_download_url(url: &str) -> bool {
     let Some((host, path)) = parse_https_host_path(url) else {
         return false;
@@ -398,12 +375,35 @@ pub fn validate_download_url(url: &str) -> bool {
             .to_ascii_lowercase()
             .starts_with(GITHUB_DOWNLOAD_PREFIX);
     }
+    if host.eq_ignore_ascii_case("gitee.com") {
+        let lower = path.to_ascii_lowercase();
+        return lower.starts_with(GITEE_DOWNLOAD_PREFIX)
+            || lower.starts_with("/young-zj66/keylume/attach_files/");
+    }
     host.eq_ignore_ascii_case("objects.githubusercontent.com")
         || host.eq_ignore_ascii_case("release-assets.githubusercontent.com")
+        || host.eq_ignore_ascii_case("foruda.gitee.com")
 }
 
-fn validate_any_update_url(url: &str) -> bool {
-    validate_download_url(url) || validate_public_https_url(url)
+/// Download URL validator bound to the selected update source. The package and
+/// checksum must come from the same source that advertised them: GitHub offers
+/// never download from Gitee and vice versa.
+fn validate_source_download_url(source: UpdateSource, url: &str) -> bool {
+    let Some((host, _)) = parse_https_host_path(url) else {
+        return false;
+    };
+    if host_is_forbidden(host) || !validate_download_url(url) {
+        return false;
+    }
+    let github_host = host.eq_ignore_ascii_case("github.com")
+        || host.eq_ignore_ascii_case("objects.githubusercontent.com")
+        || host.eq_ignore_ascii_case("release-assets.githubusercontent.com");
+    let gitee_host =
+        host.eq_ignore_ascii_case("gitee.com") || host.eq_ignore_ascii_case("foruda.gitee.com");
+    match source {
+        UpdateSource::GitHub => github_host,
+        UpdateSource::Gitee => gitee_host,
+    }
 }
 
 pub fn validate_release_url(url: &str) -> bool {
@@ -622,8 +622,7 @@ fn atom_entry_tag(entry: &str) -> Option<String> {
 /// Parse the GitHub Releases Atom feed. Unlike the REST API this endpoint is
 /// served by github.com itself, has no API rate limit, and lists prereleases
 /// alongside stable releases. Asset filenames are deterministic for a tag, so
-/// download URLs are constructed against `download_base` (official GitHub or
-/// the user's mirror).
+/// download URLs are constructed against `download_base`.
 fn parse_atom_feed(xml: &str, download_base: &str) -> Vec<ReleaseInfo> {
     let mut releases = Vec::new();
     let mut rest = xml;
@@ -664,7 +663,7 @@ fn parse_atom_feed(xml: &str, download_base: &str) -> Vec<ReleaseInfo> {
 
 fn read_releases_atom(feed_base: &str, download_base: &str) -> Result<Vec<ReleaseInfo>, String> {
     let feed_url = format!("{feed_base}/releases.atom");
-    if !validate_public_https_url(&feed_url) {
+    if !validate_update_service_url(&feed_url) {
         return Err("不安全的更新源地址".to_string());
     }
     let cancel = AtomicBool::new(false);
@@ -673,7 +672,7 @@ fn read_releases_atom(feed_base: &str, download_base: &str) -> Result<Vec<Releas
         &feed_url,
         MAX_RESPONSE_BYTES,
         &cancel,
-        validate_public_https_url,
+        validate_update_service_url,
         |_| {},
         |chunk| {
             body.extend_from_slice(chunk);
@@ -691,44 +690,121 @@ fn read_releases_atom(feed_base: &str, download_base: &str) -> Result<Vec<Releas
     Ok(parse_atom_feed(&xml, download_base))
 }
 
+/// Read releases from the Gitee v5 API. Gitee exposes no Atom feed, so the
+/// JSON release list is used; only release attachments are considered, never
+/// the auto-generated `archive/refs/tags/*.zip|tar.gz` archives.
+fn parse_gitee_releases(body: &[u8]) -> Result<Vec<ReleaseInfo>, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| format!("解析 Gitee 更新响应失败: {e}"))?;
+    let mut releases = Vec::new();
+    let Some(items) = value.as_array() else {
+        return Err("Gitee 更新响应格式无效".to_string());
+    };
+    for item in items {
+        let Some(tag) = item
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|tag| is_safe_release_tag(tag))
+        else {
+            continue;
+        };
+        let version = normalize_version(tag);
+        if parse_version(&version).is_none() {
+            continue;
+        }
+        let is_prerelease = item
+            .get("prerelease")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || is_prerelease_version(&version);
+        let assets: Vec<ReleaseAsset> = item
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let name = item.get("name")?.as_str()?.trim().to_string();
+                        let url = item
+                            .get("browser_download_url")?
+                            .as_str()?
+                            .trim()
+                            .to_string();
+                        // Gitee appends auto-generated source archives to every
+                        // release; they are not update packages.
+                        if url.contains("/archive/refs/tags/") || !is_safe_asset_name(&name) {
+                            return None;
+                        }
+                        Some(ReleaseAsset { name, url, size: 0 })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let find = |name: String| {
+            assets
+                .iter()
+                .find(|asset| asset.name.eq_ignore_ascii_case(&name))
+                .cloned()
+        };
+        releases.push(ReleaseInfo {
+            version: version.clone(),
+            is_prerelease,
+            setup: find(UpdateKind::Installer.asset_name(&version)),
+            portable: find(UpdateKind::Portable.asset_name(&version)),
+            checksum: find("SHA256SUMS.txt".to_string()),
+        });
+    }
+    Ok(releases)
+}
+
+fn is_safe_asset_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+fn read_releases_gitee() -> Result<Vec<ReleaseInfo>, String> {
+    let api_url = format!("{GITEE_RELEASES_API}?per_page=30&direction=desc");
+    if !validate_update_service_url(&api_url) {
+        return Err("不安全的更新源地址".to_string());
+    }
+    let cancel = AtomicBool::new(false);
+    let mut body = Vec::new();
+    http_get(
+        &api_url,
+        MAX_RESPONSE_BYTES,
+        &cancel,
+        validate_update_service_url,
+        |_| {},
+        |chunk| {
+            body.extend_from_slice(chunk);
+            if body.len() > MAX_RESPONSE_BYTES {
+                Err("更新源响应过大".to_string())
+            } else {
+                Ok(())
+            }
+        },
+    )?;
+    parse_gitee_releases(&body)
+}
+
 /// Checks published releases for an update matching `kind` and `channel`.
-/// Release metadata comes from the Atom feed (no GitHub REST API / API rate
-/// limit); when a mirror is configured its feed is tried first, then the
-/// official GitHub feed, while downloads always go to the configured mirror.
-/// Unavailable assets or network/host problems are treated as up to date by
-/// the caller.
+/// GitHub is read through its Atom feed (no REST API / API rate limit); Gitee
+/// through its v5 release API. Unavailable assets or network/host problems
+/// are treated as up to date by the caller.
 pub fn check_for_update(
     kind: UpdateKind,
     channel: UpdateChannel,
-    mirror: &str,
+    source: UpdateSource,
 ) -> Result<CheckOutcome, String> {
-    let mirror_base = match validate_mirror_base_url(mirror) {
-        Ok(base) if !base.is_empty() => Some(base),
-        Ok(_) => None,
-        Err(e) => {
-            crate::platform::log_line(&format!("更新镜像配置无效，回退 GitHub 官方: {e}"));
-            None
-        }
+    let releases = match source {
+        UpdateSource::GitHub => read_releases_atom(OFFICIAL_BASE_URL, OFFICIAL_BASE_URL)?,
+        UpdateSource::Gitee => read_releases_gitee()?,
     };
-    let download_base = mirror_base.as_deref().unwrap_or(OFFICIAL_BASE_URL);
-    let mut feeds: Vec<String> = Vec::new();
-    if let Some(base) = &mirror_base {
-        feeds.push(base.clone());
-    }
-    feeds.push(OFFICIAL_BASE_URL.to_string());
-    let mut last_error = None;
-    let mut releases = None;
-    for feed in feeds {
-        match read_releases_atom(&feed, download_base) {
-            Ok(list) => {
-                releases = Some(list);
-                break;
-            }
-            Err(e) => last_error = Some(e),
-        }
-    }
-    let releases =
-        releases.ok_or_else(|| last_error.unwrap_or_else(|| "无法获取更新源".to_string()))?;
     let Some(info) = select_release(&releases, channel, CURRENT_VERSION) else {
         return Ok(CheckOutcome::UpToDate);
     };
@@ -744,6 +820,7 @@ pub fn check_for_update(
         kind,
         asset,
         checksum,
+        source,
     }))
 }
 
@@ -1016,12 +1093,13 @@ pub fn download_update(
     let dir = updates_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
 
+    let validate = |url: &str| validate_source_download_url(offer.source, url);
     let mut sums = Vec::new();
     http_get(
         &offer.checksum.url,
         MAX_CHECKSUM_BYTES,
         cancel,
-        validate_any_update_url,
+        validate,
         |_| {},
         |chunk| {
             sums.extend_from_slice(chunk);
@@ -1049,7 +1127,7 @@ pub fn download_update(
         &offer.asset.url,
         MAX_DOWNLOAD_BYTES,
         cancel,
-        validate_any_update_url,
+        validate,
         |total| {
             if let Some(total) = total {
                 expected_size.set(total);
@@ -1528,49 +1606,133 @@ mod tests {
     }
 
     #[test]
-    fn update_source_validation() {
-        assert_eq!(validate_mirror_base_url("").unwrap(), "");
-        assert_eq!(
-            validate_mirror_base_url(" https://mirror.example.com/Young-ZJ66/KeyLume/ ").unwrap(),
-            "https://mirror.example.com/Young-ZJ66/KeyLume"
-        );
-        for bad in [
-            "http://mirror.example.com/Young-ZJ66/KeyLume",
-            "https://localhost/Young-ZJ66/KeyLume",
-            "https://127.0.0.1/Young-ZJ66/KeyLume",
-            "https://192.168.1.2/Young-ZJ66/KeyLume",
-            "https://10.0.0.1/Young-ZJ66/KeyLume",
-            "https://user:pass@mirror.example.com/Young-ZJ66/KeyLume",
-            "https://mirror.example.com:8443/Young-ZJ66/KeyLume",
-            "https://mirror.example.com/Young-ZJ66/KeyLume?x=1",
-            "https://mirror.example.com/Young-ZJ66/KeyLume/releases",
-            "https://mirror.example.com/Young-ZJ66/KeyLume/releases.atom",
-            "https://mirror.example.com/Young-ZJ66/KeyLume/releases/download/v1/a.exe",
-            "https://mirror.example.com/Young-ZJ66/../KeyLume",
-        ] {
-            assert!(
-                validate_mirror_base_url(bad).is_err(),
-                "should reject {bad}"
-            );
-        }
-        assert!(validate_public_https_url(
+    fn update_url_validation() {
+        // Fixed service endpoints: only HTTPS on the official hosts.
+        assert!(validate_update_service_url(
             "https://github.com/Young-ZJ66/KeyLume/releases.atom"
         ));
-        assert!(validate_public_https_url(
-            "https://93.184.216.34/releases.atom"
+        assert!(validate_update_service_url(
+            "https://gitee.com/api/v5/repos/young-zj66/keylume/releases?per_page=30"
         ));
-        assert!(!validate_public_https_url("http://github.com/a"));
-        assert!(!validate_public_https_url("https://localhost/a"));
-        assert!(!validate_public_https_url("https://127.0.0.1/a"));
-        assert!(!validate_public_https_url("https://10.0.0.1/a"));
+        assert!(!validate_update_service_url(
+            "http://github.com/Young-ZJ66/KeyLume/releases.atom"
+        ));
+        assert!(!validate_update_service_url("https://api.github.com/x"));
+        assert!(!validate_update_service_url("https://localhost/a"));
+        assert!(!validate_update_service_url("https://127.0.0.1/a"));
+
+        // Download URLs per source.
+        let gh = "https://github.com/Young-ZJ66/KeyLume/releases/download/v0.2.0/KeyLume-0.2.0-setup.exe";
+        let gh_cdn = "https://objects.githubusercontent.com/github-production-release-asset/file";
+        let gh_cdn2 =
+            "https://release-assets.githubusercontent.com/github-production-release-asset/file";
+        let ge =
+            "https://gitee.com/young-zj66/keylume/releases/download/v0.2.0/KeyLume-0.2.0-setup.exe";
+        let ge_attach = "https://gitee.com/young-zj66/keylume/attach_files/1/download/KeyLume-0.2.0-portable.zip";
+        let ge_cdn = "https://foruda.gitee.com/attach_file/1/KeyLume-0.2.0-setup.exe?token=abc";
+        assert!(validate_source_download_url(UpdateSource::GitHub, gh));
+        assert!(validate_source_download_url(UpdateSource::GitHub, gh_cdn));
+        assert!(validate_source_download_url(UpdateSource::GitHub, gh_cdn2));
+        assert!(validate_source_download_url(UpdateSource::Gitee, ge));
+        assert!(validate_source_download_url(UpdateSource::Gitee, ge_attach));
+        assert!(validate_source_download_url(UpdateSource::Gitee, ge_cdn));
+        // A source must never download from the other source's hosts.
+        assert!(!validate_source_download_url(UpdateSource::Gitee, gh));
+        assert!(!validate_source_download_url(UpdateSource::GitHub, ge));
+        // Hard rejects regardless of source.
+        for bad in [
+            "http://github.com/Young-ZJ66/KeyLume/releases/download/v0.2.0/a.exe",
+            "https://github.com/Other/Repo/releases/download/v0.2.0/a.exe",
+            "https://gitee.com/other/repo/releases/download/v0.2.0/a.exe",
+            "https://localhost/a.exe",
+            "https://127.0.0.1/a.exe",
+            "https://192.168.1.2/a.exe",
+            "https://10.0.0.1/a.exe",
+            "https://user@github.com/a.exe",
+            "https://evil.example/a.exe",
+        ] {
+            assert!(
+                !validate_source_download_url(UpdateSource::GitHub, bad),
+                "github should reject {bad}"
+            );
+            assert!(
+                !validate_source_download_url(UpdateSource::Gitee, bad),
+                "gitee should reject {bad}"
+            );
+        }
         assert!(!validate_public_https_url("https://[::1]/a"));
-        assert!(!validate_public_https_url("https://user@github.com/a"));
         assert!(validate_release_url(
             "https://github.com/Young-ZJ66/KeyLume/releases/tag/v0.1.0"
         ));
         assert!(!validate_release_url(
             "http://github.com/Young-ZJ66/KeyLume"
         ));
+    }
+
+    #[test]
+    fn gitee_release_parsing() {
+        let body = br#"[
+          {"tag_name":"v0.2.0","prerelease":false,"assets":[
+             {"name":"KeyLume-0.2.0-setup.exe","browser_download_url":"https://gitee.com/young-zj66/keylume/releases/download/v0.2.0/KeyLume-0.2.0-setup.exe"},
+             {"name":"KeyLume-0.2.0-portable.zip","browser_download_url":"https://gitee.com/young-zj66/keylume/releases/download/v0.2.0/KeyLume-0.2.0-portable.zip"},
+             {"name":"SHA256SUMS.txt","browser_download_url":"https://gitee.com/young-zj66/keylume/releases/download/v0.2.0/SHA256SUMS.txt"},
+             {"name":"v0.2.0.zip","browser_download_url":"https://gitee.com/young-zj66/keylume/archive/refs/tags/v0.2.0.zip"}
+          ]},
+          {"tag_name":"v0.2.1-rc.1","prerelease":true,"assets":[
+             {"name":"KeyLume-0.2.1-rc.1-setup.exe","browser_download_url":"https://gitee.com/young-zj66/keylume/releases/download/v0.2.1-rc.1/KeyLume-0.2.1-rc.1-setup.exe"},
+             {"name":"KeyLume-0.2.1-rc.1-portable.zip","browser_download_url":"https://gitee.com/young-zj66/keylume/releases/download/v0.2.1-rc.1/KeyLume-0.2.1-rc.1-portable.zip"},
+             {"name":"SHA256SUMS.txt","browser_download_url":"https://gitee.com/young-zj66/keylume/releases/download/v0.2.1-rc.1/SHA256SUMS.txt"}
+          ]},
+          {"tag_name":"v0.1.5","prerelease":false,"assets":[
+             {"name":"v0.1.5.zip","browser_download_url":"https://gitee.com/young-zj66/keylume/archive/refs/tags/v0.1.5.zip"}
+          ]}
+        ]"#;
+        let releases = parse_gitee_releases(body).unwrap();
+        assert_eq!(releases.len(), 3);
+        assert_eq!(releases[0].version, "0.2.0");
+        assert!(!releases[0].is_prerelease);
+        assert_eq!(
+            releases[0].setup.as_ref().unwrap().url,
+            "https://gitee.com/young-zj66/keylume/releases/download/v0.2.0/KeyLume-0.2.0-setup.exe"
+        );
+        assert_eq!(
+            releases[0].portable.as_ref().unwrap().name,
+            "KeyLume-0.2.0-portable.zip"
+        );
+        assert!(releases[0].checksum.is_some());
+        assert!(releases[1].is_prerelease);
+        // Only auto-generated source archives: not an installable release.
+        assert!(releases[2].setup.is_none());
+        assert!(releases[2].portable.is_none());
+        assert!(releases[2].checksum.is_none());
+        assert_eq!(
+            select_release(&releases, UpdateChannel::Stable, "0.1.0")
+                .unwrap()
+                .version,
+            "0.2.0"
+        );
+        assert_eq!(
+            select_release(&releases, UpdateChannel::Preview, "0.2.0")
+                .unwrap()
+                .version,
+            "0.2.1-rc.1"
+        );
+        // check_for_update treats a newer release without package assets as
+        // up to date instead of offering the auto-generated source archive.
+        let stable_only_latest = vec![ReleaseInfo {
+            version: "0.1.5".to_string(),
+            is_prerelease: false,
+            setup: None,
+            portable: None,
+            checksum: None,
+        }];
+        assert_eq!(
+            select_release(&stable_only_latest, UpdateChannel::Stable, "0.1.0")
+                .unwrap()
+                .version,
+            "0.1.5"
+        );
+        assert!(stable_only_latest[0].setup.is_none());
     }
 
     #[test]
@@ -1788,24 +1950,18 @@ mod tests {
     #[test]
     #[ignore = "requires network access to the GitHub Releases Atom feed"]
     fn live_github_release_lookup() {
-        let outcome = check_for_update(UpdateKind::Installer, UpdateChannel::Preview, "");
-        println!("live update outcome: {outcome:?}");
-        assert!(outcome.is_ok());
-        assert!(check_for_update(UpdateKind::Installer, UpdateChannel::Stable, "").is_ok());
-        // Mirror code path (using the official repository root as a mirror).
-        let mirror = check_for_update(
-            UpdateKind::Portable,
-            UpdateChannel::Preview,
-            "https://github.com/Young-ZJ66/KeyLume",
-        );
-        println!("mirror update outcome: {mirror:?}");
-        assert!(mirror.is_ok());
-        // Invalid mirror config falls back to the official source.
-        assert!(check_for_update(
+        let outcome = check_for_update(
             UpdateKind::Installer,
             UpdateChannel::Preview,
-            "http://insecure.example"
-        )
-        .is_ok());
+            UpdateSource::GitHub,
+        );
+        println!("live github outcome: {outcome:?}");
+        assert!(outcome.is_ok());
+        let gitee = check_for_update(
+            UpdateKind::Installer,
+            UpdateChannel::Preview,
+            UpdateSource::Gitee,
+        );
+        println!("live gitee outcome: {gitee:?}");
     }
 }

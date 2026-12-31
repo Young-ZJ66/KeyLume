@@ -320,9 +320,9 @@ impl App {
         let kind = self.update_kind();
         let snapshot = self.store.snapshot();
         let channel = snapshot.general.update_channel;
-        let mirror = snapshot.general.update_mirror;
+        let source = snapshot.general.update_source;
         std::thread::spawn(move || {
-            let outcome = update::check_for_update(kind, channel, &mirror);
+            let outcome = update::check_for_update(kind, channel, source);
             let _ = tx.send(UpdateEvent::Checked {
                 generation,
                 manual,
@@ -353,9 +353,9 @@ impl App {
         self.request_update_check(true);
     }
 
-    fn on_update_mirror_changed(&mut self) {
+    fn on_update_source_changed(&mut self) {
         if self.update_state.pending.is_some() {
-            // Keep an already downloaded update; the mirror only affects
+            // Keep an already downloaded update; the source only affects
             // future checks/downloads.
             self.notify_settings_update();
             return;
@@ -885,8 +885,8 @@ impl App {
         }
         if previous.general.update_channel != updated.general.update_channel {
             self.on_update_channel_changed();
-        } else if previous.general.update_mirror != updated.general.update_mirror {
-            self.on_update_mirror_changed();
+        } else if previous.general.update_source != updated.general.update_source {
+            self.on_update_source_changed();
         }
         if previous.general.auto_check_updates != updated.general.auto_check_updates {
             self.schedule_update_timer();

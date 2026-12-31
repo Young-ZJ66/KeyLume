@@ -25,7 +25,7 @@ use windows::Win32::Graphics::DirectWrite::{
 
 use crate::config::{
     osd_effective_percent, osd_matching_preset, Config, PositionPreset, ThemeMode, UpdateChannel,
-    FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN,
+    UpdateSource, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN,
 };
 use crate::i18n::{t, tf, Lang};
 use crate::input::LockKey;
@@ -126,7 +126,8 @@ pub enum Action {
     GeneralTheme(ThemeMode),
     ToggleChannelMenu,
     SelectChannel(usize),
-    FocusUpdateMirror,
+    ToggleSourceMenu,
+    SelectSource(usize),
     ToggleSidebar,
     ToggleKey(LockKey),
     ToggleRealGlass,
@@ -181,8 +182,7 @@ pub struct ViewState<'a> {
     pub monitor_open: bool,
     pub position_open: bool,
     pub channel_open: bool,
-    pub editing_mirror: bool,
-    pub mirror_buffer: &'a str,
+    pub source_open: bool,
     pub toggles: [ToggleAnim; TOGGLE_COUNT],
     pub checking_update: bool,
     pub update_phase: u32,
@@ -1914,108 +1914,69 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
     p.fill_rect(cx + 16.0, y + 472.0 * sp, cw - 32.0, 1.0, p.p.divider);
 
-    // Row 10: update mirror URL (editable field).
-    let cy_mirror = y + 496.0 * sp;
-    let mirror_label = t(lang, "general.update_mirror");
-    p.row_label(cx + 16.0, cy_mirror, mirror_label);
-    let label_w = p.text_width(mirror_label, 11.5, DWRITE_FONT_WEIGHT_MEDIUM);
-    let editing = state.editing_mirror;
-    let hovered = p.hovered(Action::FocusUpdateMirror);
-    let max_field_w = 280.0 * p.font_scale.max(1.0);
-    let avail_w = (cw - 32.0 - label_w - 20.0).max(150.0);
-    let fw = max_field_w.min(avail_w);
-    let fx = cx + cw - 16.0 - fw;
-    let fy = cy_mirror - 16.0;
-    let field_bg = if editing {
-        scale_alpha(p.p.accent, 0.10)
-    } else if hovered {
-        scale_alpha(p.p.accent, 0.08)
+    // Row 10: update source (dropdown).
+    let cy_source = y + 496.0 * sp;
+    p.row_label(cx + 16.0, cy_source, t(lang, "general.update_source"));
+    let bw = 176.0 * p.font_scale.max(1.0);
+    let bx = cx + cw - 16.0 - bw;
+    let by = cy_source - 16.0;
+    let open = state.source_open;
+    let hovered = p.hovered(Action::ToggleSourceMenu);
+    let bg = if open || hovered {
+        scale_alpha(p.p.accent, 0.12)
     } else {
         p.p.chip_bg
     };
-    let field_border = if editing {
-        scale_alpha(p.p.accent, 0.80)
-    } else if hovered {
+    let border = if open || hovered {
         scale_alpha(p.p.accent, 0.50)
     } else {
         p.p.chip_border
     };
-    p.fill_round(fx, fy, fw, 32.0, 8.0, field_bg);
-    p.stroke_round(
-        fx,
-        fy,
-        fw,
-        32.0,
-        8.0,
-        field_border,
-        if editing { 1.4 } else { 1.0 },
-    );
-    let field_fs = 10.5;
-    let (mirror_text, mirror_color) = if editing {
-        (state.mirror_buffer.to_string(), p.p.text)
-    } else if cfg.general.update_mirror.is_empty() {
-        (
-            t(lang, "general.update_mirror_placeholder").to_string(),
-            p.p.text2,
-        )
-    } else {
-        (cfg.general.update_mirror.clone(), p.p.text)
+    p.fill_round(bx, by, bw, 32.0, 8.0, bg);
+    p.stroke_round(bx, by, bw, 32.0, 8.0, border, 1.0);
+    let source_label = match cfg.general.update_source {
+        UpdateSource::GitHub => t(lang, "general.update_source.github"),
+        UpdateSource::Gitee => t(lang, "general.update_source.gitee"),
     };
-    let mirror_shown = truncate_to_width(
-        p,
-        &mirror_text,
-        field_fs,
-        DWRITE_FONT_WEIGHT_MEDIUM,
-        (fw - 24.0).max(1.0),
-    );
     p.text(
-        &mirror_shown,
-        fx + 12.0,
-        fy,
-        (fw - 24.0).max(1.0),
+        source_label,
+        bx + 14.0,
+        by,
+        bw - 44.0,
         32.0,
-        field_fs,
+        10.8,
         DWRITE_FONT_WEIGHT_MEDIUM,
-        mirror_color,
+        if open || hovered {
+            p.p.accent_text
+        } else {
+            p.p.text
+        },
         DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         false,
     );
-    if editing {
-        let tw = p.text_width(&mirror_shown, field_fs, DWRITE_FONT_WEIGHT_MEDIUM);
-        let caret_x = (fx + 12.0 + tw + 1.0).min(fx + fw - 9.0);
-        p.fill_rect(caret_x, fy + 9.0, 1.4, 14.0, p.p.accent_text);
+    let chx = bx + bw - 19.0;
+    let chy = by + 16.0;
+    let cc = if open || hovered {
+        p.p.accent_text
+    } else {
+        p.p.text2
+    };
+    if open {
+        p.line(chx - 4.5, chy + 2.0, chx, chy - 2.5, cc, 1.3);
+        p.line(chx, chy - 2.5, chx + 4.5, chy + 2.0, cc, 1.3);
+    } else {
+        p.line(chx - 4.5, chy - 2.0, chx, chy + 2.5, cc, 1.3);
+        p.line(chx, chy + 2.5, chx + 4.5, chy - 2.0, cc, 1.3);
     }
     p.hotspots.push(Hotspot {
-        x: fx,
-        y: fy,
-        w: fw,
+        x: bx,
+        y: by,
+        w: bw,
         h: 32.0,
-        action: Action::FocusUpdateMirror,
+        action: Action::ToggleSourceMenu,
         track: None,
     });
-}
-
-fn truncate_to_width(
-    p: &Painter<'_>,
-    text: &str,
-    size: f32,
-    weight: DWRITE_FONT_WEIGHT,
-    max_w: f32,
-) -> String {
-    if p.text_width(text, size, weight) <= max_w {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    for ch in text.chars() {
-        out.push(ch);
-        if p.text_width(&format!("{out}…"), size, weight) > max_w {
-            out.pop();
-            break;
-        }
-    }
-    out.push('…');
-    out
 }
 
 fn key_glyph(key: LockKey, on: bool) -> &'static str {
@@ -4898,6 +4859,93 @@ fn draw_channel_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
         });
     }
 }
+fn draw_source_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
+    let (cx, cw) = content_rect(state);
+    let sp = spacing_scale(state.config.general.font_size);
+    let panel_w = (176.0 * p.font_scale.max(1.0)).min((cw - 28.0).max(160.0));
+    let panel_x = cx + cw - 16.0 - panel_w;
+    let item_h = 34.0;
+    let pad = 6.0;
+    let panel_h = pad * 2.0 + item_h * 2.0;
+    // Row 10 is the last row: open upwards so the panel stays inside the card
+    // and clear of the row above.
+    let panel_y = 52.0 + 480.0 * sp - panel_h - 8.0;
+
+    p.fill_round(
+        panel_x,
+        panel_y + 4.0,
+        panel_w,
+        panel_h,
+        12.0,
+        rgba(0, 0, 0, 0.18),
+    );
+    p.fill_round(panel_x, panel_y, panel_w, panel_h, 12.0, p.p.panel_bg);
+    p.stroke_round(
+        panel_x,
+        panel_y,
+        panel_w,
+        panel_h,
+        12.0,
+        p.p.chip_border,
+        1.0,
+    );
+
+    let item_w = panel_w - pad * 2.0;
+    let entries = [
+        ("general.update_source.github", UpdateSource::GitHub),
+        ("general.update_source.gitee", UpdateSource::Gitee),
+    ];
+    for (i, (key, source)) in entries.iter().enumerate() {
+        let ix = panel_x + pad;
+        let iy = panel_y + pad + i as f32 * item_h;
+        let action = Action::SelectSource(i);
+        let selected = state.config.general.update_source == *source;
+        let hovered = p.hovered(action);
+        if selected {
+            p.fill_round(
+                ix,
+                iy + 1.0,
+                item_w,
+                item_h - 2.0,
+                8.0,
+                scale_alpha(p.p.accent, 0.14),
+            );
+        } else if hovered {
+            p.fill_round(ix, iy + 1.0, item_w, item_h - 2.0, 8.0, p.p.hover_bg);
+        }
+        p.text(
+            t(p.lang, key),
+            ix + 10.0,
+            iy,
+            item_w - 26.0,
+            item_h,
+            10.4,
+            if selected {
+                DWRITE_FONT_WEIGHT_SEMI_BOLD
+            } else {
+                DWRITE_FONT_WEIGHT_REGULAR
+            },
+            if selected { p.p.accent_text } else { p.p.text },
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        if selected {
+            let tx = ix + item_w - 17.0;
+            let ty = iy + item_h / 2.0;
+            p.line(tx - 4.0, ty, tx - 1.0, ty + 3.0, p.p.accent, 1.5);
+            p.line(tx - 1.0, ty + 3.0, tx + 4.5, ty - 3.5, p.p.accent, 1.5);
+        }
+        p.hotspots.push(Hotspot {
+            x: ix,
+            y: iy,
+            w: item_w,
+            h: item_h,
+            action,
+            track: None,
+        });
+    }
+}
 
 fn draw_toast(p: &Painter<'_>, state: &ViewState<'_>) {
     let Some(toast) = state.toast else {
@@ -4981,6 +5029,9 @@ pub fn paint_settings(
     }
     if state.channel_open && state.page == Page::General {
         draw_channel_dropdown(&mut p, state);
+    }
+    if state.source_open && state.page == Page::General {
+        draw_source_dropdown(&mut p, state);
     }
     if state.language_open && state.page == Page::General {
         draw_language_dropdown(&mut p, state);

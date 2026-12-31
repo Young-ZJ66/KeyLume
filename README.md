@@ -7,7 +7,7 @@
 [![CI](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml/badge.svg)](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml)
 [![Windows 11](https://img.shields.io/badge/Windows-11%2022H2%2B-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Young-ZJ66/KeyLume)
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-0.1.0--rc.8-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
+[![Version](https://img.shields.io/badge/version-0.1.0--rc.9-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue?style=flat-square)](LICENSE)
 [![Size](https://img.shields.io/badge/binary-~1.0%20MB-7c5cff?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![Languages](https://img.shields.io/badge/languages-12-0ea5e9?style=flat-square)](#-为什么选择-keylume)
@@ -34,7 +34,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 | 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、界面字体大小（10~18 px，默认 13 px，实时生效，布局随字号自适应）、实时预览舞台与“在桌面预览”；关于页提供 GitHub、更新日志与意见反馈入口。 |
 | 🧩 **安静地待命** | 系统托盘常驻（可隐藏，隐藏时会提示如何重新打开设置）、单实例运行、可选开机自启；空闲 CPU 约 **0.00 ms / 5 s**，空闲 Working Set 约 **1~3 MB**。 |
 | 🛡️ **管理员启动 + 自启组合** | 可选“以管理员身份启动”（UAC 提权重启）；开启后开机自启自动改用任务计划程序 `KeyLume AutoStart`（登录时以最高权限运行），避免注册表 Run 与 UAC 冲突。卸载时自动清理计划任务与注册表自启项。 |
-| 🔄 **自动更新** | 通过 WinHTTP 读取 GitHub Releases **Atom Feed**（`github.com/.../releases.atom`）检查新版本：不调用 `api.github.com`，不受 GitHub REST API 频率限制，企业网络无需单独放行 GitHub API；默认启动后 8 秒自动检查、之后每 24 小时一次，也可在关于页手动检查（检查动画至少显示约 2 秒，避免缓存命中时一闪而过）。常规页可选择更新通道（**正式版**只接收正式版本，**预览版**包含 `rc`、`alpha`、`beta` 等预发布版本）并填写**更新镜像**地址（公网 HTTPS 仓库根地址，镜像 `/releases.atom` 与 `/releases/download/<tag>/<asset>` 路径；检查时优先使用镜像 Feed，失败自动回退 GitHub 官方 Feed，下载始终走所选镜像）。后台自动检查在开启“自动下载更新”且条件满足时会自动开始下载；**手动点击“检查更新”发现新版本后不会自动下载，始终停在“发现新版本”并等待点击“下载更新”**。下载后校验 `SHA256SUMS.txt`，显示进度、支持取消与失败重试。便携版下载校验后自动解压，点击“立即重启更新”或下次退出时自动替换程序文件（保留配置与用户文件）；安装版下载校验后在软件内提示“重启并安装”。权限模式遵循 `runAsAdmin`，检查更新异常静默按已是最新版本处理。 |
+| 🔄 **自动更新** | 通过 WinHTTP 检查新版本，支持 **GitHub** 与 **Gitee** 两种更新源（常规页“更新源”下拉切换）：GitHub 读取 Releases Atom Feed（`github.com/.../releases.atom`，不调用 `api.github.com`，不受 GitHub REST API 频率限制）；Gitee 读取 Gitee v5 Release API（`gitee.com/api/v5/...`，国内直连），下载附件会经 `gitee.com` → `foruda.gitee.com` 重定向，软件自动跟随并校验每个跳转。默认启动后 8 秒自动检查、之后每 24 小时一次，也可在关于页手动检查（检查动画至少显示约 2 秒）。常规页可选择更新通道（**正式版**只接收正式版本，**预览版**包含 `rc`、`alpha`、`beta` 等预发布版本）。后台自动检查在开启“自动下载更新”且条件满足时会自动开始下载；**手动点击“检查更新”发现新版本后不会自动下载，始终停在“发现新版本”并等待点击“下载更新”**。下载后校验 `SHA256SUMS.txt`，显示进度、支持取消与失败重试。便携版下载校验后自动解压，点击“立即重启更新”或下次退出时自动替换程序文件（保留配置与用户文件）；安装版下载校验后在软件内提示“重启并安装”。权限模式遵循 `runAsAdmin`，检查更新异常静默按已是最新版本处理。 |
 
 ## 🎛 界面预览
 
@@ -77,7 +77,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 - 每个 Release 均附带 `SHA256SUMS.txt`，下载后可用 PowerShell 校验：
 
 ```powershell
-Get-FileHash .\KeyLume-0.1.0-rc.8-setup.exe -Algorithm SHA256
+Get-FileHash .\KeyLume-0.1.0-rc.9-setup.exe -Algorithm SHA256
 # 与 SHA256SUMS.txt 中对应行比对（忽略大小写）
 ```
 
@@ -145,7 +145,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
     "autoCheckUpdates": true,
     "autoDownloadUpdates": true,
     "updateChannel": "stable",
-    "updateMirror": ""
+    "updateSource": "github"
   },
   "osd": {
     "enabled": true,
@@ -175,7 +175,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 | `general.autoCheckUpdates` | 是否自动检查更新，默认 `true`。启动约 8 秒后检查一次，之后每 24 小时最多一次；自动检查失败静默处理并在 6 小时后重试 |
 | `general.autoDownloadUpdates` | 后台自动检查发现新版本时，是否自动下载更新，默认 `true`。仅在存在适用于当前安装方式（安装版/便携版）的更新包、校验文件与足够磁盘空间时自动下载；关闭后会显示“发现新版本”与“下载更新”按钮。**手动“检查更新”不受该项影响，发现新版本后始终等待点击“下载更新”** |
 | `general.updateChannel` | 更新通道：`stable`（正式版，默认，只接受无预发布后缀的正式版本）/ `preview`（预览版，包含 `rc`、`alpha`、`beta` 等带非正式版后缀的版本以及正式版）。切换通道会取消进行中的检查/下载、清理旧通道的待安装更新并立即按新通道重新检查 |
-| `general.updateMirror` | 可选更新镜像根地址，默认空字符串（使用 GitHub 官方源）。需为**公网 HTTPS** 仓库根地址（不含端口、用户信息、查询串或 `/releases` 路径），例如 `https://mirror.example.com/Young-ZJ66/KeyLume`。镜像需按 GitHub Release 路径规则提供 `{镜像}/releases.atom`（可选；缺失或失败时自动回退 GitHub 官方 Feed）与 `{镜像}/releases/download/<tag>/KeyLume-<ver>-setup.exe`、`-portable.zip`、`SHA256SUMS.txt`。设置页“更新镜像”输入框支持点击编辑、Ctrl+A 全选、Ctrl+V 粘贴、Enter 保存、Esc 取消；无效地址会提示并保留原值；保存有效镜像后立即按新源重新检查更新。自定义镜像与所有重定向均校验 HTTPS 且拒绝本机、环回、私有与保留地址（含 DNS 解析结果） |
+| `general.updateSource` | 更新源：`github`（默认，GitHub Releases Atom Feed）/ `gitee`（Gitee Release API，国内直连）。切换后立即按新源重新检查更新；Gitee 上尚无发布时按“已是最新版本”处理。更新包只会从所选源的官方域名下载（GitHub：`github.com` 及其 Release CDN；Gitee：`gitee.com`、`foruda.gitee.com`），并校验每个重定向 |
 | `osd.enabled` | OSD 总开关，默认 `true` |
 | `osd.keys` | Caps Lock / Num Lock / Scroll Lock 分别监听开关，默认全开 |
 | `osd.scale` | OSD 尺寸，`0.8 ~ 1.5`，默认 `1.0` |
@@ -203,7 +203,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
   - 仅支持 Windows 11 22H2+ x64；ARM64 未验证。
   - 安全桌面（UAC 提示、锁屏、登录界面）上不显示 OSD；锁屏/安全桌面上的按键不会被捕获。
   - 液态玻璃为实验性增强：依赖系统 Magnification / WGC 能力，失败时自动回退；在部分虚拟显示/远程会话或受保护内容窗口上可能回退默认玻璃。
-  - 自动更新：检查阶段所有异常（网络、限流、无 Release、缺少资产或校验文件、Feed 解析失败）均静默视为“已是最新版本”；下载失败会在关于页提示并可重试，取消下载会清理临时文件；便携版替换前会校验压缩包并保留备份，失败时自动回滚旧版本；更新元数据来自 GitHub Releases Atom Feed（不依赖 `api.github.com`）或用户配置的更新镜像，仅允许 HTTPS 公网地址并做 SHA256 校验（自定义镜像本身为受信任来源，请仅使用你信任的镜像）。
+  - 自动更新：检查阶段所有异常（网络、限流、无 Release、缺少资产或校验文件、Feed 解析失败）均静默视为“已是最新版本”；下载失败会在关于页提示并可重试，取消下载会清理临时文件；便携版替换前会校验压缩包并保留备份，失败时自动回滚旧版本；更新元数据来自所选更新源（GitHub Releases Atom Feed 或 Gitee Release API），下载只允许所选源的官方 HTTPS 域名并做 SHA256 校验。
   - 可执行文件未签名（见上节）。
   - 隐藏托盘图标后，如需再次打开设置，可再次运行 `keylume.exe`（单实例会唤起设置窗口）或使用开始菜单快捷方式。
 
@@ -216,7 +216,8 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 - [x] **V0.1.0-rc.5** — 修复 Intel 核显等环境下液态玻璃着色器因 D3D11 图元拓扑未显式设置而静默不绘制的问题（每次折射绘制前强制设置 TriangleList 拓扑、清空输入布局与深度模板状态）
 - [x] **V0.1.0-rc.6** — Raw Input 改为“按键触发 + 系统真实锁定状态校验”：远程控制软件截获锁键、本机锁定状态未变化时不再误显示 OSD 或翻转缓存；25ms 延迟复核本地状态变化，400ms 周期静默同步修复 UIPI/远控/锁屏后的状态漂移
 - [x] **V0.1.0-rc.7** — 修正锁定状态读取 API：改用 `GetKeyState` 的开关键位（`GetAsyncKeyState` 最低位表示“自上次调用以来是否按下”，并非 Caps/Num/Scroll 的开关状态），修复连续按两次 Caps Lock 时 OSD 仍显示大写、双击才切回小写的问题
-- [x] **V0.1.0-rc.8** — 更新检查改用 GitHub Releases Atom Feed（不再请求 `api.github.com`，避免 REST API 限流/单位未放行 API）；常规页新增“更新镜像”输入框与 `general.updateMirror`，支持通过公网 HTTPS 镜像检查/下载，镜像 Feed 不可用时自动回退官方 Feed；下载进度改由响应 `Content-Length` 计算；所有镜像与重定向 URL 均做公网 HTTPS 校验（拒绝本机/环回/私有/保留地址）
+- [x] **V0.1.0-rc.8** — 更新检查改用 GitHub Releases Atom Feed（不再请求 `api.github.com`，避免 REST API 限流/单位未放行 API）；下载进度改由响应 `Content-Length` 计算；所有更新 URL 与重定向均做公网 HTTPS 校验（拒绝本机/环回/私有/保留地址）
+- [x] **V0.1.0-rc.9** — 更新源改为 GitHub / Gitee 二选一（常规页“更新源”下拉，`general.updateSource`），替代 rc.8 的自定义镜像：Gitee 走 v5 Release API 并自动跟随 `gitee.com` → `foruda.gitee.com` 附件重定向；更新包只允许从所选源的官方域名下载
 - [ ] **V1.0** — 根据预览版反馈修正问题后发布首个正式版
 - [ ] **V1.1** — 液态玻璃视觉增强、音量 OSD 评估
 - [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）
