@@ -41,11 +41,13 @@ pub const WM_APP_QUIT: u32 = WM_APP + 4;
 
 const SYNC_TIMER_ID: usize = 1;
 const SYNC_POLL_MS: u32 = 400;
-const SYNC_DELAY_MS: u64 = 250;
 const UPDATE_TIMER_ID: usize = 2;
 const UPDATE_PUMP_TIMER_ID: usize = 3;
 const UPDATE_PUMP_MS: u32 = 50;
 const MANUAL_CHECK_MIN_MS: u64 = 2000;
+const VERIFY_TIMER_ID: usize = 4;
+const VERIFY_POLL_MS: u32 = 10;
+const VERIFY_DELAY_MS: u64 = 25;
 
 enum UpdateEvent {
     Checked {
@@ -78,9 +80,8 @@ pub struct App {
     settings: Option<SettingsWindow>,
     show_settings_message: u32,
     taskbar_created_message: u32,
-    last_foreground: HWND,
-    sync_due: Option<Instant>,
-    last_raw_toggle: Option<Instant>,
+    pending_verify: [Option<Instant>; 3],
+    verify_timer_active: bool,
     update_shared: Arc<Mutex<UpdateStatus>>,
     update_state: UpdateStateFile,
     update_offer: Option<UpdateOffer>,
@@ -156,7 +157,6 @@ impl App {
         let mut tray = TrayIcon::new(hidden_hwnd, WM_APP_TRAY, lang);
         tray.set_visible(!cfg.general.hide_tray_icon);
 
-        let last_foreground = foreground_window();
         unsafe {
             let _ = SetTimer(Some(hidden_hwnd), SYNC_TIMER_ID, SYNC_POLL_MS, None);
         }
@@ -218,9 +218,8 @@ impl App {
             settings: None,
             show_settings_message,
             taskbar_created_message,
-            last_foreground,
-            sync_due: None,
-            last_raw_toggle: None,
+            pending_verify: [None; 3],
+            verify_timer_active: false,
             update_shared,
             update_state,
             update_offer: None,
@@ -672,28 +671,84 @@ impl App {
         }
     }
 
-    fn on_sync_timer(&mut self) {
-        let fg = foreground_window();
-        if fg != self.last_foreground {
-            self.last_foreground = fg;
-            self.sync_due = Some(Instant::now() + Duration::from_millis(SYNC_DELAY_MS));
-        }
-        if self.sync_due.is_some_and(|due| Instant::now() >= due) {
-            // Never race a foreground-change resync against a fresh raw input
-            // event; wait until the key toggle has settled in the system state.
-            if self
-                .last_raw_toggle
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(900))
-            {
-                self.sync_due = Some(Instant::now() + Duration::from_millis(200));
-                return;
+    fn ensure_verify_timer(&mut self) {
+        if !self.verify_timer_active {
+            unsafe {
+                let _ = SetTimer(
+                    Some(self.hidden_hwnd),
+                    VERIFY_TIMER_ID,
+                    VERIFY_POLL_MS,
+                    None,
+                );
             }
-            self.sync_due = None;
-            let system = system_lock_states();
-            // Reconcile silently: this only repairs the cached state after keys
-            // pressed in elevated/UIPI windows; it must not emit extra OSD
-            // toggles on its own.
-            let _ = self.input.sync_from_system(system);
+            self.verify_timer_active = true;
+        }
+    }
+
+    fn stop_verify_timer(&mut self) {
+        if self.verify_timer_active {
+            unsafe {
+                let _ = KillTimer(Some(self.hidden_hwnd), VERIFY_TIMER_ID);
+            }
+            self.verify_timer_active = false;
+        }
+    }
+
+    fn on_sync_timer(&mut self) {
+        // Do not let the silent periodic reconcile race an in-flight raw key
+        // verification; it would update the cache before we can show the OSD.
+        if self.pending_verify.iter().any(Option::is_some) {
+            return;
+        }
+        let system = system_lock_states();
+        // Reconcile silently: repairs cached state after remote-control tools,
+        // UIPI/elevated windows, lock screen or external lock-key changes. It
+        // must not emit OSD events on its own.
+        let _ = self.input.sync_from_system(system);
+    }
+
+    fn on_raw_lock_key(&mut self, key: LockKey) {
+        let system = system_lock_states();
+        if let Some(event) = self.input.verify_key(key, system) {
+            self.pending_verify[key.index()] = None;
+            if self.pending_verify.iter().all(Option::is_none) {
+                self.stop_verify_timer();
+            }
+            self.on_lock_event(event);
+            return;
+        }
+        // The OS toggle bit is the source of truth. If it has not changed yet,
+        // check once more shortly: a local key press can lag Raw Input by a
+        // few milliseconds, while a remote-control tool that consumed the key
+        // never changes the local state and will be ignored on the recheck.
+        self.pending_verify[key.index()] =
+            Some(Instant::now() + Duration::from_millis(VERIFY_DELAY_MS));
+        self.ensure_verify_timer();
+    }
+
+    fn on_verify_timer(&mut self) {
+        let now = Instant::now();
+        let due: [bool; 3] =
+            std::array::from_fn(|i| self.pending_verify[i].is_some_and(|deadline| now >= deadline));
+        if !due.contains(&true) {
+            if self.pending_verify.iter().all(Option::is_none) {
+                self.stop_verify_timer();
+            }
+            return;
+        }
+        let system = system_lock_states();
+        for key in [LockKey::Caps, LockKey::Num, LockKey::Scroll] {
+            let index = key.index();
+            if !due[index] {
+                continue;
+            }
+            self.pending_verify[index] = None;
+            if let Some(event) = self.input.verify_key(key, system) {
+                self.on_lock_event(event);
+            }
+        }
+        if self.pending_verify.iter().all(Option::is_none) {
+            self.stop_verify_timer();
         }
     }
 
@@ -889,9 +944,8 @@ impl App {
         }
         match msg {
             WM_INPUT => {
-                if let Some(event) = self.input.handle_raw_input(lparam) {
-                    self.last_raw_toggle = Some(Instant::now());
-                    self.on_lock_event(event);
+                if let Some(key) = self.input.handle_raw_input(lparam) {
+                    self.on_raw_lock_key(key);
                 }
                 LRESULT(0)
             }
@@ -909,6 +963,10 @@ impl App {
             }
             WM_TIMER if wparam.0 == UPDATE_PUMP_TIMER_ID => {
                 self.on_update_pump();
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == VERIFY_TIMER_ID => {
+                self.on_verify_timer();
                 LRESULT(0)
             }
             WM_APP_QUIT => {

@@ -7,7 +7,7 @@ use windows::Win32::UI::Input::{
     RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD,
 };
 
-use super::lock_state::{LockEvent, LockStateMachine, LockStates};
+use super::lock_state::{LockEvent, LockKey, LockStateMachine, LockStates};
 
 /// `RAWKEYBOARD::Flags` bit set when the key is released.
 const RI_KEY_BREAK: u16 = 0x0001;
@@ -43,8 +43,13 @@ impl InputMonitor {
         self.machine.sync_from(system)
     }
 
+    pub fn verify_key(&mut self, key: LockKey, system: LockStates) -> Option<LockEvent> {
+        self.machine.verify_key(key, system)
+    }
+
     /// Handle `WM_INPUT`. Uses a stack buffer and performs no heap allocation.
-    pub fn handle_raw_input(&mut self, lparam: LPARAM) -> Option<LockEvent> {
+    /// Returns a fresh lock-key press; callers verify it against OS state.
+    pub fn handle_raw_input(&mut self, lparam: LPARAM) -> Option<LockKey> {
         unsafe {
             let mut raw = MaybeUninit::<RAWINPUT>::zeroed();
             let mut size = size_of::<RAWINPUT>() as u32;
@@ -67,7 +72,7 @@ impl InputMonitor {
                 return None;
             }
             let is_break = (kb.Flags & RI_KEY_BREAK) != 0;
-            self.machine.on_key(kb.VKey, is_break)
+            self.machine.on_key_down(kb.VKey, is_break)
         }
     }
 }

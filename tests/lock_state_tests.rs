@@ -1,5 +1,5 @@
 use keylume::config::{Config, ThemeMode};
-use keylume::input::{LockKey, LockStateMachine, LockStates, VK_CAPITAL};
+use keylume::input::{LockEvent, LockKey, LockStateMachine, LockStates, VK_CAPITAL};
 
 #[test]
 fn lock_key_mapping_is_stable() {
@@ -11,50 +11,122 @@ fn lock_key_mapping_is_stable() {
 }
 
 #[test]
-fn fresh_key_down_toggles_once() {
+fn fresh_key_down_reports_once_without_toggling_cache() {
+    let mut machine = LockStateMachine::new(LockStates::default());
+
+    let key = machine
+        .on_key_down(VK_CAPITAL, false)
+        .expect("first down reports key");
+    assert_eq!(key, LockKey::Caps);
+    // Raw Input alone must not change the authoritative cached state.
+    assert!(!machine.states().caps);
+
+    // Auto-repeat while held: no second press, state unchanged.
+    assert_eq!(machine.on_key_down(VK_CAPITAL, false), None);
+    assert_eq!(machine.on_key_down(VK_CAPITAL, false), None);
+    assert!(!machine.states().caps);
+
+    // Key up is ignored; next down reports another fresh press.
+    assert_eq!(machine.on_key_down(VK_CAPITAL, true), None);
+    assert_eq!(machine.on_key_down(VK_CAPITAL, false), Some(LockKey::Caps));
+}
+
+#[test]
+fn verify_key_follows_system_toggle_state() {
     let mut machine = LockStateMachine::new(LockStates::default());
 
     let event = machine
-        .on_key(VK_CAPITAL, false)
-        .expect("first down toggles");
-    assert_eq!(event.key, LockKey::Caps);
-    assert!(event.state);
-
-    // Auto-repeat while held: no event, state unchanged.
-    assert!(machine.on_key(VK_CAPITAL, false).is_none());
-    assert!(machine.on_key(VK_CAPITAL, false).is_none());
+        .verify_key(
+            LockKey::Caps,
+            LockStates {
+                caps: true,
+                ..LockStates::default()
+            },
+        )
+        .expect("system toggled on");
+    assert_eq!(
+        event,
+        LockEvent {
+            key: LockKey::Caps,
+            state: true
+        }
+    );
     assert!(machine.states().caps);
 
-    // Key up is ignored; next down toggles off.
-    assert!(machine.on_key(VK_CAPITAL, true).is_none());
-    let event = machine
-        .on_key(VK_CAPITAL, false)
-        .expect("second down toggles");
-    assert!(!event.state);
+    // A remote-control tool that consumed the key leaves the OS toggle bit
+    // unchanged: verification must not emit an OSD event or alter the cache.
+    let mut machine = LockStateMachine::new(LockStates::default());
+    assert_eq!(machine.on_key_down(VK_CAPITAL, false), Some(LockKey::Caps));
+    assert_eq!(
+        machine.verify_key(LockKey::Caps, LockStates::default()),
+        None
+    );
     assert!(!machine.states().caps);
+
+    let mut machine = LockStateMachine::new(LockStates {
+        caps: true,
+        ..LockStates::default()
+    });
+    let event = machine
+        .verify_key(LockKey::Caps, LockStates::default())
+        .expect("system toggled off");
+    assert_eq!(
+        event,
+        LockEvent {
+            key: LockKey::Caps,
+            state: false
+        }
+    );
+    assert!(!machine.states().caps);
+}
+
+#[test]
+fn verify_key_only_updates_the_verified_key() {
+    let mut machine = LockStateMachine::new(LockStates::default());
+    let system = LockStates {
+        caps: true,
+        num: true,
+        scroll: false,
+    };
+    let event = machine.verify_key(LockKey::Caps, system).unwrap();
+    assert_eq!(
+        event,
+        LockEvent {
+            key: LockKey::Caps,
+            state: true
+        }
+    );
+    assert!(machine.states().caps);
+    assert!(!machine.states().num);
 }
 
 #[test]
 fn three_keys_are_independent() {
     let mut machine = LockStateMachine::new(LockStates::default());
 
-    assert!(machine.on_key(0x90, false).unwrap().state);
-    assert!(machine.on_key(0x91, false).unwrap().state);
-    assert!(machine.on_key(0x14, false).unwrap().state);
-    assert!(machine.states().num);
-    assert!(machine.states().scroll);
-    assert!(machine.states().caps);
+    assert_eq!(machine.on_key_down(0x90, false), Some(LockKey::Num));
+    assert_eq!(machine.on_key_down(0x91, false), Some(LockKey::Scroll));
+    assert_eq!(machine.on_key_down(0x14, false), Some(LockKey::Caps));
+    let system = LockStates {
+        caps: true,
+        num: true,
+        scroll: true,
+    };
+    assert!(machine.verify_key(LockKey::Caps, system).is_some());
+    assert!(machine.verify_key(LockKey::Num, system).is_some());
+    assert!(machine.verify_key(LockKey::Scroll, system).is_some());
+    assert!(machine.states().num && machine.states().scroll && machine.states().caps);
 
     // Non-lock keys never emit events or alter state.
-    assert!(machine.on_key(0x41, false).is_none());
+    assert_eq!(machine.on_key_down(0x41, false), None);
     assert!(machine.states().num && machine.states().scroll && machine.states().caps);
 }
 
 #[test]
 fn out_of_range_vk_is_ignored() {
     let mut machine = LockStateMachine::new(LockStates::default());
-    assert!(machine.on_key(300, false).is_none());
-    assert!(machine.on_key(u16::MAX, true).is_none());
+    assert_eq!(machine.on_key_down(300, false), None);
+    assert_eq!(machine.on_key_down(u16::MAX, true), None);
 }
 
 #[test]
