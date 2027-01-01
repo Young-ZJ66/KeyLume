@@ -42,18 +42,21 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGISurface};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, ValidateRect, HMONITOR};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::Threading::{
     CancelWaitableTimer, CreateWaitableTimerExW, GetCurrentProcessId, SetWaitableTimer,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
 };
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW, HIGHCONTRASTW_FLAGS};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetTopWindow, GetWindow,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, GetTopWindow, GetWindow,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, PeekMessageW,
-    RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    GW_HWNDNEXT, HWND_TOPMOST, IDC_ARROW, MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP,
-    WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE,
+    RegisterClassExW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    CS_HREDRAW, CS_VREDRAW, GW_HWNDNEXT, HWND_TOPMOST, IDC_ARROW, MSG, PM_NOREMOVE, PM_REMOVE,
+    QS_ALLINPUT, SM_REMOTESESSION, SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WM_APP, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE,
     WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -70,7 +73,9 @@ use crate::osd::magnifier::MagnifierHost;
 use crate::osd::paint::{
     paint_surface, surface_dims, PaintParams, SHADOW_PAD_TOP_DP, SHADOW_PAD_X_DP,
 };
-use crate::osd::refract::{visible_window_rect, RefractionCapture, RefractionPipeline};
+use crate::osd::refract::{
+    visible_window_rect, CaptureRegion, RefractionCapture, RefractionPipeline,
+};
 use crate::platform::{
     foreground_window, module_instance, monitor_for_selection, monitor_for_window, monitor_metrics,
     system_theme_is_light, trim_working_set,
@@ -81,6 +86,19 @@ pub const WM_APP_OSD_CONFIG: u32 = WM_APP + 11;
 pub const WM_APP_OSD_QUIT: u32 = WM_APP + 12;
 
 const CLASS_NAME: PCWSTR = w!("KeyLume.Osd");
+const REFRACTION_FADE_MS: f32 = 140.0;
+const REFRACTION_POLL_INTERVAL: Duration = Duration::from_millis(16);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RefractionKey {
+    window: HWND,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    offset_x: u32,
+    offset_y: u32,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
@@ -428,10 +446,13 @@ impl Graphics {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn update_refraction(
         &mut self,
         width: u32,
         height: u32,
+        src_size: (u32, u32),
+        src_offset: (f32, f32),
         srv: &windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView,
         px_scale: f32,
         blur_percent: u32,
@@ -478,12 +499,11 @@ impl Graphics {
                 height,
                 px_scale,
                 blur_percent,
+                src_size,
+                src_offset,
             );
             match result {
                 Ok(()) => {
-                    self.refract_effect
-                        .SetOpacity2(1.0)
-                        .map_err(|e| format!("显示折射层失败: {e}"))?;
                     self.dcomp
                         .Commit()
                         .map_err(|e| format!("折射 Commit 失败: {e}"))?;
@@ -495,6 +515,14 @@ impl Graphics {
                     Err(e)
                 }
             }
+        }
+    }
+
+    /// Updates the refraction layer's opacity without committing; the next
+    /// `apply_root` commit presents it together with the root animation.
+    fn set_refraction_opacity(&self, opacity: f32) {
+        unsafe {
+            let _ = self.refract_effect.SetOpacity2(opacity.clamp(0.0, 1.0));
         }
     }
 
@@ -691,6 +719,73 @@ unsafe extern "system" fn osd_wnd_proc(
     }
 }
 
+fn magnifier_capture_region(target: &TargetInfo) -> CaptureRegion {
+    let bounds = monitor_metrics(target.monitor).monitor;
+    CaptureRegion::for_target(
+        target.x,
+        target.y,
+        target.width,
+        target.height,
+        target.px_scale,
+        bounds,
+    )
+}
+
+fn window_capture_region(target: &TargetInfo, window: HWND) -> CaptureRegion {
+    let bounds = visible_window_rect(window);
+    CaptureRegion::for_target(
+        target.x,
+        target.y,
+        target.width,
+        target.height,
+        target.px_scale,
+        bounds,
+    )
+}
+
+/// Refraction is a decorative live capture. Honour system preferences that
+/// ask for less transparency, reduced motion/contrast needs, or a remote
+/// session; the caller then keeps the standard real-glass card instead.
+fn refraction_system_block_reason() -> Option<&'static str> {
+    if unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
+        return Some("远程桌面会话");
+    }
+    let mut hc = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        dwFlags: HIGHCONTRASTW_FLAGS(0),
+        lpszDefaultScheme: windows::core::PWSTR::null(),
+    };
+    let hc_ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            size_of::<HIGHCONTRASTW>() as u32,
+            Some(&mut hc as *mut HIGHCONTRASTW as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok();
+    if hc_ok && (hc.dwFlags.0 & HCF_HIGHCONTRASTON.0) != 0 {
+        return Some("系统高对比度模式");
+    }
+    let mut transparency = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut transparency as *mut u32 as *mut c_void),
+            Some(&mut size),
+        )
+    };
+    if status.0 == 0 && transparency == 0 {
+        return Some("系统透明效果已关闭");
+    }
+    None
+}
+
 struct RenderThread {
     store: Arc<ConfigStore>,
     hwnd: HWND,
@@ -719,13 +814,17 @@ struct RenderThread {
     backdrop_rect: Option<(i32, i32, i32, i32, f32)>,
     backdrop_blur: u32,
     refract: Option<RefractionCapture>,
-    refract_key: Option<(HWND, i32, i32, i32, i32)>,
-    refract_attempt: Option<(HWND, i32, i32, i32, i32)>,
+    refract_key: Option<RefractionKey>,
+    refract_attempt: Option<RefractionKey>,
     refract_started: Option<Instant>,
+    refract_fade_start: Option<Instant>,
+    last_refract_poll: Option<Instant>,
+    capture_region: Option<CaptureRegion>,
     magnifier: Option<MagnifierHost>,
     magnifier_active: bool,
     magnifier_failed: bool,
     refraction_frame_logged: bool,
+    refraction_gate_logged: bool,
     current_target: Option<TargetInfo>,
     last_tick: Instant,
 }
@@ -812,10 +911,14 @@ impl RenderThread {
             refract_key: None,
             refract_attempt: None,
             refract_started: None,
+            refract_fade_start: None,
+            last_refract_poll: None,
+            capture_region: None,
             magnifier: None,
             magnifier_active: false,
             magnifier_failed: false,
             refraction_frame_logged: false,
+            refraction_gate_logged: false,
             current_target: None,
             last_tick: Instant::now(),
         };
@@ -850,6 +953,9 @@ impl RenderThread {
     fn clear_refraction_layer(&mut self) {
         self.refract_attempt = None;
         self.refract_started = None;
+        self.refract_fade_start = None;
+        self.last_refract_poll = None;
+        self.capture_region = None;
         if self.refract.is_some() {
             self.refract = None;
             self.graphics.disable_refraction();
@@ -891,12 +997,13 @@ impl RenderThread {
             .as_ref()
             .map(|m| m.hwnd())
             .unwrap_or_default();
+        let region = magnifier_capture_region(target);
         if let Some(mag) = &self.magnifier {
             if !mag.show(
-                target.x,
-                target.y,
-                target.width,
-                target.height,
+                region.x,
+                region.y,
+                region.width as i32,
+                region.height as i32,
                 self.hwnd,
                 self.glass_hwnd,
             ) {
@@ -911,6 +1018,22 @@ impl RenderThread {
         } else {
             self.magnifier_active = false;
             None
+        }
+    }
+
+    fn can_use_refraction(&mut self) -> bool {
+        match refraction_system_block_reason() {
+            Some(reason) => {
+                if !self.refraction_gate_logged {
+                    self.refraction_gate_logged = true;
+                    log_error(&format!("液态玻璃折射已停用：{reason}，保持标准实时玻璃"));
+                }
+                false
+            }
+            None => {
+                self.refraction_gate_logged = false;
+                true
+            }
         }
     }
 
@@ -938,6 +1061,9 @@ impl RenderThread {
                 self.refract_key = None;
                 self.refract_attempt = None;
                 self.refract_started = None;
+                self.refract_fade_start = None;
+                self.last_refract_poll = None;
+                self.capture_region = None;
                 self.graphics.disable_refraction();
             }
         }
@@ -958,24 +1084,52 @@ impl RenderThread {
             .magnifier
             .as_ref()
             .is_some_and(|mag| mag.hwnd() == window);
-        let (cap_x, cap_y, cap_w, cap_h) = if is_mirror {
+        let region = if is_mirror {
+            magnifier_capture_region(target)
+        } else {
+            window_capture_region(target, window)
+        };
+        let (ox, oy) = region.content_offset(target.x, target.y);
+        let (cap_x, cap_y, cap_w, cap_h, offset_x, offset_y) = if is_mirror {
             let rect = visible_window_rect(window);
+            let width = (rect.right - rect.left).max(1) as u32;
+            let height = (rect.bottom - rect.top).max(1) as u32;
+            // The mirror window is resized to the capture region; tolerate a
+            // one-pixel DWM rounding difference by scaling the content offset.
+            let sx = width as f32 / region.width.max(1) as f32;
+            let sy = height as f32 / region.height.max(1) as f32;
             (
                 rect.left,
                 rect.top,
-                (rect.right - rect.left).max(1) as u32,
-                (rect.bottom - rect.top).max(1) as u32,
+                width,
+                height,
+                ox as f32 * sx,
+                oy as f32 * sy,
             )
         } else {
             (
-                target.x,
-                target.y,
-                target.width as u32,
-                target.height as u32,
+                region.x,
+                region.y,
+                region.width,
+                region.height,
+                ox as f32,
+                oy as f32,
             )
         };
-        let key = (window, cap_x, cap_y, cap_w as i32, cap_h as i32);
+        let key = RefractionKey {
+            window,
+            x: cap_x,
+            y: cap_y,
+            width: cap_w as i32,
+            height: cap_h as i32,
+            offset_x: offset_x.round().max(0.0) as u32,
+            offset_y: offset_y.round().max(0.0) as u32,
+        };
         if self.refract.is_some() && self.refract_key == Some(key) {
+            // A moved OSD can reuse the same sized mirror/source window while
+            // pointing at a different screen rectangle; keep the tick refresh
+            // target in sync with what `prepare_magnifier` just configured.
+            self.capture_region = Some(region);
             return true;
         }
         if self.refract.is_none() && self.refract_attempt == Some(key) {
@@ -984,6 +1138,9 @@ impl RenderThread {
         self.refract = None;
         self.refract_key = None;
         self.refract_started = None;
+        self.refract_fade_start = None;
+        self.last_refract_poll = None;
+        self.capture_region = None;
         self.graphics.disable_refraction();
         self.refract_attempt = Some(key);
         match RefractionCapture::start(
@@ -993,11 +1150,14 @@ impl RenderThread {
             cap_y,
             cap_w,
             cap_h,
+            offset_x,
+            offset_y,
         ) {
             Ok(cap) => {
                 self.refract = Some(cap);
                 self.refract_key = Some(key);
                 self.refract_started = Some(Instant::now());
+                self.capture_region = Some(region);
                 true
             }
             Err(e) => {
@@ -1013,6 +1173,9 @@ impl RenderThread {
         self.refract = None;
         self.refract_key = None;
         self.refract_started = None;
+        self.refract_fade_start = None;
+        self.last_refract_poll = None;
+        self.capture_region = None;
         self.graphics.disable_refraction();
         if was_mirror {
             self.magnifier_failed = true;
@@ -1029,26 +1192,39 @@ impl RenderThread {
         if self.refract.is_none() {
             return;
         }
+        let poll_at = Instant::now();
+        self.last_refract_poll = Some(poll_at);
         let poll = match self.refract.as_mut() {
             Some(cap) => cap.poll(&self.graphics.d3d_device, &self.graphics.d3d_context),
             None => return,
         };
         match poll {
             Ok(true) => {
-                let srv = self.refract.as_ref().and_then(|cap| cap.srv()).cloned();
-                if let Some(srv) = srv {
+                let source = self.refract.as_ref().and_then(|cap| {
+                    cap.srv().cloned().map(|srv| {
+                        let (src_size, src_offset) = cap.source_info();
+                        (srv, src_size, src_offset)
+                    })
+                });
+                if let Some((srv, src_size, src_offset)) = source {
                     match self.graphics.update_refraction(
                         target.width as u32,
                         target.height as u32,
+                        src_size,
+                        src_offset,
                         &srv,
                         target.px_scale,
                         blur,
                     ) {
                         Ok(()) => {
+                            if self.refract_fade_start.is_none() {
+                                self.refract_fade_start = Some(poll_at);
+                            }
                             if !self.refraction_frame_logged {
                                 self.refraction_frame_logged = true;
                                 log_error("液态玻璃实时折射首帧已生效");
                             }
+                            self.update_refraction_fade(poll_at);
                         }
                         Err(e) => {
                             self.fail_refraction(
@@ -1064,6 +1240,20 @@ impl RenderThread {
                 self.fail_refraction(target, format!("实时折射帧获取失败，回退实时玻璃: {e}"));
             }
         }
+    }
+
+    fn update_refraction_fade(&mut self, now: Instant) {
+        let Some(start) = self.refract_fade_start else {
+            return;
+        };
+        let t = (now.saturating_duration_since(start).as_secs_f32() * 1000.0 / REFRACTION_FADE_MS)
+            .clamp(0.0, 1.0);
+        self.graphics.set_refraction_opacity(ease_out_cubic(t));
+    }
+
+    fn refraction_poll_due(&self, now: Instant) -> bool {
+        self.last_refract_poll
+            .is_none_or(|last| now.saturating_duration_since(last) >= REFRACTION_POLL_INTERVAL)
     }
 
     fn show_windows(&self, target: &TargetInfo) {
@@ -1361,10 +1551,13 @@ impl RenderThread {
             }
         }
         self.current_target = Some(target);
-        if cfg.osd.real_glass {
+        if cfg.osd.real_glass && self.can_use_refraction() {
             self.begin_refraction(&target, foreground, true);
             self.poll_refraction(&target, blur);
         } else {
+            if !cfg.osd.real_glass {
+                self.refraction_gate_logged = false;
+            }
             self.stop_refraction();
         }
         let idx = state_index(key, on);
@@ -1457,10 +1650,13 @@ impl RenderThread {
             }
         }
         self.current_target = Some(target);
-        if cfg.osd.real_glass {
+        if cfg.osd.real_glass && self.can_use_refraction() {
             self.begin_refraction(&target, self.last_foreground, true);
             self.poll_refraction(&target, blur);
         } else {
+            if !cfg.osd.real_glass {
+                self.refraction_gate_logged = false;
+            }
             self.stop_refraction();
         }
         self.last_cfg_opacity = cfg.osd.opacity;
@@ -1478,7 +1674,14 @@ impl RenderThread {
             if let Some(target) = self.current_target {
                 if self.magnifier_active {
                     if let Some(mag) = &self.magnifier {
-                        mag.refresh_source(target.x, target.y, target.width, target.height);
+                        if let Some(region) = self.capture_region {
+                            mag.refresh_source(
+                                region.x,
+                                region.y,
+                                region.width as i32,
+                                region.height as i32,
+                            );
+                        }
                     }
                     if self.refract.is_none() {
                         self.magnifier_failed = true;
@@ -1502,6 +1705,9 @@ impl RenderThread {
                             self.refract = None;
                             self.refract_key = None;
                             self.refract_started = None;
+                            self.refract_fade_start = None;
+                            self.last_refract_poll = None;
+                            self.capture_region = None;
                             self.magnifier_failed = true;
                             self.magnifier_active = false;
                             if let Some(mag) = &self.magnifier {
@@ -1524,14 +1730,14 @@ impl RenderThread {
                     } else {
                         let changed = match &self.refract {
                             Some(cap) => cap.window() != desired,
-                            None => self.refract_attempt.map(|a| a.0) != Some(desired),
+                            None => self.refract_attempt.map(|a| a.window) != Some(desired),
                         };
                         if changed {
                             self.ensure_refraction_capture(&target, desired);
                         }
                     }
                 }
-                if self.refract.is_some() {
+                if self.refract.is_some() && self.refraction_poll_due(now) {
                     self.poll_refraction(&target, self.glass_blur);
                 }
             }
@@ -1606,6 +1812,7 @@ impl RenderThread {
             }
         }
 
+        self.update_refraction_fade(now);
         self.apply_root(alpha, scale, self.last_cfg_opacity);
     }
 
