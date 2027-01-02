@@ -7,7 +7,7 @@
 [![CI](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml/badge.svg)](https://github.com/Young-ZJ66/KeyLume/actions/workflows/ci.yml)
 [![Windows 11](https://img.shields.io/badge/Windows-11%2022H2%2B-0078D4?style=flat-square&logo=windows11&logoColor=white)](https://github.com/Young-ZJ66/KeyLume)
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-0.1.0-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
+[![Version](https://img.shields.io/badge/version-0.2.0-22c55e?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-blue?style=flat-square)](LICENSE)
 [![Size](https://img.shields.io/badge/binary-~1.0%20MB-7c5cff?style=flat-square)](https://github.com/Young-ZJ66/KeyLume/releases)
 [![Languages](https://img.shields.io/badge/languages-12-0ea5e9?style=flat-square)](#-为什么选择-keylume)
@@ -26,12 +26,13 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 
 | | |
 | :--- | :--- |
-| 🪟 **真正的实时毛玻璃** | 默认基于 Windows.UI.Composition **HostBackdropBrush** 实时采样并模糊窗口后方，叠加普通玻璃外观（白色 3% 底色、顶部内高光、内描边、底部内高光与柔和外阴影）。开启「液态玻璃」后，软件在后台使用 Windows Magnification API 创建一个不可见的背景采样窗口，实时采样 OSD 后方整个桌面（排除 OSD 自身），经 Windows Graphics Capture 送入 D3D11 着色器复刻 SVG 位移图折射与三通道色散（中心清晰、边缘弯曲与轻微彩边），全局生效且背景变化即时更新；背景采样不可用时回退窗口捕获，再回退默认玻璃。 |
+| 🪟 **真正的实时毛玻璃** | 默认基于 Windows.UI.Composition **HostBackdropBrush** 实时采样并模糊窗口后方，叠加普通玻璃外观（白色 3% 底色、顶部内高光、内描边、底部内高光与柔和外阴影）。开启「液态玻璃」后，优先通过 DXGI Desktop Duplication 实时采样 OSD 后方整个桌面（排除 OSD 自身，不可用时回退 Windows Magnification / WGC 窗口捕获），送入 D3D11 着色器实现超椭圆轮廓折射与色散（中心磨砂、边缘弯曲与轻微彩边、线性光高斯模糊与面积预过滤），并带弹簧入场、状态脉冲、液态形变与随鼠标移动的高光；根据背景亮度自动切换浅色 / 深色文字（WCAG 对比度），远程桌面、高对比度或关闭透明效果时自动回退默认玻璃。 |
 | ⚡ **毫秒级响应** | 通过 Raw Input（`RIDEV_INPUTSINK`）监听锁键，不安装键盘钩子；6 张状态表面启动时预渲染。本机实测首次显示约 **4 ms**，后续 **< 1 ms**。 |
 | 🪶 **原生轻量** | Rust + Win32 + Direct2D / DirectWrite / DirectComposition 全原生实现，静态链接 CRT，单文件约 **1.0 MB**，无 VC++ 运行库依赖。 |
 | 🎨 **为细节而生** | 自绘玻璃卡片、预乘 alpha 圆角、淡入淡出与交叉过渡、弹簧阻尼开关；支持 OSD 颜色模式（跟随系统 / 深色 / 浅色）、尺寸、透明度、模糊度（0~100% 连续）、停留时长、显示器选择，以及 9 种贴边位置预设（左上贴边 / 顶部居中 / 右上贴边 / 左侧居中 / 屏幕居中 / 右侧居中 / 左下贴边 / 底部居中 / 右下贴边）+ X/Y 百分比滑块自定义（0% 起始贴边，非预设自动显示“自定义”）。 |
 | 🌍 **12 种语言** | 简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español、Português、Italiano、Русский、Tiếng Việt，界面 / OSD / 托盘即时切换。 |
-| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、界面字体大小（数字输入框，10~18 px，默认 13 px；低于 10 自动按 10、高于 18 自动按 18，布局随字号自适应）、实时预览舞台与“在桌面预览”；关于页提供 GitHub、更新日志与意见反馈入口。 |
+| 🖥️ **现代设置窗口** | 原生 Mica 自绘窗口，保留系统最小化/最大化/还原过渡动画；支持自由缩放、最大化、垂直滚动、侧边栏收起、界面主题切换、界面字体大小（数字输入框，10~18 px，默认 13 px；低于 10 自动按 10、高于 18 自动按 18，布局随字号自适应）、实时液态玻璃折射预览舞台与“在桌面预览”；关于页提供 GitHub、更新日志与意见反馈入口。 |
+| ♿ **无障碍与键盘操作** | 自绘控件完整接入 Windows UI Automation（读屏与辅助工具可读取状态并直接操作），支持 Tab / 方向键 / Home / End / PageUp / PageDown / Enter / 空格 / Esc 键盘导航与焦点环，跟随系统高对比度配色，侧边栏悬停或聚焦显示提示。 |
 | 🧩 **安静地待命** | 系统托盘常驻（可隐藏，隐藏时会提示如何重新打开设置）、单实例运行、可选开机自启；空闲 CPU 约 **0.00 ms / 5 s**，空闲 Working Set 约 **1~3 MB**。 |
 | 🛡️ **管理员启动 + 自启组合** | 可选“以管理员身份启动”（UAC 提权重启）；开启后开机自启自动改用任务计划程序 `KeyLume AutoStart`（登录时以最高权限运行），避免注册表 Run 与 UAC 冲突。卸载时自动清理计划任务与注册表自启项。 |
 | 🔄 **自动更新** | 通过 WinHTTP 检查新版本，支持 **GitHub** 与 **Gitee** 两种更新源（常规页“更新源”下拉切换）：GitHub 读取 Releases Atom Feed（`github.com/.../releases.atom`，不调用 `api.github.com`，不受 GitHub REST API 频率限制）；Gitee 读取 Gitee v5 Release API（`gitee.com/api/v5/...`，国内直连），下载附件会经 `gitee.com` → `foruda.gitee.com` 重定向，软件自动跟随并校验每个跳转。默认启动后 8 秒自动检查、之后每 24 小时一次，也可在关于页手动检查（检查动画至少显示约 2 秒）。常规页可选择更新通道（**正式版**只接收正式版本，**预览版**包含 `rc`、`alpha`、`beta` 等预发布版本）。后台自动检查在开启“自动下载更新”且条件满足时会自动开始下载；**手动点击“检查更新”发现新版本后不会自动下载，始终停在“发现新版本”并等待点击“下载更新”**。下载后校验 `SHA256SUMS.txt`，显示进度、支持取消与失败重试。便携版下载校验后自动解压，点击“立即重启更新”或下次退出时自动替换程序文件（保留配置与用户文件）；安装版下载校验后在软件内提示“重启并安装”。权限模式遵循 `runAsAdmin`，检查更新异常静默按已是最新版本处理。 |
@@ -77,7 +78,7 @@ KeyLume 是一款为 Windows 11 打造的原生轻量键盘状态 OSD 工具：�
 - 每个 Release 均附带 `SHA256SUMS.txt`，下载后可用 PowerShell 校验：
 
 ```powershell
-Get-FileHash .\KeyLume-0.1.0-setup.exe -Algorithm SHA256
+Get-FileHash .\KeyLume-0.2.0-setup.exe -Algorithm SHA256
 # 与 SHA256SUMS.txt 中对应行比对（忽略大小写）
 ```
 
@@ -130,7 +131,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 
 ## ⚙️ 配置说明
 
-配置文件默认位于 `%APPDATA%\KeyLume\config.json`；日志位于 `%APPDATA%\KeyLume\keylume.log`。配置损坏时会自动备份为 `config.bad-<时间戳>.json` 并回退默认值，越界或旧版本参数会自动规范化并回写。旧版 `osd.offsetBottomDp` 已移除，读取时自动忽略。
+配置文件默认位于 `%APPDATA%\KeyLume\config.json`；日志位于 `%APPDATA%\KeyLume\keylume.log`，超过 1 MiB 自动轮转为 `keylume.log.1`（仅保留一份备份）。配置损坏时会自动备份为 `config.bad-<时间戳>.json` 并回退默认值，越界或旧版本参数会自动规范化并回写。旧版 `osd.offsetBottomDp` 已移除，读取时自动忽略。
 
 ```json
 {
@@ -183,10 +184,10 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 | `osd.blurPercent` | 背景模糊度 `0 ~ 100`，默认 `20`；`0` 为不模糊，数值越大越趋向磨砂 |
 | `osd.durationMs` | 停留时长，`400 ~ 3000` ms，默认 `1000` |
 | `osd.theme` | OSD 颜色模式：`system`（跟随系统）/ `dark` / `light`，默认 `system` |
-| `osd.monitor` | 实际显示器设备名（如 `\\.\DISPLAY1`），空字符串表示主屏 |
+| `osd.monitor` | 实际显示器设备名（如 `\\.\DISPLAY1`），空字符串表示主屏，`cursor` 表示跟随鼠标所在显示器（设置页“跟随鼠标”） |
 | `osd.posXPercent` / `osd.posYPercent` | OSD 位置百分比 `0 ~ 100`，原点为显示器工作区左下角（X 向右增大、Y 向上增大；默认 `50, 0` 即底部居中贴边）。`0%`/`100%` 为贴边；设置页提供 9 种预设（左上贴边/顶部居中/右上贴边/左侧居中/屏幕居中/右侧居中/左下贴边/底部居中/右下贴边）与 X/Y 滑块拖动，手动调整成非预设组合时自动显示为“自定义”；调整坐标或切换预设时会在目标位置实时预览 OSD |
-| `osd.realGlass` | 「液态玻璃」开关（默认关闭）：开启后通过 Windows Magnification API 的透明镜像窗口实时采样 OSD 后方整个桌面（排除 OSD 自身），再经 WGC 送入 D3D11 位移/色散着色器实现全局 SVG 液态折射；Magnification 不可用时回退 WGC 窗口捕获，再回退默认实时玻璃；不会让 OSD 从系统截图/录屏中消失 |
-| `advanced.logLevel` | 日志级别，默认 `info` |
+| `osd.realGlass` | 「液态玻璃」开关（默认关闭）：优先通过 DXGI Desktop Duplication 实时采样 OSD 后方整个桌面（排除 OSD 自身），不可用时回退 Windows Magnification 镜像窗口或 WGC 窗口捕获，再回退默认实时玻璃；不会让 OSD 从系统截图/录屏中消失。远程桌面、高对比度或系统关闭透明效果时自动回退普通玻璃，设置页预览显示“兼容模式” |
+| `advanced.logLevel` | 日志级别：`error` / `warn` / `info`（默认）/ `debug`，可在常规页“日志级别”下拉切换；日志超过 1 MiB 自动轮转为 `keylume.log.1` |
 
 > **关于字体大小**：`general.fontSize` 直接对应界面行标签（正文）的逻辑像素字号（按 96 DPI 的逻辑 px 计，实际物理像素会再乘 Windows 缩放，例如 125% 下 13 px 显示为约 16.3 个物理像素）。卡片标题、按钮、页面标题、关于页大标题以及“软件版本 / 系统版本”等正文信息按各自相对比例同步缩放；常规页与 OSD 页的行距、卡片高度、控件宽度、滑块轨道、下拉面板与预览区都会随字号自适应，关于页则按实测行高动态排布标题、版本信息、状态卡与链接行。
 
@@ -202,7 +203,7 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 - **已知限制**：
   - 仅支持 Windows 11 22H2+ x64；ARM64 未验证。
   - 安全桌面（UAC 提示、锁屏、登录界面）上不显示 OSD；锁屏/安全桌面上的按键不会被捕获。
-  - 液态玻璃为实验性增强：依赖系统 Magnification / WGC 能力，失败时自动回退；在部分虚拟显示/远程会话或受保护内容窗口上可能回退默认玻璃。
+  - 液态玻璃为实验性增强：优先使用 Desktop Duplication 采样，不可用时回退 Magnification / WGC，仍失败则回退默认玻璃；在远程桌面、高对比度、关闭透明效果、部分虚拟显示或受保护内容窗口上会回退默认玻璃（设置页预览显示“兼容模式”）。
   - 自动更新：检查阶段所有异常（网络、限流、无 Release、缺少资产或校验文件、Feed 解析失败）均静默视为“已是最新版本”；下载失败会在关于页提示并可重试，取消下载会清理临时文件；便携版替换前会校验压缩包并保留备份，失败时自动回滚旧版本；更新元数据来自所选更新源（GitHub Releases Atom Feed 或 Gitee Release API），下载只允许所选源的官方 HTTPS 域名并做 SHA256 校验。
   - 可执行文件未签名（见上节）。
   - 隐藏托盘图标后，如需再次打开设置，可再次运行 `keylume.exe`（单实例会唤起设置窗口）或使用开始菜单快捷方式。
@@ -219,7 +220,8 @@ cargo test --lib live_github_release_lookup -- --ignored --nocapture
 - [x] **V0.1.0-rc.8** — 更新检查改用 GitHub Releases Atom Feed（不再请求 `api.github.com`，避免 REST API 限流/单位未放行 API）；下载进度改由响应 `Content-Length` 计算；所有更新 URL 与重定向均做公网 HTTPS 校验（拒绝本机/环回/私有/保留地址）
 - [x] **V0.1.0-rc.9** — 更新源改为 GitHub / Gitee 二选一（常规页“更新源”下拉，`general.updateSource`），替代 rc.8 的自定义镜像：Gitee 走 v5 Release API 并自动跟随 `gitee.com` → `foruda.gitee.com` 附件重定向；更新包只允许从所选源的官方域名下载
 - [x] **V0.1.0** — 首个正式版：整合 rc.1–rc.9 的全部预览版能力，并完成下拉菜单展开方向与阴影、字体大小数字输入、OSD 位置四字命名、隐藏托盘图标排序与彻底卸载清理等反馈修正
-- [ ] **V1.1** — 液态玻璃视觉增强、音量 OSD 评估
+- [x] **V0.2.0** — 设置窗口无障碍支持（UI Automation、键盘导航、高对比度、侧边栏提示）；液态玻璃折射质量升级（采样留白、线性光高斯模糊、面积预过滤、系统兼容回退）；OSD 自适应墨水颜色、Desktop Duplication 采样、弹簧入场 / 状态脉冲 / 液态形变 / 随鼠标高光与超椭圆卡片外观；无边框全屏避让；设置页实时折射预览；显示器“跟随鼠标”；日志级别下拉与 1 MiB 日志轮转；修复 DPI-unaware 前台窗口下的 OSD 尺寸问题
+- [ ] **V0.3** — 音量 OSD 评估
 - [ ] **V2.0** — 输入法自动切换规则：按前台窗口匹配规则自动切换中英文状态（`SetWinEventHook` + 规则引擎 + 常见切换快捷键模拟）
 
 ## 🤝 反馈与贡献
