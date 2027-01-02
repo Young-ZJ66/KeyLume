@@ -1,6 +1,7 @@
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -205,6 +206,9 @@ pub fn list_monitors() -> Vec<MonitorDescriptor> {
 pub fn monitor_for_selection(device: &str) -> HMONITOR {
     if device.is_empty() {
         return primary_monitor();
+    }
+    if device.eq_ignore_ascii_case("cursor") {
+        return cursor_monitor();
     }
     unsafe extern "system" fn find_proc(
         hmonitor: HMONITOR,
@@ -779,24 +783,106 @@ pub fn rect_height(rect: RECT) -> i32 {
     rect.bottom - rect.top
 }
 
-pub fn log_line(message: &str) {
-    use std::io::Write;
+/// Log verbosity, ordered from quietest to most verbose. `advanced.log_level`
+/// in the config selects the active threshold; unknown values fall back to
+/// `Info` so a hand-edited config never silences startup diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogLevel {
+    Error = 0,
+    Warn = 1,
+    Info = 2,
+    Debug = 3,
+}
+
+impl LogLevel {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "error" => Self::Error,
+            "warn" | "warning" => Self::Warn,
+            "debug" | "trace" => Self::Debug,
+            _ => Self::Info,
+        }
+    }
+}
+
+static ACTIVE_LOG_LEVEL: AtomicU8 = AtomicU8::new(LogLevel::Info as u8);
+
+/// Maximum size of the active log file before it rolls over to `keylume.log.1`.
+/// One backup plus the active file bounds the log directory at roughly 2 MiB.
+const LOG_MAX_BYTES: u64 = 1024 * 1024;
+const LOG_BACKUP_NAME: &str = "keylume.log.1";
+
+pub fn set_log_level(level: &str) {
+    ACTIVE_LOG_LEVEL.store(LogLevel::parse(level) as u8, Ordering::Relaxed);
+}
+
+pub fn active_log_level() -> LogLevel {
+    match ACTIVE_LOG_LEVEL.load(Ordering::Relaxed) {
+        0 => LogLevel::Error,
+        1 => LogLevel::Warn,
+        3 => LogLevel::Debug,
+        _ => LogLevel::Info,
+    }
+}
+
+fn log_path() -> PathBuf {
     let base = crate::config::config_path();
     let dir = base.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let _ = std::fs::create_dir_all(&dir);
-    let log_path = dir.join("keylume.log");
+    dir.join("keylume.log")
+}
+
+/// Writes one line at `level` when the configured threshold allows it.
+pub fn write_log(level: LogLevel, message: &str) {
+    if !level_enabled(level, active_log_level()) {
+        return;
+    }
     let local = unsafe { GetLocalTime() };
     let timestamp = format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
         local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
     );
+    append_log_line(
+        &log_path(),
+        &format!("[{timestamp}] {message}"),
+        LOG_MAX_BYTES,
+    );
+}
+
+fn level_enabled(level: LogLevel, active: LogLevel) -> bool {
+    level as u8 <= active as u8
+}
+
+fn append_log_line(path: &Path, line: &str, max_bytes: u64) {
+    use std::io::Write;
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() >= max_bytes) {
+        let backup = path.with_file_name(LOG_BACKUP_NAME);
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(path, &backup);
+    }
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&log_path)
+        .open(path)
     {
-        let _ = writeln!(file, "[{timestamp}] {message}");
+        let _ = writeln!(file, "{line}");
     }
+}
+
+pub fn log_error(message: &str) {
+    write_log(LogLevel::Error, message);
+}
+
+pub fn log_line(message: &str) {
+    write_log(LogLevel::Info, message);
+}
+
+pub fn log_debug(message: &str) {
+    write_log(LogLevel::Debug, message);
+}
+
+pub fn log_warn(message: &str) {
+    write_log(LogLevel::Warn, message);
 }
 
 pub fn unused(_: &REG_VALUE_TYPE) {}
@@ -816,5 +902,46 @@ mod tests {
         drop(first);
         let second = acquire_single_instance_named(pcwstr).expect("acquire after release");
         drop(second);
+    }
+
+    #[test]
+    fn log_level_filters_and_rotates_at_one_megabyte() {
+        assert_eq!(LogLevel::parse("error"), LogLevel::Error);
+        assert_eq!(LogLevel::parse("WARN"), LogLevel::Warn);
+        assert_eq!(LogLevel::parse("debug"), LogLevel::Debug);
+        assert_eq!(LogLevel::parse("trace"), LogLevel::Debug);
+        assert_eq!(LogLevel::parse("bogus"), LogLevel::Info);
+        assert_eq!(LogLevel::parse(""), LogLevel::Info);
+        assert!(level_enabled(LogLevel::Error, LogLevel::Error));
+        assert!(!level_enabled(LogLevel::Warn, LogLevel::Error));
+        assert!(!level_enabled(LogLevel::Debug, LogLevel::Info));
+        assert!(level_enabled(LogLevel::Info, LogLevel::Info));
+        assert!(level_enabled(LogLevel::Warn, LogLevel::Debug));
+
+        let dir = std::env::temp_dir().join(format!("keylume-log-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keylume.log");
+        // Below the limit the file only grows.
+        append_log_line(&path, "first", 32);
+        append_log_line(&path, "second", 32);
+        append_log_line(&path, "third-line-over-limit", 32);
+        assert!(!dir.join(LOG_BACKUP_NAME).exists());
+        // Once the active file has reached the limit, the next write rolls it
+        // into the single backup and starts a fresh active file.
+        append_log_line(&path, "fresh", 32);
+        let backup = std::fs::read_to_string(dir.join(LOG_BACKUP_NAME)).unwrap();
+        let active = std::fs::read_to_string(&path).unwrap();
+        assert!(backup.contains("first") && backup.contains("second"));
+        assert!(backup.contains("third-line-over-limit"));
+        assert_eq!(active.trim(), "fresh");
+        // A second rollover replaces the old backup instead of accumulating.
+        append_log_line(&path, "again", 1);
+        let active = std::fs::read_to_string(&path).unwrap();
+        let backup = std::fs::read_to_string(dir.join(LOG_BACKUP_NAME)).unwrap();
+        assert_eq!(active.trim(), "again");
+        assert!(backup.contains("fresh"));
+        assert!(!backup.contains("first"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

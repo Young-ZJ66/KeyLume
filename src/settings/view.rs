@@ -1,16 +1,18 @@
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
 use windows::core::{w, Interface, PCWSTR};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::{
-    ID2D1SimplifiedGeometrySink, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_ALTERNATE, D2D1_FILL_MODE_WINDING, D2D1_GRADIENT_STOP,
-    D2D_RECT_F,
+    ID2D1SimplifiedGeometrySink, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_ALTERNATE,
+    D2D1_FILL_MODE_WINDING, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, ID2D1DeviceContext, ID2D1Geometry, ID2D1GradientStopCollection,
     ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
@@ -22,6 +24,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
     DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 use crate::config::{
     osd_effective_percent, osd_matching_preset, Config, PositionPreset, ThemeMode, UpdateChannel,
@@ -135,6 +138,7 @@ pub enum Action {
     Slider(SliderKind),
     ToggleMonitorMenu,
     SelectMonitor(usize),
+    SelectMonitorCursor,
     TogglePositionMenu,
     SelectPositionPreset(usize),
     PreviewKey(LockKey),
@@ -201,6 +205,15 @@ pub struct ViewState<'a> {
     pub high_contrast: Option<HighContrastColors>,
     /// Control that should show a tooltip this frame (hover dwell or keyboard focus).
     pub tooltip: Option<Action>,
+}
+
+/// GPU-rendered refraction pixels for the settings preview card. Produced by
+/// the same `RefractionPipeline` as the live OSD; passed to the painter as a
+/// premultiplied BGRA bitmap.
+pub struct PreviewGlass {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
 }
 
 /// System colours resolved from the active high-contrast theme.
@@ -372,6 +385,20 @@ fn content_rect(state: &ViewState<'_>) -> (f32, f32) {
     let avail = (state.view_w - side - 32.0).clamp(526.0, 820.0);
     let cx = side + (state.view_w - side - avail) / 2.0;
     (cx, avail)
+}
+
+/// Stage dimensions and mini-card scale used by the OSD preview. Shared with
+/// the preview glass renderer so the backdrop sample matches the stage pixels.
+pub fn preview_stage_metrics(
+    view_w: f32,
+    sidebar_progress: f32,
+    font_size: u32,
+    osd_scale: f32,
+) -> (f32, f32, f32) {
+    let side = sidebar_width(sidebar_progress);
+    let avail = (view_w - side - 32.0).clamp(526.0, 820.0);
+    let sp = spacing_scale(font_size);
+    (avail - 28.0, 132.0 * sp, 0.52 * osd_scale)
 }
 
 enum PathTok {
@@ -693,6 +720,7 @@ struct Painter<'a> {
     lang: Lang,
     toggles: [ToggleAnim; TOGGLE_COUNT],
     font_scale: f32,
+    preview_glass: Option<&'a PreviewGlass>,
 }
 
 impl<'a> Painter<'a> {
@@ -2431,62 +2459,6 @@ fn key_enabled(cfg: &Config, key: LockKey) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn preview_radial(
-    p: &Painter<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    cx: f32,
-    cy: f32,
-    rx: f32,
-    ry: f32,
-    stops: &[(f32, D2D1_COLOR_F)],
-) {
-    if let Some(b) = p.radial_brush(x + w * cx, y + h * cy, w * rx, h * ry, stops) {
-        unsafe {
-            p.ctx.FillRectangle(
-                &D2D_RECT_F {
-                    left: x,
-                    top: y,
-                    right: x + w,
-                    bottom: y + h,
-                },
-                &b,
-            );
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn preview_linear(
-    p: &Painter<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    stops: &[(f32, D2D1_COLOR_F)],
-) {
-    if let Some(b) = p.linear_brush(x + w * x0, y + h * y0, x + w * x1, y + h * y1, stops) {
-        unsafe {
-            p.ctx.FillRectangle(
-                &D2D_RECT_F {
-                    left: x,
-                    top: y,
-                    right: x + w,
-                    bottom: y + h,
-                },
-                &b,
-            );
-        }
-    }
-}
-
 #[allow(dead_code)]
 fn preview_conic_ring(
     p: &Painter<'_>,
@@ -2542,6 +2514,70 @@ fn preview_conic_ring(
     }
 }
 
+fn draw_preview_grid(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, light: bool) {
+    let cell = super::PREVIEW_GRID_CELL_DP;
+    let line_w = super::PREVIEW_GRID_LINE_DP;
+    let to_d2d = |c: [f32; 4]| D2D1_COLOR_F {
+        r: c[0],
+        g: c[1],
+        b: c[2],
+        a: c[3],
+    };
+    let Some(brush) = p.brush(to_d2d(super::preview_grid_tile_color(light, 0, 0))) else {
+        return;
+    };
+    let cols = (w / cell).ceil() as i32;
+    let rows = (h / cell).ceil() as i32;
+    unsafe {
+        // Checker tiles: straight high-contrast edges and vivid colour
+        // boundaries show refraction, dispersion, blur and rim highlights.
+        for row in 0..rows {
+            let top = y + row as f32 * cell;
+            let bottom = (top + cell).min(y + h);
+            for col in 0..cols {
+                let left = x + col as f32 * cell;
+                let right = (left + cell).min(x + w);
+                let color = to_d2d(super::preview_grid_tile_color(light, col, row));
+                brush.SetColor(&color);
+                p.ctx.FillRectangle(
+                    &D2D_RECT_F {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                    &brush,
+                );
+            }
+        }
+        // Hairline ruling on the cell boundaries.
+        brush.SetColor(&to_d2d(super::preview_grid_line_color(light)));
+        for col in 0..=cols {
+            let cx = x + col as f32 * cell;
+            p.ctx.FillRectangle(
+                &D2D_RECT_F {
+                    left: cx - line_w * 0.5,
+                    top: y,
+                    right: cx + line_w * 0.5,
+                    bottom: y + h,
+                },
+                &brush,
+            );
+        }
+        for row in 0..=rows {
+            let cy = y + row as f32 * cell;
+            p.ctx.FillRectangle(
+                &D2D_RECT_F {
+                    left: x,
+                    top: cy - line_w * 0.5,
+                    right: x + w,
+                    bottom: cy + line_w * 0.5,
+                },
+                &brush,
+            );
+        }
+    }
+}
 fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &ViewState<'_>) {
     let radius = 12.0;
     let rounded = D2D1_ROUNDED_RECT {
@@ -2593,222 +2629,7 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     };
 
-    if preview_light {
-        // Light stage: sky gradient + four color blooms + soft prismatic light.
-        preview_linear(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.0,
-            0.0,
-            0.35,
-            1.0,
-            &[
-                (0.0, rgba(105, 172, 230, 1.0)),
-                (0.55, rgba(183, 226, 255, 1.0)),
-                (1.0, rgba(95, 176, 226, 1.0)),
-            ],
-        );
-        preview_radial(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.15,
-            0.12,
-            0.48,
-            0.72,
-            &[
-                (0.0, rgba(255, 120, 52, 0.85)),
-                (0.68, rgba(255, 120, 52, 0.0)),
-                (1.0, rgba(255, 120, 52, 0.0)),
-            ],
-        );
-        preview_radial(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.86,
-            0.18,
-            0.44,
-            0.68,
-            &[
-                (0.0, rgba(36, 112, 242, 0.80)),
-                (0.68, rgba(36, 112, 242, 0.0)),
-                (1.0, rgba(36, 112, 242, 0.0)),
-            ],
-        );
-        preview_radial(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.48,
-            0.80,
-            0.50,
-            0.72,
-            &[
-                (0.0, rgba(10, 180, 150, 0.76)),
-                (0.68, rgba(10, 180, 150, 0.0)),
-                (1.0, rgba(10, 180, 150, 0.0)),
-            ],
-        );
-        preview_radial(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.72,
-            0.88,
-            0.38,
-            0.60,
-            &[
-                (0.0, rgba(255, 178, 48, 0.78)),
-                (0.72, rgba(255, 178, 48, 0.0)),
-                (1.0, rgba(255, 178, 48, 0.0)),
-            ],
-        );
-
-        // Soft prismatic diagonal light (smooth gradient, no solid bands).
-        let span_y = 0.58 * 0.32 * w / h;
-        preview_linear(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.5 - 0.32,
-            0.5 - span_y,
-            0.5 + 0.32,
-            0.5 + span_y,
-            &[
-                (0.00, rgba(255, 110, 60, 0.0)),
-                (0.30, rgba(255, 110, 60, 0.0)),
-                (0.39, rgba(255, 110, 60, 0.42)),
-                (0.44, rgba(255, 196, 70, 0.44)),
-                (0.49, rgba(40, 210, 170, 0.40)),
-                (0.54, rgba(40, 150, 255, 0.42)),
-                (0.59, rgba(125, 95, 255, 0.40)),
-                (0.64, rgba(185, 105, 255, 0.30)),
-                (0.72, rgba(185, 105, 255, 0.0)),
-                (1.00, rgba(185, 105, 255, 0.0)),
-            ],
-        );
-    } else {
-        // Prototype dark stage.
-        preview_linear(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.0,
-            0.0,
-            0.35,
-            1.0,
-            &[
-                (0.0, rgba(6, 10, 14, 1.0)),
-                (0.55, rgba(11, 19, 27, 1.0)),
-                (1.0, rgba(8, 13, 19, 1.0)),
-            ],
-        );
-        preview_radial(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.15,
-            0.12,
-            0.48,
-            0.72,
-            &[
-                (0.0, rgba(25, 132, 152, 0.58)),
-                (0.70, rgba(25, 132, 152, 0.0)),
-                (1.0, rgba(25, 132, 152, 0.0)),
-            ],
-        );
-        preview_radial(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.86,
-            0.18,
-            0.44,
-            0.68,
-            &[
-                (0.0, rgba(168, 104, 42, 0.44)),
-                (0.70, rgba(168, 104, 42, 0.0)),
-                (1.0, rgba(168, 104, 42, 0.0)),
-            ],
-        );
-        preview_radial(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.48,
-            0.80,
-            0.50,
-            0.72,
-            &[
-                (0.0, rgba(76, 194, 255, 0.34)),
-                (0.70, rgba(76, 194, 255, 0.0)),
-                (1.0, rgba(76, 194, 255, 0.0)),
-            ],
-        );
-        preview_radial(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.72,
-            0.88,
-            0.38,
-            0.60,
-            &[
-                (0.0, rgba(255, 155, 80, 0.20)),
-                (0.72, rgba(255, 155, 80, 0.0)),
-                (1.0, rgba(255, 155, 80, 0.0)),
-            ],
-        );
-        // Soft prismatic diagonal light (smooth gradient, no solid bands).
-        let span_y = 0.58 * 0.32 * w / h;
-        preview_linear(
-            p,
-            x,
-            y,
-            w,
-            h,
-            0.5 - 0.32,
-            0.5 - span_y,
-            0.5 + 0.32,
-            0.5 + span_y,
-            &[
-                (0.00, rgba(255, 110, 60, 0.0)),
-                (0.30, rgba(255, 110, 60, 0.0)),
-                (0.39, rgba(255, 110, 60, 0.40)),
-                (0.44, rgba(255, 196, 70, 0.42)),
-                (0.49, rgba(40, 210, 170, 0.38)),
-                (0.54, rgba(40, 150, 255, 0.42)),
-                (0.59, rgba(125, 95, 255, 0.40)),
-                (0.64, rgba(185, 105, 255, 0.30)),
-                (0.72, rgba(185, 105, 255, 0.0)),
-                (1.00, rgba(185, 105, 255, 0.0)),
-            ],
-        );
-    }
+    draw_preview_grid(p, x, y, w, h, preview_light);
 
     // Glass mode chip. A requested effect that Windows blocks is labelled as
     // compatibility glass rather than advertising a live lens that is absent.
@@ -2914,6 +2735,89 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
             None => false,
         }
     };
+
+    // Live preview: composite the real refraction pipeline output with the
+    // same Direct2D card surface the OSD uses. The fallback below stays for
+    // compatibility glass and systems where live refraction is unavailable.
+    if live_refraction {
+        if let Some(glass) = p.preview_glass.filter(|g| g.width > 0 && g.height > 0) {
+            let bitmap_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                colorContext: ManuallyDrop::new(None),
+            };
+            let bitmap = unsafe {
+                p.ctx
+                    .CreateBitmap(
+                        D2D_SIZE_U {
+                            width: glass.width,
+                            height: glass.height,
+                        },
+                        Some(glass.pixels.as_ptr() as *const c_void),
+                        glass.width * 4,
+                        &bitmap_props,
+                    )
+                    .ok()
+            };
+            if let Some(bitmap) = bitmap {
+                let dest = D2D_RECT_F {
+                    left: mx,
+                    top: my,
+                    right: mx + mw,
+                    bottom: my + mh,
+                };
+                unsafe {
+                    p.ctx.DrawBitmap(
+                        &bitmap,
+                        Some(&dest),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        None,
+                        None,
+                    );
+                    let mut saved = Matrix3x2::identity();
+                    p.ctx.GetTransform(&mut saved);
+                    let translated = Matrix3x2 {
+                        m11: saved.m11,
+                        m12: saved.m12,
+                        m21: saved.m21,
+                        m22: saved.m22,
+                        m31: saved.m31 + mx * saved.m11,
+                        m32: saved.m32 + my * saved.m22,
+                    };
+                    p.ctx.SetTransform(&translated);
+                    let _ = crate::osd::paint::paint_card(
+                        p.ctx,
+                        p.dwrite,
+                        &crate::osd::paint::PaintParams {
+                            scale: card_scale,
+                            light: mini_light,
+                            key: state.preview_key,
+                            on: state.preview_on,
+                            lang: p.lang,
+                        },
+                    );
+                    p.ctx.SetTransform(&saved);
+                }
+                if card_layer_ready {
+                    unsafe {
+                        p.ctx.PopLayer();
+                    }
+                }
+                if layer_ready {
+                    unsafe {
+                        p.ctx.PopLayer();
+                    }
+                }
+                return;
+            }
+        }
+    }
 
     // Outer box-shadows approximating the CSS reference behind the mini card.
     // Like the real OSD, clip them to the area *outside* the rounded card so
@@ -3931,6 +3835,9 @@ fn draw_preview_stage_legacy(
 }
 
 fn selected_monitor_index(cfg: &Config, monitors: &[MonitorDescriptor]) -> Option<usize> {
+    if cfg.osd.monitor.eq_ignore_ascii_case("cursor") {
+        return None;
+    }
     if monitors.is_empty() {
         return None;
     }
@@ -4232,10 +4139,7 @@ fn draw_osd_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     );
     let display_cy = y + 112.0 * sp;
     p.row_label(cx + 16.0, display_cy, t(lang, "osd.monitor"));
-    let monitor_label = match selected_monitor_index(cfg, state.monitors) {
-        Some(i) => tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]),
-        None => tf(lang, "osd.monitor_n", &[("n", "1")]),
-    };
+    let monitor_label = monitor_label(lang, cfg, state.monitors);
     let bw = 176.0;
     let bx = cx + cw - 16.0 - bw;
     let by = display_cy - 16.0;
@@ -4384,7 +4288,7 @@ fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let monitors = state.monitors;
     let item_h = 34.0;
     let pad = 8.0;
-    let count = monitors.len().max(1);
+    let count = monitors.len().max(1) + 1;
     let panel_w = 300.0;
     let panel_x = cx + cw - 14.0 - panel_w;
     let panel_h = pad * 2.0 + count as f32 * item_h;
@@ -4403,26 +4307,95 @@ fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
         1.0,
     );
 
+    let cursor_selected = state.config.osd.monitor.eq_ignore_ascii_case("cursor");
+    let cursor_ix = panel_x + pad;
+    let cursor_iy = panel_y + pad;
+    let cursor_iw = panel_w - pad * 2.0;
+    let cursor_action = Action::SelectMonitorCursor;
+    if cursor_selected {
+        p.fill_round(
+            cursor_ix,
+            cursor_iy + 1.0,
+            cursor_iw,
+            item_h - 2.0,
+            8.0,
+            scale_alpha(p.p.accent, 0.14),
+        );
+    } else if p.hovered(cursor_action) {
+        p.fill_round(
+            cursor_ix,
+            cursor_iy + 1.0,
+            cursor_iw,
+            item_h - 2.0,
+            8.0,
+            p.p.hover_bg,
+        );
+    }
+    p.text(
+        t(lang, "osd.monitor_cursor"),
+        cursor_ix + 12.0,
+        cursor_iy,
+        cursor_iw - 24.0,
+        item_h,
+        10.6,
+        if cursor_selected {
+            DWRITE_FONT_WEIGHT_SEMI_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_MEDIUM
+        },
+        if cursor_selected {
+            p.p.accent_text
+        } else {
+            p.p.text
+        },
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    p.hotspots.push(Hotspot {
+        x: cursor_ix,
+        y: cursor_iy,
+        w: cursor_iw,
+        h: item_h,
+        action: cursor_action,
+        track: None,
+    });
+
     let selected_idx = selected_monitor_index(state.config, monitors);
     if monitors.is_empty() {
-        let iy = panel_y + pad;
+        let iy = panel_y + pad + item_h;
+        let selected = !cursor_selected;
+        if selected {
+            p.fill_round(
+                cursor_ix,
+                iy + 1.0,
+                cursor_iw,
+                item_h - 2.0,
+                8.0,
+                scale_alpha(p.p.accent, 0.14),
+            );
+        }
         p.text(
             &tf(lang, "osd.monitor_n", &[("n", "1")]),
-            panel_x + 14.0,
+            cursor_ix + 12.0,
             iy,
-            panel_w - 28.0,
+            cursor_iw - 24.0,
             item_h,
             10.6,
-            DWRITE_FONT_WEIGHT_MEDIUM,
-            p.p.accent_text,
+            if selected {
+                DWRITE_FONT_WEIGHT_SEMI_BOLD
+            } else {
+                DWRITE_FONT_WEIGHT_MEDIUM
+            },
+            if selected { p.p.accent_text } else { p.p.text },
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
         );
         p.hotspots.push(Hotspot {
-            x: panel_x + pad,
+            x: cursor_ix,
             y: iy,
-            w: panel_w - pad * 2.0,
+            w: cursor_iw,
             h: item_h,
             action: Action::SelectMonitor(0),
             track: None,
@@ -4432,7 +4405,7 @@ fn draw_monitor_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
 
     for (i, m) in monitors.iter().enumerate() {
         let ix = panel_x + pad;
-        let iy = panel_y + pad + i as f32 * item_h;
+        let iy = panel_y + pad + (i + 1) as f32 * item_h;
         let iw = panel_w - pad * 2.0;
         let action = Action::SelectMonitor(i);
         let selected = selected_idx == Some(i);
@@ -5503,6 +5476,9 @@ fn source_label(lang: Lang, source: UpdateSource) -> &'static str {
 }
 
 fn monitor_label(lang: Lang, cfg: &Config, monitors: &[MonitorDescriptor]) -> String {
+    if cfg.osd.monitor.eq_ignore_ascii_case("cursor") {
+        return t(lang, "osd.monitor_cursor").to_string();
+    }
     match selected_monitor_index(cfg, monitors) {
         Some(i) => tf(lang, "osd.monitor_n", &[("n", &(i + 1).to_string())]),
         None => tf(lang, "osd.monitor_n", &[("n", "1")]),
@@ -5756,6 +5732,13 @@ fn describe_action(action: Action, state: &ViewState<'_>, h: &Hotspot) -> Option
                 a11y_item(action, &name, &help, selected_idx == Some(i), h)
             }
         }
+        Action::SelectMonitorCursor => a11y_item(
+            action,
+            t(lang, "osd.monitor_cursor"),
+            "",
+            cfg.osd.monitor.eq_ignore_ascii_case("cursor"),
+            h,
+        ),
         Action::TogglePositionMenu => {
             let label = match active_position_preset(cfg, state.monitors) {
                 Some(preset) => t(lang, preset.key()),
@@ -5841,6 +5824,7 @@ pub fn paint_settings(
     ctx: &ID2D1DeviceContext,
     dwrite: &IDWriteFactory,
     state: &ViewState<'_>,
+    preview_glass: Option<&PreviewGlass>,
 ) -> PaintOutput {
     let mut p = Painter {
         ctx,
@@ -5857,6 +5841,7 @@ pub fn paint_settings(
             .font_size
             .clamp(FONT_SIZE_MIN, FONT_SIZE_MAX) as f32
             / BODY_FONT_BASE_DP,
+        preview_glass,
     };
     if state.high_contrast.is_some() {
         // High contrast: an opaque system-colour backdrop replaces the DWM

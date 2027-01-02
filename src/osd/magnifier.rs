@@ -147,7 +147,7 @@ impl MagnifierHost {
             };
             let source_ok = MagSetWindowSource(self.hwnd, source).as_bool();
             if !source_ok {
-                crate::platform::log_line("液态玻璃背景采样失败（MagSetWindowSource）");
+                crate::platform::log_warn("液态玻璃背景采样失败（MagSetWindowSource）");
             }
             filters_ok && transform_ok && source_ok
         }
@@ -170,7 +170,7 @@ impl MagnifierHost {
             .as_bool()
         };
         if !ok {
-            crate::platform::log_line("液态玻璃背景采样失败（MagSetWindowFilterList）");
+            crate::platform::log_warn("液态玻璃背景采样失败（MagSetWindowFilterList）");
         }
         ok
     }

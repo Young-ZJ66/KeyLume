@@ -340,9 +340,15 @@ impl Config {
         }
 
         let trimmed_monitor = self.osd.monitor.trim().to_string();
-        let normalized_monitor = match trimmed_monitor.as_str() {
-            "foreground" | "primary" | "cursor" => String::new(),
-            _ => trimmed_monitor.chars().take(64).collect(),
+        let normalized_monitor = if trimmed_monitor.eq_ignore_ascii_case("cursor") {
+            "cursor".to_string()
+        } else if trimmed_monitor.is_empty()
+            || trimmed_monitor.eq_ignore_ascii_case("foreground")
+            || trimmed_monitor.eq_ignore_ascii_case("primary")
+        {
+            String::new()
+        } else {
+            trimmed_monitor.chars().take(64).collect()
         };
         if self.osd.monitor != normalized_monitor {
             fixed.push("osd.monitor -> normalized".to_string());
@@ -355,5 +361,30 @@ impl Config {
         }
 
         fixed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_preserves_follow_cursor_monitor_and_normalizes_aliases() {
+        let mut cfg = Config::default();
+        cfg.osd.monitor = " Cursor ".to_string();
+        let fixed = cfg.sanitize();
+        assert_eq!(cfg.osd.monitor, "cursor");
+        assert!(fixed.iter().any(|f| f.contains("osd.monitor")));
+        // Already canonical values are not rewritten or reported.
+        assert!(cfg.sanitize().is_empty());
+        cfg.osd.monitor = "foreground".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.osd.monitor, "");
+        cfg.osd.monitor = "primary".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.osd.monitor, "");
+        cfg.osd.monitor = "\\\\.\\DISPLAY2".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.osd.monitor, "\\\\.\\DISPLAY2");
     }
 }

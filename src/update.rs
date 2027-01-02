@@ -1218,8 +1218,9 @@ pub fn maybe_run_portable_apply() -> Option<i32> {
 
 fn run_portable_apply(args: &[String]) -> i32 {
     let log = |msg: &str| crate::platform::log_line(&format!("[portable-update] {msg}"));
+    let warn = |msg: &str| crate::platform::log_warn(&format!("[portable-update] {msg}"));
     if args.len() < 6 {
-        log("参数不足");
+        warn("参数不足");
         return 2;
     }
     let staging = PathBuf::from(&args[0]);
@@ -1231,7 +1232,7 @@ fn run_portable_apply(args: &[String]) -> i32 {
     let staged_exe = staging.join("keylume.exe");
     let exe_path = app_dir.join("keylume.exe");
     if !staged_exe.is_file() || !app_dir.is_dir() {
-        log("暂存程序或目标目录不存在");
+        warn("暂存程序或目标目录不存在");
         return 2;
     }
     // Keep the backup on the same volume as the app so renaming the running
@@ -1242,7 +1243,7 @@ fn run_portable_apply(args: &[String]) -> i32 {
         old_pid
     ));
     if fs::create_dir_all(&backup_dir).is_err() {
-        log("创建备份目录失败");
+        warn("创建备份目录失败");
         return 2;
     }
     let backup_exe = backup_dir.join("keylume.exe");
@@ -1255,13 +1256,13 @@ fn run_portable_apply(args: &[String]) -> i32 {
             }
             Err(_) if attempt < 149 => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => {
-                log(&format!("等待旧版本退出失败: {e}"));
+                warn(&format!("等待旧版本退出失败: {e}"));
                 return 1;
             }
         }
     }
     if !moved {
-        log("等待旧版本退出超时");
+        warn("等待旧版本退出超时");
         return 1;
     }
     for name in ["README.md", "LICENSE", "portable.flag"] {
@@ -1288,14 +1289,14 @@ fn run_portable_apply(args: &[String]) -> i32 {
         1
     };
     if let Err(e) = fs::copy(&staged_exe, &exe_path) {
-        log(&format!("复制新主程序失败: {e}"));
+        warn(&format!("复制新主程序失败: {e}"));
         return failed(&rollback);
     }
     for name in ["README.md", "LICENSE"] {
         let src = staging.join(name);
         if src.is_file() {
             if let Err(e) = fs::copy(&src, app_dir.join(name)) {
-                log(&format!("复制 {name} 失败: {e}"));
+                warn(&format!("复制 {name} 失败: {e}"));
                 return failed(&rollback);
             }
         }
@@ -1307,7 +1308,7 @@ fn run_portable_apply(args: &[String]) -> i32 {
         }
     }
     if !exe_path.is_file() {
-        log("替换后的主程序不存在");
+        warn("替换后的主程序不存在");
         return failed(&rollback);
     }
     log("便携版替换完成");
@@ -1315,7 +1316,7 @@ fn run_portable_apply(args: &[String]) -> i32 {
         if let Err(e) =
             crate::platform::launch_target_after_update(&exe_path, run_as_admin, open_settings)
         {
-            log(&format!("启动新版本失败，正在回滚: {e}"));
+            warn(&format!("启动新版本失败，正在回滚: {e}"));
             return failed(&rollback);
         }
     }

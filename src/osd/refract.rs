@@ -235,6 +235,10 @@ pub struct RegionLuma {
     /// cannot flip the ink polarity while a genuinely split backdrop still
     /// stays on light ink.
     pub median: f32,
+    /// Lower/upper quartile of the sampled grid: the contrast fallback
+    /// compares the two ink candidates over the worst quarter of samples.
+    pub q25: f32,
+    pub q75: f32,
 }
 
 impl RegionLuma {
@@ -254,13 +258,31 @@ impl RegionLuma {
         } else {
             0.0
         };
+        let q25 = if self.q25.is_finite() {
+            self.q25.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let q75 = if self.q75.is_finite() {
+            self.q75.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         if min <= max {
-            Self { min, max, median }
+            Self {
+                min,
+                max,
+                median,
+                q25,
+                q75,
+            }
         } else {
             Self {
                 min: max,
                 max: min,
                 median,
+                q25,
+                q75,
             }
         }
     }
@@ -283,6 +305,8 @@ impl BackdropLuma {
             min,
             max,
             median: min,
+            q25: min,
+            q75: max,
         };
         Self {
             glyph: range,
@@ -358,14 +382,9 @@ pub fn adaptive_scrim_alpha(light_theme: bool, on: bool, backdrop: &BackdropLuma
     alpha.min(max_alpha)
 }
 
-/// Dark ink is only used when the typical (lower-median) luminance of the
-/// main glyph region is clearly light. These are linear-light luminance
-/// thresholds (about sRGB 60% gray for the midpoint), biased toward light ink
-/// on medium, saturated or moody scenes.
-pub const DARK_INK_MIN_MID_LUMA: f32 = 0.32;
-/// Margin that keeps the polarity stable instead of oscillating when the
-/// backdrop hovers around the switch boundary.
-pub const INK_SWITCH_HYSTERESIS: f32 = 0.04;
+/// Relative contrast margin that keeps the polarity stable instead of
+/// oscillating when the two ink candidates are nearly tied on a mixed scene.
+pub const INK_CONTRAST_HYSTERESIS: f32 = 0.08;
 
 /// Returns the veil alpha required by dark ink (light theme) and light ink
 /// (dark theme) for the same backdrop and displayed state.
@@ -384,27 +403,44 @@ pub fn choose_dark_ink(backdrop: &BackdropLuma, _theme_light: bool, _on: bool) -
     choose_dark_ink_tracked(backdrop, _theme_light, _on, None)
 }
 
-/// Hysteresis-aware ink choice used by the renderer. Dark ink needs a clearly
-/// light main glyph backdrop: the lower median (the majority of sampled
-/// points) of the glyph region must stay above the threshold. A taskbar
-/// thumbnail preview or other transient topmost surface can cover the lower
-/// footer row (and the top-right status dot) first; those regions must not
-/// veto dark ink while the large lettering still sits on a bright app
-/// backdrop. The glyph's majority rule also keeps genuinely dark, mid-tone
-/// or split scenes on light ink. Once chosen, dark ink holds until the glyph
-/// luminance drops below the lower hysteresis edge.
+fn contrast_score(ink: [f32; 4], bg_luma: f32, required: f32) -> f32 {
+    ink_contrast_over_luma(ink, bg_luma) / required
+}
+
+fn candidate_scores(backdrop: &BackdropLuma, on: bool) -> (f32, f32) {
+    let glyph = backdrop.glyph.sanitized();
+    // The large glyph region decides the polarity: transient topmost windows
+    // (taskbar previews, notifications) cover the footer and status dot first
+    // and must not veto ink that is clearly safer for the main lettering.
+    let score = |light_theme: bool, bg_glyph: f32| -> f32 {
+        let lettering = crate::osd::paint::text_colors(light_theme, on);
+        contrast_score(color_components(lettering.glyph), bg_glyph, GLYPH_CONTRAST)
+    };
+    // Dark ink is limited by the darkest quarter of the backdrop; light ink
+    // is limited by the brightest quarter.
+    let dark = score(true, glyph.q25);
+    let light = score(false, glyph.q75);
+    (dark, light)
+}
+
+/// Hysteresis-aware ink choice used by the renderer. Both candidate palettes
+/// are scored by their WCAG contrast over the worst quarter of the sampled
+/// backdrop in the glyph, footer and status-dot regions; the safer candidate
+/// wins. `previous` adds a relative hysteresis margin so a mixed backdrop
+/// hovering near the tie point does not flicker between ink polarities.
 pub fn choose_dark_ink_tracked(
     backdrop: &BackdropLuma,
     _theme_light: bool,
-    _on: bool,
+    on: bool,
     previous: Option<bool>,
 ) -> bool {
-    let typical = backdrop.glyph.sanitized().median;
-    match previous {
-        Some(true) => typical >= DARK_INK_MIN_MID_LUMA - INK_SWITCH_HYSTERESIS,
-        Some(false) => typical >= DARK_INK_MIN_MID_LUMA + INK_SWITCH_HYSTERESIS,
-        None => typical >= DARK_INK_MIN_MID_LUMA,
-    }
+    let (dark, light) = candidate_scores(backdrop, on);
+    let margin = match previous {
+        Some(true) => 1.0 - INK_CONTRAST_HYSTERESIS,
+        Some(false) => 1.0 + INK_CONTRAST_HYSTERESIS,
+        None => 1.0 + INK_CONTRAST_HYSTERESIS,
+    };
+    dark >= light * margin
 }
 
 /// Summarises linear luminances sampled on one region grid. The lower median
@@ -413,11 +449,27 @@ fn summarize_region(mut samples: Vec<f32>) -> RegionLuma {
     let min = samples.iter().copied().fold(1.0_f32, f32::min);
     let max = samples.iter().copied().fold(0.0_f32, f32::max);
     samples.sort_by(|a, b| a.total_cmp(b));
+    let len = samples.len();
     let median = samples
-        .get(samples.len().saturating_sub(1) / 2)
+        .get(len.saturating_sub(1) / 2)
         .copied()
         .unwrap_or(0.0);
-    RegionLuma { min, max, median }.sanitized()
+    let q25 = samples
+        .get((len.saturating_sub(1)) / 4)
+        .copied()
+        .unwrap_or(0.0);
+    let q75 = samples
+        .get(len.saturating_sub(1) - (len.saturating_sub(1)) / 4)
+        .copied()
+        .unwrap_or(0.0);
+    RegionLuma {
+        min,
+        max,
+        median,
+        q25,
+        q75,
+    }
+    .sanitized()
 }
 
 /// Linear-light RGB to display sRGB for CPU previews of the shader scrim.
@@ -581,6 +633,9 @@ cbuffer Params : register(b0) {
     // x = sweep position (-1..1), y = sweep strength (0..1),
     // zw = light direction pointing toward the key light (screen space).
     float4 spec;
+    // x = state-change pulse squeeze (signed spring dip), y = pointer speed
+    // energy driving the specular highlight, zw reserved.
+    float4 motion;
 };
 
 struct VSOut {
@@ -718,11 +773,14 @@ float4 main(VSOut i) : SV_Target {
     float2 bend = nrm * bendWeight * cornerGain;
     // During the liquid morph the whole lens breathes: the refraction reach
     // swells slightly while the key-change sweep is active, then settles.
-    float morphLift = 1.0 + 0.20 * spec.y;
+    // A state-change spring pulse squeezes and rebounds the same edge lens.
+    float pulse = clamp(motion.x, -0.9, 1.0);
+    float energy = saturate(motion.y);
+    float morphLift = 1.0 + 0.20 * spec.y + 0.26 * pulse;
     // Dispersion intensifies toward the curved rim where the lens bends
     // hardest and fades to an achromatic centre. It stays a hairline colour
     // edge, not a rainbow outline.
-    float extra = ca_px * 0.5 * (1.0 + 1.10 * bendWeight);
+    float extra = ca_px * 0.5 * (1.0 + 1.10 * bendWeight) * (1.0 + 0.30 * energy);
     float2 shiftR = bend * max(refract_px + extra, 0.0) * morphLift;
     float2 shiftG = bend * max(refract_px, 0.0) * morphLift;
     float2 shiftB = bend * max(refract_px - extra, 0.0) * morphLift;
@@ -837,8 +895,9 @@ float4 main(VSOut i) : SV_Target {
     float ndl = saturate(dot(nrm, lightDir));
     float ndlBounce = saturate(dot(nrm, -lightDir));
     float cornerLift = 1.0 + 0.35 * corner;
-    float keyRim = (pow(ndl, 2.6) * rimSharp * 0.52 + pow(ndl, 1.8) * rimSoft * 0.045) * cornerLift;
-    float bounceRim = pow(ndlBounce, 3.0) * rimSharp * 0.13;
+    float energyBoost = 1.0 + 0.55 * energy + 0.25 * max(pulse, 0.0);
+    float keyRim = (pow(ndl, 2.6) * rimSharp * 0.52 + pow(ndl, 1.8) * rimSoft * 0.045) * cornerLift * energyBoost;
+    float bounceRim = pow(ndlBounce, 3.0) * rimSharp * 0.13 * (1.0 + 0.35 * energy);
     float bevel = saturate(dot(nrm, float2(0.55, 0.84))) * rimSoft * 0.075;
     rgb *= (1.0 - bevel);
     rgb = saturate(rgb + keyRim * keyColor + bounceRim * bounceColor);
@@ -849,7 +908,7 @@ float4 main(VSOut i) : SV_Target {
         float2 localN = local / halfBox;
         float coord = dot(localN, normalize(float2(0.78, 0.62)));
         float band = exp(-pow((coord - spec.x) / 0.24, 2.0));
-        float glint = band * spec.y * (0.08 + 0.24 * rimBand);
+        float glint = band * spec.y * (0.08 + 0.24 * rimBand) * (1.0 + 0.50 * energy);
         rgb = saturate(rgb + glint * glintColor);
     }
     rgb *= mask;
@@ -958,6 +1017,8 @@ struct ShaderParams {
     adapt_params: [f32; 4],
     /// x = sweep position, y = sweep strength, zw = light direction.
     spec: [f32; 4],
+    /// x = state-change pulse, y = pointer speed energy, zw reserved.
+    motion: [f32; 4],
 }
 
 #[repr(C)]
@@ -2223,6 +2284,7 @@ impl RefractionPipeline {
         on: bool,
         adaptive: bool,
         spec: [f32; 4],
+        motion: [f32; 4],
     ) -> Result<(), String> {
         let sigma_src = blur_sigma_px(blur_percent, px_scale);
         let use_blur = sigma_src > 0.05;
@@ -2331,6 +2393,7 @@ impl RefractionPipeline {
                 ],
                 adapt_params: [mode, 0.0, 0.0, 0.0],
                 spec,
+                motion,
             };
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             context
@@ -2419,6 +2482,7 @@ impl RefractionPipeline {
         on: bool,
         spec: [f32; 4],
         adaptive: bool,
+        motion: [f32; 4],
     ) -> Result<POINT, String> {
         unsafe {
             let mut offset = POINT::default();
@@ -2450,6 +2514,7 @@ impl RefractionPipeline {
                 on,
                 adaptive,
                 spec,
+                motion,
             )?;
             surface
                 .EndDraw()
@@ -2477,6 +2542,44 @@ impl RefractionPipeline {
         light_theme: bool,
         on: bool,
         adaptive: bool,
+    ) -> Result<ID3D11Texture2D, String> {
+        self.render_offscreen_ex(
+            device,
+            context,
+            srv,
+            width,
+            height,
+            px_scale,
+            blur_percent,
+            src_size,
+            src_offset,
+            src_scale,
+            light_theme,
+            on,
+            adaptive,
+            [0.0, 0.0, 0.0, 0.0],
+        )
+    }
+
+    /// Offscreen variant with explicit motion, used by
+    /// GPU probes and by the settings page's live refraction preview.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_offscreen_ex(
+        &self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        srv: &ID3D11ShaderResourceView,
+        width: u32,
+        height: u32,
+        px_scale: f32,
+        blur_percent: u32,
+        src_size: (u32, u32),
+        src_offset: (f32, f32),
+        src_scale: (f32, f32),
+        light_theme: bool,
+        on: bool,
+        adaptive: bool,
+        motion: [f32; 4],
     ) -> Result<ID3D11Texture2D, String> {
         unsafe {
             let desc = D3D11_TEXTURE2D_DESC {
@@ -2521,6 +2624,7 @@ impl RefractionPipeline {
                 on,
                 adaptive,
                 [0.0, 0.0, DEFAULT_LIGHT_DIR[0], DEFAULT_LIGHT_DIR[1]],
+                motion,
             )?;
             Ok(texture)
         }
@@ -2696,6 +2800,8 @@ mod tests {
             min: 0.05,
             max: 0.95,
             median: 0.5,
+            q25: 0.05,
+            q75: 0.95,
         };
         let veil = adaptive_scrim_alpha(true, true, &mixed);
         assert!(
@@ -2713,16 +2819,22 @@ mod tests {
                 min: f32::NAN,
                 max: f32::NAN,
                 median: f32::NAN,
+                q25: f32::NAN,
+                q75: f32::NAN,
             },
             footer: RegionLuma {
                 min: 0.0,
                 max: 1.0,
                 median: 0.5,
+                q25: 0.0,
+                q75: 1.0,
             },
             dot: RegionLuma {
                 min: 0.5,
                 max: 0.5,
                 median: 0.5,
+                q25: 0.5,
+                q75: 0.5,
             },
         };
         let alpha = adaptive_scrim_alpha(false, true, &nan);
@@ -2740,19 +2852,43 @@ mod tests {
         assert!(!choose_dark_ink(&black, true, true));
         assert!(!choose_dark_ink(&black, false, true));
 
-        // Mid-tone scenes (linear 0.216 ≈ sRGB 50% gray) now use light ink:
-        // dark text on a non-light backdrop was the reported regression.
-        let mid = BackdropLuma::uniform(0.216);
-        assert!(!choose_dark_ink(&mid, true, true));
-        assert!(!choose_dark_ink(&mid, false, true));
-
-        // Bright scenes cross over to dark ink once they are comfortably
-        // above the light threshold, with hysteresis in between.
+        // Dim scenes keep light ink; bright scenes switch to dark ink.
+        let dim = BackdropLuma::uniform(0.10);
+        assert!(!choose_dark_ink(&dim, true, true));
+        assert!(!choose_dark_ink(&dim, false, true));
         let bright = BackdropLuma::uniform(0.40);
         assert!(choose_dark_ink(&bright, false, false));
-        let band = BackdropLuma::uniform(DARK_INK_MIN_MID_LUMA);
-        assert!(choose_dark_ink_tracked(&band, false, true, None));
+
+        // Near the tie point hysteresis keeps the previous polarity instead
+        // of flickering on a mixed scene.
+        let mut band = BackdropLuma::uniform(0.19);
+        let (dark, light) = candidate_scores(&band, true);
+        assert!(dark > light && dark < light * (1.0 + INK_CONTRAST_HYSTERESIS));
+        assert!(!choose_dark_ink_tracked(&band, false, true, None));
+        assert!(choose_dark_ink_tracked(&band, false, true, Some(true)));
         assert!(!choose_dark_ink_tracked(&band, false, true, Some(false)));
+
+        // A mixed backdrop is judged on its worst quarter: a dark patch under
+        // the glyph (q25) makes dark ink unsafe even when the median is bright
+        // (q75 high), so the safer light ink wins.
+        band.glyph = RegionLuma {
+            min: 0.02,
+            max: 0.60,
+            median: 0.30,
+            q25: 0.02,
+            q75: 0.45,
+        };
+        assert!(!choose_dark_ink(&band, true, true));
+        // Conversely a bright worst quarter keeps dark ink on a speckled dark
+        // backdrop where the median would have looked dim.
+        band.glyph = RegionLuma {
+            min: 0.05,
+            max: 0.95,
+            median: 0.32,
+            q25: 0.45,
+            q75: 0.80,
+        };
+        assert!(choose_dark_ink(&band, false, false));
 
         // A taskbar thumbnail preview overlapping part of the card darkens
         // only a minority of the glyph/footer samples: min drops, but the
@@ -2763,11 +2899,15 @@ mod tests {
             min: 0.037,
             max: 1.0,
             median: 1.0,
+            q25: 1.0,
+            q75: 1.0,
         };
         partially_occluded.footer = RegionLuma {
             min: 0.024,
             max: 1.0,
             median: 1.0,
+            q25: 1.0,
+            q75: 1.0,
         };
         assert!(choose_dark_ink(&partially_occluded, true, true));
         assert!(choose_dark_ink_tracked(
@@ -2785,11 +2925,15 @@ mod tests {
             min: 0.082,
             max: 0.888,
             median: 0.523,
+            q25: 0.40,
+            q75: 0.72,
         };
         preview_scene.footer = RegionLuma {
             min: 0.078,
             max: 0.651,
             median: 0.178,
+            q25: 0.10,
+            q75: 0.30,
         };
         assert!(choose_dark_ink(&preview_scene, true, true));
         assert!(choose_dark_ink_tracked(
@@ -2806,6 +2950,8 @@ mod tests {
             min: 0.024,
             max: 1.0,
             median: 0.03,
+            q25: 0.03,
+            q75: 0.03,
         };
         assert!(choose_dark_ink(&footer_covered, true, true));
         assert!(choose_dark_ink_tracked(
@@ -2823,6 +2969,8 @@ mod tests {
             min: 0.024,
             max: 1.0,
             median: 0.03,
+            q25: 0.03,
+            q75: 0.03,
         };
         assert!(!choose_dark_ink(&glyph_covered, true, true));
         assert!(!choose_dark_ink_tracked(
@@ -2841,6 +2989,8 @@ mod tests {
             min: 0.038,
             max: 0.043,
             median: 0.04,
+            q25: 0.038,
+            q75: 0.043,
         };
         assert!(choose_dark_ink(&occluded_corner, true, true));
         assert!(choose_dark_ink_tracked(
@@ -2866,6 +3016,8 @@ mod tests {
         assert_eq!(glyph.min, 0.037);
         assert_eq!(glyph.max, 1.0);
         assert_eq!(glyph.median, 1.0);
+        assert_eq!(glyph.q25, 1.0);
+        assert_eq!(glyph.q75, 1.0);
 
         // 9x3 footer grid: 18 bright visible samples and 9 dark occluder
         // samples that were not skipped.
@@ -2875,6 +3027,9 @@ mod tests {
         assert_eq!(footer.min, 0.024);
         assert_eq!(footer.max, 1.0);
         assert_eq!(footer.median, 1.0);
+        // 9 of 27 footer samples are dark, so the worst quarter includes one.
+        assert_eq!(footer.q25, 0.024);
+        assert_eq!(footer.q75, 1.0);
 
         // An even split is not a bright background: the lower median is dark.
         let mut split = vec![1.0_f32; 10];
@@ -2883,6 +3038,8 @@ mod tests {
         assert_eq!(split.min, 0.01);
         assert_eq!(split.max, 1.0);
         assert_eq!(split.median, 0.01);
+        assert_eq!(split.q25, 0.01);
+        assert_eq!(split.q75, 1.0);
     }
 
     #[test]
@@ -3075,9 +3232,21 @@ mod tests {
                 light_theme: bool,
                 adaptive: bool,
             ) -> Image {
+                self.render_ex(srv, blur_percent, light_theme, adaptive, [0.0; 4])
+            }
+
+            #[allow(clippy::too_many_arguments)]
+            fn render_ex(
+                &self,
+                srv: &ID3D11ShaderResourceView,
+                blur_percent: u32,
+                light_theme: bool,
+                adaptive: bool,
+                motion: [f32; 4],
+            ) -> Image {
                 let rendered = self
                     .pipeline
-                    .render_offscreen(
+                    .render_offscreen_ex(
                         &self.device,
                         &self.context,
                         srv,
@@ -3091,6 +3260,7 @@ mod tests {
                         light_theme,
                         true,
                         adaptive,
+                        motion,
                     )
                     .expect("GPU 折射管线渲染失败");
                 unsafe {
@@ -3407,6 +3577,56 @@ mod tests {
             assert!(
                 rim_retained < 0.08,
                 "rim is clearer than frosted glass should be: {rim_retained} ({rim_frost} / {rim_sharp})"
+            );
+        }
+
+        #[test]
+        fn gpu_motion_energy_brightens_rim_and_pulse_squeezes_lens() {
+            let gpu = Gpu::new();
+            let flat = gpu.source(padded_source(|_, _| [170, 170, 170]));
+            let rest = gpu.render_ex(&flat, 0, false, false, [0.0; 4]);
+            let energized = gpu.render_ex(&flat, 0, false, false, [0.0, 1.0, 0.0, 0.0]);
+            // Probe just inside the top-left corner where the squircle normal
+            // aligns with the default key light and the specular rim is strong.
+            let rest_rim = rest.luma(12, 12);
+            let energy_rim = energized.luma(12, 12);
+            assert!(
+                energy_rim > rest_rim + 0.01,
+                "pointer energy did not brighten the key-lit rim: {rest_rim} -> {energy_rim}"
+            );
+
+            // The state-change pulse squeezes the edge lens: with a hard
+            // outside stripe the refracted rim peak must move between the
+            // rest pose and the squeeze/rebound frames.
+            let stripes = gpu.source(padded_source(|x, _| {
+                if (x / 3) % 2 == 0 {
+                    [245, 245, 245]
+                } else {
+                    [18, 26, 40]
+                }
+            }));
+            let rest_lens = gpu.render_ex(&stripes, 0, false, false, [0.0; 4]);
+            let squeezed = gpu.render_ex(&stripes, 0, false, false, [0.8, 0.0, 0.0, 0.0]);
+            let rebound = gpu.render_ex(&stripes, 0, false, false, [-0.4, 0.0, 0.0, 0.0]);
+            let diff = |a: &Image, b: &Image| -> f32 {
+                let mut max = 0.0_f32;
+                for y in 0..H {
+                    for x in 0..W {
+                        let (pa, pb) = (a.pixel(x, y), b.pixel(x, y));
+                        for c in 0..3 {
+                            max = max.max((pa[c] as f32 - pb[c] as f32).abs());
+                        }
+                    }
+                }
+                max
+            };
+            assert!(
+                diff(&rest_lens, &squeezed) > 8.0,
+                "pulse squeeze did not change the lens output"
+            );
+            assert!(
+                diff(&rest_lens, &rebound) > 4.0,
+                "pulse rebound did not change the lens output"
             );
         }
     }

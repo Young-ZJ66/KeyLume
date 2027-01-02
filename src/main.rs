@@ -5,7 +5,7 @@ use std::time::Duration;
 use keylume::app::{notify_existing_instance, App};
 use keylume::config::run_as_admin_requested;
 use keylume::platform::{
-    acquire_single_instance, is_process_elevated, launch_elevated_self, log_line,
+    acquire_single_instance, is_process_elevated, launch_elevated_self, log_error, log_warn,
 };
 
 fn main() {
@@ -19,7 +19,7 @@ fn main() {
     if !elevated_restart && !is_process_elevated() && run_as_admin_requested() {
         match launch_elevated_self() {
             Ok(()) => return,
-            Err(err) => log_line(&format!("自动提权启动失败: {err}")),
+            Err(err) => log_error(&format!("自动提权启动失败: {err}")),
         }
     }
 
@@ -36,7 +36,7 @@ fn main() {
         match acquired {
             Some(instance) => instance,
             None => {
-                log_line("等待旧实例退出超时，尝试唤醒现有实例");
+                log_warn("等待旧实例退出超时，尝试唤醒现有实例");
                 notify_existing_instance();
                 return;
             }
@@ -58,7 +58,7 @@ fn main() {
             std::process::exit(code);
         }
         Err(err) => {
-            log_line(&format!("KeyLume 启动失败: {err}"));
+            log_error(&format!("KeyLume 启动失败: {err}"));
         }
     }
 }

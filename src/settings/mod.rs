@@ -25,8 +25,10 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_9_3,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11ShaderResourceView,
+    ID3D11Texture2D, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION,
+    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_IMMUTABLE, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionSurface, IDCompositionTarget,
@@ -41,7 +43,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGISurface};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient, ValidateRect};
@@ -86,15 +88,16 @@ use crate::config::{
 };
 use crate::i18n::{t, Lang};
 use crate::input::LockKey;
+use crate::osd::refract::{capture_padding_px, RefractionPipeline};
 use crate::platform::{
-    is_process_elevated, list_monitors, log_line, module_instance, open_url, system_theme_is_light,
-    trim_working_set, MonitorDescriptor,
+    is_process_elevated, list_monitors, log_error, log_warn, module_instance, open_url,
+    system_theme_is_light, trim_working_set, MonitorDescriptor,
 };
 use crate::update::UpdateStatus;
 use view::{
     colorref_to_d2d, scroll_bar_metrics, title_buttons, A11yNode, Action, FocusTarget,
-    HighContrastColors, Hotspot, Page, PaintOutput, SliderKind, ToggleAnim, ViewState, TITLE_H,
-    TOGGLE_COUNT, WINDOW_H, WINDOW_W,
+    HighContrastColors, Hotspot, Page, PaintOutput, PreviewGlass, SliderKind, ToggleAnim,
+    ViewState, TITLE_H, TOGGLE_COUNT, WINDOW_H, WINDOW_W,
 };
 
 const CLASS_NAME: PCWSTR = w!("KeyLume.Settings");
@@ -154,6 +157,156 @@ fn create_d3d() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     Err(format!("设置窗口 D3D11 初始化失败: {last_error}"))
 }
 
+#[derive(Clone, PartialEq)]
+struct PreviewKey {
+    light: bool,
+    key: LockKey,
+    on: bool,
+    blur_percent: u32,
+    lang: Lang,
+    width_px: u32,
+    height_px: u32,
+    px_scale_bits: u32,
+    ui_scale_bits: u32,
+    stage_w_px: u32,
+    stage_h_px: u32,
+}
+
+/// Logical edge of one cell in the preview backdrop grid. The mini OSD card
+/// spans about six cells, so straight rulings visibly bend through the lens
+/// rim while the frost blur melts them together.
+pub(super) const PREVIEW_GRID_CELL_DP: f32 = 16.0;
+/// Logical width of the ruling drawn on the cell boundaries.
+pub(super) const PREVIEW_GRID_LINE_DP: f32 = 1.0;
+
+// Two-tone checkerboard: even cells stay neutral, odd cells cycle through six
+// vivid hues. Straight high-contrast edges plus colour boundaries reveal the
+// lens refraction, chromatic dispersion, blur and rim highlights at once.
+const GRID_LIGHT_BASE: [u8; 3] = [244, 248, 255];
+const GRID_LIGHT_TILES: [[u8; 3]; 6] = [
+    [255, 138, 101],
+    [255, 202, 92],
+    [79, 209, 181],
+    [90, 184, 255],
+    [167, 139, 250],
+    [255, 143, 191],
+];
+const GRID_LIGHT_LINE: ([u8; 3], f32) = ([24, 52, 92], 0.28);
+const GRID_DARK_BASE: [u8; 3] = [10, 18, 30];
+const GRID_DARK_TILES: [[u8; 3]; 6] = [
+    [150, 62, 50],
+    [138, 96, 36],
+    [20, 104, 92],
+    [36, 92, 150],
+    [82, 66, 160],
+    [138, 60, 104],
+];
+const GRID_DARK_LINE: ([u8; 3], f32) = ([196, 226, 255], 0.24);
+
+fn rgb_unit(rgb: [u8; 3]) -> [f32; 3] {
+    [
+        rgb[0] as f32 / 255.0,
+        rgb[1] as f32 / 255.0,
+        rgb[2] as f32 / 255.0,
+    ]
+}
+
+/// Straight-alpha sRGB colour of one preview grid cell. Shared by the D2D
+/// stage painter and the CPU backdrop sampler so the refraction texture bends
+/// exactly the grid visible behind the card.
+pub(super) fn preview_grid_tile_color(light: bool, col: i32, row: i32) -> [f32; 4] {
+    let (base, tiles) = if light {
+        (GRID_LIGHT_BASE, &GRID_LIGHT_TILES)
+    } else {
+        (GRID_DARK_BASE, &GRID_DARK_TILES)
+    };
+    let rgb = if (col + row).rem_euclid(2) == 0 {
+        base
+    } else {
+        tiles[(col + row * 2).rem_euclid(tiles.len() as i32) as usize]
+    };
+    let [r, g, b] = rgb_unit(rgb);
+    [r, g, b, 1.0]
+}
+
+pub(super) fn preview_grid_line_color(light: bool) -> [f32; 4] {
+    let (rgb, alpha) = if light {
+        GRID_LIGHT_LINE
+    } else {
+        GRID_DARK_LINE
+    };
+    let [r, g, b] = rgb_unit(rgb);
+    [r, g, b, alpha]
+}
+
+/// CPU mirror of the D2D preview grid for the refraction source texture.
+/// `local_x`/`local_y` are physical pixels from the stage's top-left corner,
+/// `cell_px` the physical cell edge and `line_px` the ruling width.
+fn preview_grid_sample(
+    light: bool,
+    local_x: f32,
+    local_y: f32,
+    cell_px: f32,
+    line_px: f32,
+) -> [f32; 4] {
+    let cell = cell_px.max(1.0);
+    let col = (local_x / cell).floor() as i32;
+    let row = (local_y / cell).floor() as i32;
+    let tile = preview_grid_tile_color(light, col, row);
+    let half = line_px.max(0.0) * 0.5;
+    if half <= 0.0 {
+        return tile;
+    }
+    // Pixel-footprint coverage of the sample against one ruling.
+    let cover = |offset: f32| -> f32 {
+        let dist = offset.min(cell - offset).max(0.0);
+        (half + 0.5 - dist).clamp(0.0, (2.0 * half).min(1.0))
+    };
+    let line = preview_grid_line_color(light);
+    let a = line[3] * cover(local_x - col as f32 * cell);
+    let b = line[3] * cover(local_y - row as f32 * cell);
+    let alpha = 1.0 - (1.0 - a) * (1.0 - b);
+    if alpha <= 0.0 {
+        return tile;
+    }
+    [
+        tile[0] + (line[0] - tile[0]) * alpha,
+        tile[1] + (line[1] - tile[1]) * alpha,
+        tile[2] + (line[2] - tile[2]) * alpha,
+        1.0,
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_sample_pixels(
+    light: bool,
+    stage_w: f32,
+    stage_h: f32,
+    card_w: u32,
+    card_h: u32,
+    pad: u32,
+    cell_px: f32,
+    line_px: f32,
+) -> (u32, u32, Vec<u8>) {
+    let width = card_w + pad * 2;
+    let height = card_h + pad * 2;
+    let origin_x = stage_w * 0.5 - card_w as f32 * 0.5 - pad as f32;
+    let origin_y = stage_h * 0.5 - card_h as f32 * 0.5 - pad as f32;
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let local_x = origin_x + x as f32 + 0.5;
+            let local_y = origin_y + y as f32 + 0.5;
+            let color = preview_grid_sample(light, local_x, local_y, cell_px, line_px);
+            let idx = ((y * width + x) * 4) as usize;
+            pixels[idx] = (color[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels[idx + 1] = (color[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels[idx + 2] = (color[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels[idx + 3] = 255;
+        }
+    }
+    (width, height, pixels)
+}
 struct SettingsGfx {
     _d3d_device: ID3D11Device,
     _d3d_context: ID3D11DeviceContext,
@@ -166,6 +319,9 @@ struct SettingsGfx {
     surface: Option<IDCompositionSurface>,
     surface_w: u32,
     surface_h: u32,
+    preview_pipeline: Option<RefractionPipeline>,
+    preview_glass: Option<PreviewGlass>,
+    preview_key: Option<PreviewKey>,
 }
 
 impl SettingsGfx {
@@ -213,6 +369,9 @@ impl SettingsGfx {
                 surface: None,
                 surface_w: 0,
                 surface_h: 0,
+                preview_pipeline: None,
+                preview_glass: None,
+                preview_key: None,
             })
         }
     }
@@ -245,6 +404,173 @@ impl SettingsGfx {
         Ok(())
     }
 
+    fn refresh_preview_glass(&mut self, state: &ViewState<'_>, ui_scale: f32) {
+        if state.page != Page::Osd || !state.config.osd.real_glass {
+            return;
+        }
+        if crate::osd::renderer::refraction_system_block_reason().is_some() {
+            return;
+        }
+        let preview_light = match state.config.osd.theme {
+            ThemeMode::System => state.system_light,
+            ThemeMode::Dark => false,
+            ThemeMode::Light => true,
+        };
+        let (stage_w, stage_h, card_scale) = view::preview_stage_metrics(
+            state.view_w,
+            state.sidebar_progress,
+            state.config.general.font_size,
+            state.config.osd.scale,
+        );
+        let width_px = (180.0 * card_scale * ui_scale).round().max(1.0) as u32;
+        let height_px = (140.0 * card_scale * ui_scale).round().max(1.0) as u32;
+        let key = PreviewKey {
+            light: preview_light,
+            key: state.preview_key,
+            on: state.preview_on,
+            blur_percent: state.config.osd.blur_percent.clamp(0, 100),
+            lang: state.lang,
+            width_px,
+            height_px,
+            px_scale_bits: (card_scale * ui_scale).max(0.01).to_bits(),
+            ui_scale_bits: ui_scale.max(0.01).to_bits(),
+            stage_w_px: (stage_w * ui_scale).round().max(1.0) as u32,
+            stage_h_px: (stage_h * ui_scale).round().max(1.0) as u32,
+        };
+        if self.preview_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.preview_key = Some(key.clone());
+        match self.render_preview_glass(&key) {
+            Ok(glass) => self.preview_glass = Some(glass),
+            Err(e) => {
+                self.preview_glass = None;
+                log_warn(&format!("设置页液态玻璃预览生成失败: {e}"));
+            }
+        }
+    }
+
+    fn render_preview_glass(&mut self, key: &PreviewKey) -> Result<PreviewGlass, String> {
+        let px_scale = f32::from_bits(key.px_scale_bits);
+        let ui_scale = f32::from_bits(key.ui_scale_bits);
+        let pad = capture_padding_px(px_scale).max(1) as u32;
+        let (sample_w, sample_h, backdrop) = stage_sample_pixels(
+            key.light,
+            key.stage_w_px as f32,
+            key.stage_h_px as f32,
+            key.width_px,
+            key.height_px,
+            pad,
+            (PREVIEW_GRID_CELL_DP * ui_scale).max(1.0),
+            (PREVIEW_GRID_LINE_DP * ui_scale).max(0.0),
+        );
+        if self.preview_pipeline.is_none() {
+            self.preview_pipeline = Some(RefractionPipeline::new(&self._d3d_device)?);
+        }
+        let pipeline = self
+            .preview_pipeline
+            .as_ref()
+            .ok_or_else(|| "预览折射管线不可用".to_string())?;
+        unsafe {
+            let source_desc = D3D11_TEXTURE2D_DESC {
+                Width: sample_w,
+                Height: sample_h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_IMMUTABLE,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let source_data = D3D11_SUBRESOURCE_DATA {
+                pSysMem: backdrop.as_ptr() as *const c_void,
+                SysMemPitch: sample_w * 4,
+                SysMemSlicePitch: sample_w * sample_h * 4,
+            };
+            let mut source_tex: Option<ID3D11Texture2D> = None;
+            self._d3d_device
+                .CreateTexture2D(&source_desc, Some(&source_data), Some(&mut source_tex))
+                .map_err(|e| format!("创建预览背景纹理失败: {e}"))?;
+            let source_tex =
+                source_tex.ok_or_else(|| "创建预览背景纹理失败: 空结果".to_string())?;
+            let mut source_srv: Option<ID3D11ShaderResourceView> = None;
+            self._d3d_device
+                .CreateShaderResourceView(&source_tex, None, Some(&mut source_srv))
+                .map_err(|e| format!("创建预览背景视图失败: {e}"))?;
+            let source_srv =
+                source_srv.ok_or_else(|| "创建预览背景视图失败: 空结果".to_string())?;
+            let rendered = pipeline.render_offscreen_ex(
+                &self._d3d_device,
+                &self._d3d_context,
+                &source_srv,
+                key.width_px,
+                key.height_px,
+                px_scale,
+                key.blur_percent,
+                (sample_w, sample_h),
+                (pad as f32, pad as f32),
+                (1.0, 1.0),
+                key.light,
+                key.on,
+                false,
+                [0.0, 0.0, 0.0, 0.0],
+            )?;
+            let staging_desc = D3D11_TEXTURE2D_DESC {
+                Width: key.width_px,
+                Height: key.height_px,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut staging: Option<ID3D11Texture2D> = None;
+            self._d3d_device
+                .CreateTexture2D(&staging_desc, None, Some(&mut staging))
+                .map_err(|e| format!("创建预览回读纹理失败: {e}"))?;
+            let staging = staging.ok_or_else(|| "创建预览回读纹理失败: 空结果".to_string())?;
+            let staging_res: ID3D11Resource = staging
+                .cast()
+                .map_err(|e| format!("转换预览回读纹理失败: {e}"))?;
+            let rendered_res: ID3D11Resource = rendered
+                .cast()
+                .map_err(|e| format!("转换预览结果纹理失败: {e}"))?;
+            self._d3d_context.CopyResource(&staging_res, &rendered_res);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self._d3d_context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|e| format!("映射预览回读纹理失败: {e}"))?;
+            if mapped.pData.is_null() {
+                self._d3d_context.Unmap(&staging, 0);
+                return Err("预览回读映射为空".to_string());
+            }
+            let row_bytes = (key.width_px * 4) as usize;
+            let mut pixels = vec![0u8; row_bytes * key.height_px as usize];
+            for y in 0..key.height_px as usize {
+                let src = (mapped.pData as *const u8).add(y * mapped.RowPitch as usize);
+                let dst = pixels.as_mut_ptr().add(y * row_bytes);
+                std::ptr::copy_nonoverlapping(src, dst, row_bytes);
+            }
+            self._d3d_context.Unmap(&staging, 0);
+            Ok(PreviewGlass {
+                width: key.width_px,
+                height: key.height_px,
+                pixels,
+            })
+        }
+    }
+
     fn paint(
         &mut self,
         state: &ViewState<'_>,
@@ -252,6 +578,7 @@ impl SettingsGfx {
         wpx: u32,
         hpx: u32,
     ) -> Result<PaintOutput, String> {
+        self.refresh_preview_glass(state, scale);
         self.ensure_surface(wpx, hpx)?;
         let surface = self
             .surface
@@ -309,7 +636,12 @@ impl SettingsGfx {
             self.d2d_context
                 .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 
-            let output = view::paint_settings(&self.d2d_context, &self.dwrite, state);
+            let output = view::paint_settings(
+                &self.d2d_context,
+                &self.dwrite,
+                state,
+                self.preview_glass.as_ref(),
+            );
 
             let end_result = self.d2d_context.EndDraw(None, None);
             let surface_end = surface.EndDraw();
@@ -557,7 +889,7 @@ impl SettingsState {
                 self.focus_order = output.focus_order;
                 painted_a11y = Some(output.a11y);
             }
-            Err(e) => log_line(&format!("设置窗口绘制失败: {e}")),
+            Err(e) => log_error(&format!("设置窗口绘制失败: {e}")),
         }
         if let Some(nodes) = painted_a11y {
             self.update_uia(&nodes);
@@ -621,7 +953,7 @@ impl SettingsState {
         match result {
             Ok(_) => true,
             Err(e) => {
-                log_line(&format!("设置保存失败: {e}"));
+                log_error(&format!("设置保存失败: {e}"));
                 let text = t(self.current_lang(), "toast.save_failed").to_string();
                 self.show_toast(&text);
                 false
@@ -644,7 +976,7 @@ impl SettingsState {
             self.store.save()
         };
         if let Err(e) = result {
-            log_line(&format!("配置保存失败: {e}"));
+            log_error(&format!("配置保存失败: {e}"));
             let text = t(self.current_lang(), "toast.save_failed").to_string();
             self.show_toast(&text);
         }
@@ -918,6 +1250,7 @@ impl SettingsState {
                 | Action::SelectLanguage(_)
                 | Action::ToggleMonitorMenu
                 | Action::SelectMonitor(_)
+                | Action::SelectMonitorCursor
                 | Action::TogglePositionMenu
                 | Action::SelectPositionPreset(_)
                 | Action::ToggleChannelMenu
@@ -999,6 +1332,15 @@ impl SettingsState {
                     })
                     .unwrap_or_default();
                 let _ = self.apply_config(|cfg| cfg.osd.monitor = device);
+                self.language_open = false;
+                self.monitor_open = false;
+                self.position_open = false;
+                self.channel_open = false;
+                self.source_open = false;
+                self.paint();
+            }
+            Action::SelectMonitorCursor => {
+                let _ = self.apply_config(|cfg| cfg.osd.monitor = "cursor".to_string());
                 self.language_open = false;
                 self.monitor_open = false;
                 self.position_open = false;
@@ -1213,7 +1555,7 @@ impl SettingsState {
                     .map(|app| app.install_update())
                     .unwrap_or_else(|| Err("核心未就绪".to_string()));
                 if let Err(e) = result {
-                    log_line(&format!("启动更新安装失败: {e}"));
+                    log_error(&format!("启动更新安装失败: {e}"));
                     let text = t(self.current_lang(), "toast.install_cancelled").to_string();
                     self.show_toast(&text);
                     self.paint();
@@ -1295,10 +1637,10 @@ impl SettingsState {
             Some((Action::ToggleLanguageMenu, items))
         } else if self.monitor_open {
             let count = self.monitors.len().max(1);
-            Some((
-                Action::ToggleMonitorMenu,
-                (0..count).map(Action::SelectMonitor).collect(),
-            ))
+            let mut items = Vec::with_capacity(count + 1);
+            items.push(Action::SelectMonitorCursor);
+            items.extend((0..count).map(Action::SelectMonitor));
+            Some((Action::ToggleMonitorMenu, items))
         } else if self.position_open {
             Some((
                 Action::TogglePositionMenu,
@@ -2565,5 +2907,31 @@ unsafe fn calc_client_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESUL
         // whole window as client area there as well; otherwise Windows leaves
         // a native caption bar above our custom title bar.
         LRESULT(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_grid_alternates_tiles_and_draws_rulings() {
+        let base = preview_grid_tile_color(true, 0, 0);
+        let neighbour = preview_grid_tile_color(true, 1, 0);
+        assert_ne!(base, neighbour);
+        assert_eq!(preview_grid_tile_color(true, 2, 0), base);
+
+        let cell = 16.0;
+        let centre = preview_grid_sample(true, cell * 1.5, cell * 0.5, cell, 1.0);
+        let tile = preview_grid_tile_color(true, 1, 0);
+        for c in 0..3 {
+            assert!((centre[c] - tile[c]).abs() < 1e-6);
+        }
+        let on_line = preview_grid_sample(true, cell, cell * 0.5, cell, 1.0);
+        let line = preview_grid_line_color(true);
+        assert!(on_line[0] < tile[0] && on_line[0] > line[0]);
+
+        let dark = preview_grid_tile_color(false, 1, 0);
+        assert!(dark[0] + dark[1] + dark[2] < 1.5);
     }
 }

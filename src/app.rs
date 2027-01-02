@@ -26,8 +26,9 @@ use crate::input::{InputMonitor, LockEvent, LockKey};
 use crate::osd::{spawn_render_thread, RenderHandle};
 use crate::platform::{
     foreground_window, init_dpi_awareness, is_portable, is_process_elevated,
-    launch_installer_update, launch_portable_helper, log_line, module_instance, set_auto_start,
-    system_lock_states, trim_working_set, SingleInstance,
+    launch_installer_update, launch_portable_helper, log_error, log_line, log_warn,
+    module_instance, set_auto_start, set_log_level, system_lock_states, trim_working_set,
+    SingleInstance,
 };
 use crate::settings::SettingsWindow;
 use crate::tray::{menu_label, TrayIcon};
@@ -146,8 +147,9 @@ impl App {
         let store = Arc::new(ConfigStore::load(config_path()));
         let load_warning = store.load_warning().map(|s| s.to_string());
         let cfg = store.snapshot();
+        set_log_level(&cfg.advanced.log_level);
         if let Err(e) = set_auto_start(cfg.general.auto_start, cfg.general.run_as_admin) {
-            log_line(&format!("开机自启同步失败: {e}"));
+            log_warn(&format!("开机自启同步失败: {e}"));
         }
 
         let hidden_hwnd = create_hidden_window()?;
@@ -170,13 +172,13 @@ impl App {
         let render = match spawn_render_thread(store.clone()) {
             Ok(handle) => Some(handle),
             Err(e) => {
-                log_line(&format!("OSD 渲染线程启动失败: {e}"));
+                log_error(&format!("OSD 渲染线程启动失败: {e}"));
                 None
             }
         };
 
         if let Some(warning) = load_warning {
-            log_line(&format!("配置已重置: {warning}"));
+            log_warn(&format!("配置已重置: {warning}"));
             tray.notify(
                 t(lang, "notify.config_reset_title"),
                 t(lang, "notify.config_reset_body"),
@@ -542,7 +544,7 @@ impl App {
                             }
                         }
                         Err(e) => {
-                            log_line(&format!("检查更新失败，按已是最新版本处理: {e}"));
+                            log_warn(&format!("检查更新失败，按已是最新版本处理: {e}"));
                             self.update_state.last_failed_unix = now;
                             update::save_state(&self.update_state);
                             self.set_update_status(UpdateStatus::UpToDate);
@@ -570,7 +572,7 @@ impl App {
                                 Ok(sha) => {
                                     let pending = update::make_pending(&download, sha);
                                     if !update::pending_is_valid(&pending) {
-                                        log_line("更新文件校验失败");
+                                        log_error("更新文件校验失败");
                                         self.set_update_status(UpdateStatus::DownloadFailed {
                                             version,
                                         });
@@ -591,7 +593,7 @@ impl App {
                                     }
                                 }
                                 Err(e) => {
-                                    log_line(&format!("计算更新文件校验值失败: {e}"));
+                                    log_error(&format!("计算更新文件校验值失败: {e}"));
                                     self.set_update_status(UpdateStatus::DownloadFailed {
                                         version,
                                     });
@@ -610,7 +612,7 @@ impl App {
                             self.set_update_status(status);
                         }
                         Err(e) => {
-                            log_line(&format!("更新下载失败: {e}"));
+                            log_warn(&format!("更新下载失败: {e}"));
                             self.set_update_status(UpdateStatus::DownloadFailed { version });
                         }
                     }
@@ -666,7 +668,7 @@ impl App {
                                 false,
                                 false,
                             ) {
-                                log_line(&format!("退出时启动便携版更新助手失败: {e}"));
+                                log_error(&format!("退出时启动便携版更新助手失败: {e}"));
                             } else {
                                 log_line("已安排退出后应用便携版更新");
                             }
@@ -806,7 +808,7 @@ impl App {
                 self.settings = Some(window);
             }
             Err(e) => {
-                log_line(&format!("设置窗口创建失败: {e}"));
+                log_error(&format!("设置窗口创建失败: {e}"));
             }
         }
     }
@@ -870,7 +872,7 @@ impl App {
                 if let Err(e) =
                     set_auto_start(updated.general.auto_start, updated.general.run_as_admin)
                 {
-                    log_line(&format!("开机自启同步失败: {e}"));
+                    log_warn(&format!("开机自启同步失败: {e}"));
                     let lang = Lang::from_code(&updated.general.language);
                     self.tray.notify(t(lang, "notify.autostart_failed"), &e);
                 }
@@ -900,6 +902,9 @@ impl App {
         if let Some(render) = &self.render {
             render.notify_config();
         }
+        if previous.advanced.log_level != updated.advanced.log_level {
+            set_log_level(&updated.advanced.log_level);
+        }
         log_line("配置已更新");
         Ok(updated)
     }
@@ -909,7 +914,7 @@ impl App {
     pub fn restart_elevated(&mut self) -> Result<(), String> {
         log_line("请求以管理员身份重启");
         if let Err(e) = crate::platform::launch_elevated_self() {
-            log_line(&format!("请求管理员重启失败: {e}"));
+            log_error(&format!("请求管理员重启失败: {e}"));
             return Err(e);
         }
         log_line("已启动管理员实例，当前实例即将退出");
@@ -928,6 +933,7 @@ impl App {
     /// Update config in memory and refresh live consumers (slider dragging).
     pub fn apply_config_memory<F: FnOnce(&mut Config)>(&mut self, mutate: F) -> Config {
         let updated = self.store.update_in_memory(mutate);
+        set_log_level(&updated.advanced.log_level);
         if let Some(render) = &self.render {
             render.notify_config();
         }
@@ -942,7 +948,7 @@ impl App {
                 Ok(())
             }
             Err(e) => {
-                log_line(&format!("配置保存失败: {e}"));
+                log_error(&format!("配置保存失败: {e}"));
                 Err(e)
             }
         }

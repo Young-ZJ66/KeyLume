@@ -53,13 +53,13 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW, HIGHCONTRASTW_FLAGS};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetSystemMetrics,
-    GetTopWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    LoadCursorW, PeekMessageW, RegisterClassExW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, GW_HWNDNEXT, GW_HWNDPREV, HWND_TOPMOST, IDC_ARROW,
-    MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SM_REMOTESESSION, SPI_GETHIGHCONTRAST,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_APP, WM_DISPLAYCHANGE,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassNameW, GetCursorPos, GetShellWindow,
+    GetSystemMetrics, GetTopWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, LoadCursorW, PeekMessageW, RegisterClassExW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GW_HWNDNEXT, GW_HWNDPREV,
+    HWND_TOPMOST, IDC_ARROW, MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SM_REMOTESESSION,
+    SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_APP, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT,
     WM_SETTINGCHANGE, WM_THEMECHANGED, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -229,6 +229,7 @@ enum TimerMode {
 struct PointerLight {
     dir: [f32; 2],
     velocity: [f32; 2],
+    energy: f32,
 }
 
 impl PointerLight {
@@ -236,6 +237,7 @@ impl PointerLight {
         Self {
             dir: DEFAULT_LIGHT_DIR,
             velocity: [0.0, 0.0],
+            energy: 0.0,
         }
     }
 
@@ -244,13 +246,18 @@ impl PointerLight {
     fn prime(&mut self, target: &TargetInfo) -> [f32; 2] {
         self.dir = normalize_dir(pointer_light_desired(target));
         self.velocity = [0.0, 0.0];
+        self.energy = 0.0;
         self.dir
     }
 
     /// Advances a damped spring toward the pointer direction. The key light
     /// trails quick pointer moves like a heavy liquid and settles smoothly.
     fn advance(&mut self, target: &TargetInfo, dt_ms: f32) -> [f32; 2] {
-        let desired = normalize_dir(pointer_light_desired(target));
+        self.advance_toward(pointer_light_desired(target), dt_ms)
+    }
+
+    fn advance_toward(&mut self, desired: [f32; 2], dt_ms: f32) -> [f32; 2] {
+        let desired = normalize_dir(desired);
         let dt = (dt_ms / 1000.0).clamp(0.0, 0.05);
         let omega = POINTER_LIGHT_OMEGA;
         let zeta = POINTER_LIGHT_ZETA;
@@ -267,7 +274,20 @@ impl PointerLight {
             self.dir = DEFAULT_LIGHT_DIR;
             self.velocity = [0.0, 0.0];
         }
+        // Pointer speed drives the specular highlight: quick moves brighten
+        // the glass rim, then the energy releases smoothly once the pointer
+        // settles instead of snapping off.
+        let speed =
+            (self.velocity[0] * self.velocity[0] + self.velocity[1] * self.velocity[1]).sqrt();
+        let target = (speed / 1.8).clamp(0.0, 1.0);
+        let rate = if target > self.energy { 18.0 } else { 6.0 };
+        let blend = 1.0 - (-rate * dt).exp();
+        self.energy += (target - self.energy) * blend;
         self.dir
+    }
+
+    fn energy(&self) -> f32 {
+        self.energy
     }
 }
 
@@ -614,7 +634,7 @@ impl Graphics {
         if self.refract_pipeline.is_none() {
             match RefractionPipeline::new(&self.d3d_device) {
                 Ok(pipeline) => self.refract_pipeline = Some(pipeline),
-                Err(e) => log_error(&format!("折射着色器预热失败: {e}")),
+                Err(e) => log_warn(&format!("折射着色器预热失败: {e}")),
             }
         }
     }
@@ -633,6 +653,7 @@ impl Graphics {
         light_theme: bool,
         on: bool,
         spec: [f32; 4],
+        motion: [f32; 4],
     ) -> Result<(), String> {
         if self.refract_pipeline.is_none() {
             let pipeline = RefractionPipeline::new(&self.d3d_device)?;
@@ -685,6 +706,7 @@ impl Graphics {
                 // The whole-card WCAG veil and per-glyph halos are both
                 // disabled at runtime so the lens and lettering stay clean.
                 false,
+                motion,
             );
             match result {
                 // The caller presents the refraction frame together with the
@@ -869,6 +891,19 @@ fn spec_differs(a: &[f32; 4], b: &[f32; 4]) -> bool {
         || (a[1] - b[1]).abs() > 0.0005
         || (a[2] - b[2]).abs() > 0.003
         || (a[3] - b[3]).abs() > 0.003
+}
+
+fn motion_differs(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    (a[0] - b[0]).abs() > 0.004 || (a[1] - b[1]).abs() > 0.01
+}
+
+/// Signed spring displacement of the state-change pulse: starts at 1.0
+/// (squeeze), swings slightly negative on the rebound, then settles to 0.
+fn pulse_squeeze(elapsed_ms: f32) -> f32 {
+    if elapsed_ms < 0.0 || elapsed_ms >= PULSE_MS {
+        return 0.0;
+    }
+    1.0 - spring_step(elapsed_ms, PULSE_OMEGA_X, PULSE_ZETA_X)
 }
 
 fn resolve_theme(cfg: &Config) -> bool {
@@ -1089,6 +1124,56 @@ fn fullscreen_exclusive_active() -> bool {
     }
 }
 
+fn window_class_name(hwnd: HWND) -> String {
+    let mut buffer = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buffer) };
+    if len <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buffer[..len as usize])
+    }
+}
+
+fn is_shell_window(hwnd: HWND) -> bool {
+    if hwnd == unsafe { GetShellWindow() } {
+        return true;
+    }
+    matches!(
+        window_class_name(hwnd).as_str(),
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
+/// A borderless fullscreen app covers the whole target monitor. Normal
+/// maximized windows stop above the taskbar and desktop shell windows
+/// (Progman/WorkerW/taskbar) must never be mistaken for fullscreen apps.
+fn foreground_covers_monitor(
+    foreground: HWND,
+    target: &TargetInfo,
+    own_hwnd: HWND,
+    glass_hwnd: HWND,
+) -> bool {
+    if foreground.0.is_null() || foreground == own_hwnd || foreground == glass_hwnd {
+        return false;
+    }
+    if !unsafe { IsWindowVisible(foreground).as_bool() } || is_shell_window(foreground) {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(foreground, Some(&mut pid));
+    }
+    if pid != 0 && pid == unsafe { GetCurrentProcessId() } {
+        return false;
+    }
+    let monitor = monitor_metrics(target.monitor).monitor;
+    let rect = visible_window_rect(foreground);
+    rect.left <= monitor.left
+        && rect.top <= monitor.top
+        && rect.right >= monitor.right
+        && rect.bottom >= monitor.bottom
+}
+
 struct RenderThread {
     store: Arc<ConfigStore>,
     hwnd: HWND,
@@ -1138,6 +1223,7 @@ struct RenderThread {
     refract_fade_start: Option<Instant>,
     light_dir: [f32; 2],
     last_spec: [f32; 4],
+    last_motion: [f32; 4],
     last_spec_draw: Option<Instant>,
     sweep_start: Option<Instant>,
     pulse_start: Option<Instant>,
@@ -1169,7 +1255,7 @@ impl RenderThread {
         let glass_hwnd = match create_glass_window(hinstance) {
             Ok(h) => h,
             Err(e) => {
-                log_error(&format!("创建实时玻璃窗口失败，回退抓屏玻璃: {e}"));
+                log_warn(&format!("创建实时玻璃窗口失败，回退抓屏玻璃: {e}"));
                 HWND::default()
             }
         };
@@ -1178,11 +1264,11 @@ impl RenderThread {
         } else {
             match HostBackdrop::new(glass_hwnd) {
                 Ok(glass) => {
-                    log_error("实时玻璃 HostBackdrop 初始化成功");
+                    log_info("实时玻璃 HostBackdrop 初始化成功");
                     Some(glass)
                 }
                 Err(e) => {
-                    log_error(&format!("实时玻璃初始化失败，回退抓屏玻璃: {e}"));
+                    log_warn(&format!("实时玻璃初始化失败，回退抓屏玻璃: {e}"));
                     None
                 }
             }
@@ -1194,10 +1280,10 @@ impl RenderThread {
         // selective exclusion is unavailable, fall back to window capture.
         let mut desktop_excluded = exclude_window_from_dda(hwnd);
         if !desktop_excluded {
-            log_error("OSD 窗口无法排除出桌面复制采样，停用桌面复制采样");
+            log_warn("OSD 窗口无法排除出桌面复制采样，停用桌面复制采样");
         }
         if !glass_hwnd.0.is_null() && !exclude_window_from_dda(glass_hwnd) {
-            log_error("实时玻璃窗口无法排除出桌面复制采样，停用桌面复制采样");
+            log_warn("实时玻璃窗口无法排除出桌面复制采样，停用桌面复制采样");
             desktop_excluded = false;
         }
 
@@ -1267,6 +1353,7 @@ impl RenderThread {
             refract_fade_start: None,
             light_dir: DEFAULT_LIGHT_DIR,
             last_spec: [0.0, 0.0, DEFAULT_LIGHT_DIR[0], DEFAULT_LIGHT_DIR[1]],
+            last_motion: [0.0, 0.0, 0.0, 0.0],
             last_spec_draw: None,
             sweep_start: None,
             pulse_start: None,
@@ -1356,11 +1443,11 @@ impl RenderThread {
         if self.magnifier.is_none() {
             match MagnifierHost::new() {
                 Ok(mag) => {
-                    log_error("液态玻璃背景采样初始化成功");
+                    log_info("液态玻璃背景采样初始化成功");
                     self.magnifier = Some(mag);
                 }
                 Err(e) => {
-                    log_error(&format!("液态玻璃背景采样初始化失败，回退窗口采样: {e}"));
+                    log_warn(&format!("液态玻璃背景采样初始化失败，回退窗口采样: {e}"));
                     self.magnifier_failed = true;
                     self.magnifier_active = false;
                     return None;
@@ -1382,7 +1469,7 @@ impl RenderThread {
                 self.hwnd,
                 self.glass_hwnd,
             ) {
-                log_error("液态玻璃背景采样启动失败，回退窗口采样");
+                log_warn("液态玻璃背景采样启动失败，回退窗口采样");
                 mag.hide();
                 self.magnifier_failed = true;
                 self.magnifier_active = false;
@@ -1401,7 +1488,7 @@ impl RenderThread {
             Some(reason) => {
                 if !self.refraction_gate_logged {
                     self.refraction_gate_logged = true;
-                    log_error(&format!("液态玻璃折射已停用：{reason}，保持标准实时玻璃"));
+                    log_warn(&format!("液态玻璃折射已停用：{reason}，保持标准实时玻璃"));
                 }
                 false
             }
@@ -1433,7 +1520,7 @@ impl RenderThread {
                 if self.ensure_refraction_capture(target, mag) {
                     return;
                 }
-                log_error("液态玻璃背景采样捕获创建失败，回退窗口采样");
+                log_warn("液态玻璃背景采样捕获创建失败，回退窗口采样");
                 self.magnifier_failed = true;
                 self.magnifier_active = false;
                 if let Some(m) = &self.magnifier {
@@ -1502,7 +1589,7 @@ impl RenderThread {
             target.px_scale,
         ) {
             Ok(cap) => {
-                log_error("桌面复制低延迟采样已启用");
+                log_info("桌面复制低延迟采样已启用");
                 self.refract = Some(cap);
                 self.refract_key = Some(key);
                 self.refract_started = Some(Instant::now());
@@ -1515,7 +1602,7 @@ impl RenderThread {
                 true
             }
             Err(e) => {
-                log_error(&format!("桌面复制初始化失败，回退窗口采样: {e}"));
+                log_warn(&format!("桌面复制初始化失败，回退窗口采样: {e}"));
                 false
             }
         }
@@ -1634,14 +1721,14 @@ impl RenderThread {
                 true
             }
             Err(e) => {
-                log_error(&format!("实时折射初始化失败，继续使用实时玻璃: {e}"));
+                log_warn(&format!("实时折射初始化失败，继续使用实时玻璃: {e}"));
                 false
             }
         }
     }
 
     fn fail_refraction(&mut self, target: &TargetInfo, message: String) {
-        log_error(&message);
+        log_warn(&message);
         let was_desktop = self.refract.as_ref().is_some_and(|cap| cap.is_desktop());
         let was_mirror = self.magnifier_active;
         self.refract = None;
@@ -1681,6 +1768,20 @@ impl RenderThread {
         [pos, strength, self.light_dir[0], self.light_dir[1]]
     }
 
+    /// Extra optical forces sent to the shader: x = state-change pulse
+    /// squeeze (drives edge refraction rebound), y = pointer speed energy
+    /// (drives the specular highlight).
+    fn motion_at(&self, now: Instant) -> [f32; 4] {
+        let pulse = match self.pulse_start {
+            Some(start) => {
+                let elapsed = now.saturating_duration_since(start).as_secs_f32() * 1000.0;
+                pulse_squeeze(elapsed)
+            }
+            None => 0.0,
+        };
+        [pulse, self.pointer_light.energy(), 0.0, 0.0]
+    }
+
     /// Polls the active capture. Fresh desktop frames always draw. When no new
     /// frame arrives but the sweep or pointer light changed, the cached frame
     /// is re-shaded at a bounded cadence so highlights stay alive even over a
@@ -1704,8 +1805,12 @@ impl RenderThread {
             }
         }
         let spec = self.spec_at(poll_at);
+        let motion = self.motion_at(poll_at);
         let force = self.ink_force_probe;
-        if !force && !spec_differs(&spec, &self.last_spec) {
+        if !force
+            && !spec_differs(&spec, &self.last_spec)
+            && !motion_differs(&motion, &self.last_motion)
+        {
             return false;
         }
         let throttled = !force
@@ -1733,6 +1838,7 @@ impl RenderThread {
         fresh: bool,
     ) -> bool {
         let spec = self.spec_at(draw_at);
+        let motion = self.motion_at(draw_at);
         // Both clear and frosted glass are adaptive materials: sample the
         // backdrop and choose the ink polarity from the main glyph region.
         // The footer and status-dot regions are only logged: topmost popups
@@ -1769,7 +1875,7 @@ impl RenderThread {
                     self.refresh_ink_surfaces();
                 }
                 if ink_changed {
-                    log_error(&format!(
+                    log_debug(&format!(
                         "液态玻璃按背景选择墨色: 字形区 {:.3}..{:.3}（中位 {:.3}），页脚区 {:.3}..{:.3}（中位 {:.3}），状态点 {:.3}..{:.3}，{}",
                         luma.glyph.min,
                         luma.glyph.max,
@@ -1805,6 +1911,7 @@ impl RenderThread {
             self.ink_on_light,
             on,
             spec,
+            motion,
         ) {
             Ok(()) => {
                 if self.refract_fade_start.is_none() {
@@ -1812,13 +1919,14 @@ impl RenderThread {
                 }
                 if !self.refraction_frame_logged {
                     self.refraction_frame_logged = true;
-                    log_error("液态玻璃实时折射首帧已生效");
+                    log_info("液态玻璃实时折射首帧已生效");
                 }
                 self.update_refraction_fade(draw_at);
                 if fresh {
                     self.record_present(draw_at);
                 }
                 self.last_spec = spec;
+                self.last_motion = motion;
                 self.last_spec_draw = Some(draw_at);
                 true
             }
@@ -1848,7 +1956,7 @@ impl RenderThread {
             } else {
                 0.0
             };
-            log_error(&format!(
+            log_debug(&format!(
                 "液态玻璃帧诊断: 平均帧间隔 {:.2} ms，平均处理耗时 {:.2} ms（{} 帧）",
                 interval,
                 self.present_work_sum_ms / self.present_count as f64,
@@ -2176,6 +2284,7 @@ impl RenderThread {
             || self.cross_start.is_some()
             || self.pulse_start.is_some()
             || self.sweep_start.is_some()
+            || self.pointer_light.energy() > 0.01
             || spring_active;
         if self.refract.as_ref().is_some_and(|cap| cap.is_desktop()) {
             // The duplication poll drives entrance/pulse/sweep animation
@@ -2354,6 +2463,9 @@ impl RenderThread {
             return;
         }
         let target = compute_target(&cfg);
+        if foreground_covers_monitor(foreground, &target, self.hwnd, self.glass_hwnd) {
+            return;
+        }
         let now = Instant::now();
         let duration = Duration::from_millis(cfg.osd.duration_ms as u64);
         // Live position feedback / repeated triggers for the same state only
@@ -2610,7 +2722,7 @@ impl RenderThread {
                                     > Duration::from_millis(FIRST_FRAME_TIMEOUT_MS)
                             });
                         if never_got_frame {
-                            log_error("液态玻璃背景采样超过 0.45 秒未收到首帧，回退窗口采样");
+                            log_warn("液态玻璃背景采样超过 0.45 秒未收到首帧，回退窗口采样");
                             self.refract = None;
                             self.refract_key = None;
                             self.refract_started = None;
@@ -2637,7 +2749,16 @@ impl RenderThread {
                 .is_none_or(|at| now.saturating_duration_since(at) >= FULLSCREEN_CHECK_INTERVAL)
         {
             self.last_fullscreen_check = Some(now);
-            if fullscreen_exclusive_active() {
+            let fullscreen = fullscreen_exclusive_active()
+                || self.current_target.is_some_and(|target| {
+                    foreground_covers_monitor(
+                        foreground_window(),
+                        &target,
+                        self.hwnd,
+                        self.glass_hwnd,
+                    )
+                });
+            if fullscreen {
                 self.phase = Phase::FadeOut;
                 self.fade_start = now;
                 self.fade_from = self.last_alpha.clamp(0.0, 1.0);
@@ -2745,7 +2866,11 @@ impl RenderThread {
         }
 
         let mut frame_presented = false;
-        if self.refract.as_ref().is_some_and(|cap| cap.is_desktop()) {
+        if self.refract.is_some() {
+            // Both capture kinds re-shade here: desktop duplication always
+            // polls, while window capture only receives ticks during animation,
+            // which lets the pulse and pointer energy reach the shader too.
+            // `poll_refraction` skips redraws when neither spec nor motion moved.
             if let Some(target) = self.current_target {
                 let on = self
                     .incoming
@@ -2767,6 +2892,7 @@ impl RenderThread {
             || self.cross_start.is_some()
             || pulse_active
             || sweep_active
+            || self.pointer_light.energy() > 0.01
             || spring_active;
         if animating || frame_presented || refract_fading {
             self.apply_root(alpha, scale_x, scale_y, self.last_cfg_opacity);
@@ -2989,7 +3115,19 @@ fn create_osd_window(hinstance: windows::Win32::Foundation::HINSTANCE) -> Result
 }
 
 fn log_error(message: &str) {
+    crate::platform::log_error(message);
+}
+
+fn log_warn(message: &str) {
+    crate::platform::log_warn(message);
+}
+
+fn log_info(message: &str) {
     crate::platform::log_line(message);
+}
+
+fn log_debug(message: &str) {
+    crate::platform::log_debug(message);
 }
 
 pub struct RenderHandle {
@@ -3151,5 +3289,40 @@ mod tests {
         for value in [cx1, cy1, ix1, iy1] {
             assert!((value - 1.0).abs() < 1e-6, "end scale was {value}");
         }
+    }
+
+    #[test]
+    fn pulse_squeeze_starts_compressed_and_settles() {
+        assert!((pulse_squeeze(0.0) - 1.0).abs() < 1e-6);
+        assert!(pulse_squeeze(80.0) > 0.05);
+        assert_eq!(pulse_squeeze(-1.0), 0.0);
+        assert_eq!(pulse_squeeze(PULSE_MS), 0.0);
+        let trough = (1..PULSE_MS as u32)
+            .map(|ms| pulse_squeeze(ms as f32))
+            .fold(f32::MAX, f32::min);
+        assert!(trough < -0.001, "rebound trough={trough}");
+        assert!(pulse_squeeze(PULSE_MS - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn pointer_energy_tracks_speed_and_releases_smoothly() {
+        let mut light = PointerLight::new();
+        assert_eq!(light.energy(), 0.0);
+        // Start pointing opposite the target so the spring builds high speed.
+        light.dir = [-DEFAULT_LIGHT_DIR[0], -DEFAULT_LIGHT_DIR[1]];
+        for _ in 0..30 {
+            light.advance_toward(DEFAULT_LIGHT_DIR, 8.0);
+        }
+        let peak = light.energy();
+        assert!(peak > 0.5 && peak <= 1.0, "peak={peak}");
+        // Once settled, velocity and energy release smoothly toward zero.
+        for _ in 0..240 {
+            light.advance_toward(DEFAULT_LIGHT_DIR, 8.0);
+        }
+        assert!(light.energy() < peak * 0.1, "rest={}", light.energy());
+        assert!(light.velocity[0].abs() < 1e-3 && light.velocity[1].abs() < 1e-3);
+        // Direction settles on the normalized target.
+        assert!((light.dir[0] - DEFAULT_LIGHT_DIR[0]).abs() < 0.01);
+        assert!((light.dir[1] - DEFAULT_LIGHT_DIR[1]).abs() < 0.01);
     }
 }

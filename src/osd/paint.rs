@@ -324,7 +324,7 @@ pub unsafe fn paint_surface(
         offset.y as f32 + SHADOW_PAD_TOP_DP * s,
     );
     ctx.SetTransform(&card_translation);
-    let result = draw_card(ctx, dwrite, params);
+    let result = paint_card(ctx, dwrite, params);
 
     let end_result = ctx.EndDraw(None, None);
     let surface_end = surface.EndDraw();
@@ -416,7 +416,14 @@ unsafe fn draw_soft_shadow(
     Ok(())
 }
 
-unsafe fn draw_card(
+/// Paints the full OSD card (outer shadow, glass face, status dot, glyph and
+/// meta text) at the current Direct2D transform origin. Shared by the real
+/// DComp card surfaces and the settings page's live preview.
+///
+/// # Safety
+/// `ctx` must hold a writable Direct2D target and no other draw session may
+/// be active on it.
+pub unsafe fn paint_card(
     ctx: &ID2D1DeviceContext,
     dwrite: &IDWriteFactory,
     params: &PaintParams,
