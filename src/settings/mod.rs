@@ -760,6 +760,7 @@ struct SettingsState {
     position_open: bool,
     channel_open: bool,
     source_open: bool,
+    log_level_open: bool,
     editing_font_size: bool,
     font_size_buffer: String,
     font_size_select_all: bool,
@@ -838,6 +839,7 @@ impl SettingsState {
         let position_open = self.position_open;
         let channel_open = self.channel_open;
         let source_open = self.source_open;
+        let log_level_open = self.log_level_open;
         let editing_font_size = self.editing_font_size;
         let font_size_buffer = self.font_size_buffer.clone();
         let toggles = self.toggles;
@@ -860,6 +862,7 @@ impl SettingsState {
             position_open,
             channel_open,
             source_open,
+            log_level_open,
             editing_font_size,
             font_size_buffer: font_size_buffer.as_str(),
             toggles,
@@ -1003,6 +1006,7 @@ impl SettingsState {
         self.position_open = false;
         self.channel_open = false;
         self.source_open = false;
+        self.log_level_open = false;
         self.finish_sidebar_anim();
         self.snap_toggle_targets();
         if self.scroll_drag.take().is_some() {
@@ -1034,6 +1038,7 @@ impl SettingsState {
         self.position_open = false;
         self.channel_open = false;
         self.source_open = false;
+        self.log_level_open = false;
         self.finish_sidebar_anim();
         self.snap_toggle_targets();
         if self.active_slider.take().is_some() {
@@ -1164,6 +1169,7 @@ impl SettingsState {
         self.position_open = false;
         self.channel_open = false;
         self.source_open = false;
+        self.log_level_open = false;
         self.active_slider = None;
         if self.editing_font_size {
             self.font_size_select_all = true;
@@ -1257,12 +1263,15 @@ impl SettingsState {
                 | Action::SelectChannel(_)
                 | Action::ToggleSourceMenu
                 | Action::SelectSource(_)
+                | Action::ToggleLogLevelMenu
+                | Action::SelectLogLevel(_)
         ) {
             self.language_open = false;
             self.monitor_open = false;
             self.position_open = false;
             self.channel_open = false;
             self.source_open = false;
+            self.log_level_open = false;
         }
         match action {
             Action::Nav(page) => {
@@ -1295,6 +1304,7 @@ impl SettingsState {
                 self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.paint();
             }
             Action::SelectLanguage(index) => {
@@ -1308,6 +1318,7 @@ impl SettingsState {
                 self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.paint();
             }
             Action::ToggleMonitorMenu => {
@@ -1316,6 +1327,7 @@ impl SettingsState {
                 self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.monitors = list_monitors();
                 self.paint();
             }
@@ -1337,6 +1349,7 @@ impl SettingsState {
                 self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.paint();
             }
             Action::SelectMonitorCursor => {
@@ -1346,6 +1359,7 @@ impl SettingsState {
                 self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.paint();
             }
             Action::TogglePositionMenu => {
@@ -1354,6 +1368,7 @@ impl SettingsState {
                 self.monitor_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.monitors = list_monitors();
                 self.paint();
             }
@@ -1371,6 +1386,7 @@ impl SettingsState {
                 self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.paint();
             }
             Action::Theme(mode) => {
@@ -1387,6 +1403,7 @@ impl SettingsState {
                 self.monitor_open = false;
                 self.position_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.paint();
             }
             Action::ToggleSourceMenu => {
@@ -1395,6 +1412,31 @@ impl SettingsState {
                 self.monitor_open = false;
                 self.position_open = false;
                 self.channel_open = false;
+                self.log_level_open = false;
+                self.paint();
+            }
+            Action::ToggleLogLevelMenu => {
+                self.log_level_open = !self.log_level_open;
+                self.language_open = false;
+                self.monitor_open = false;
+                self.position_open = false;
+                self.channel_open = false;
+                self.source_open = false;
+                self.paint();
+            }
+            Action::SelectLogLevel(index) => {
+                const LEVELS: [&str; 4] = ["error", "warn", "info", "debug"];
+                if let Some(level) = LEVELS.get(index) {
+                    if self.store.snapshot().advanced.log_level != *level {
+                        let _ = self.apply_config(|cfg| cfg.advanced.log_level = level.to_string());
+                    }
+                }
+                self.language_open = false;
+                self.monitor_open = false;
+                self.position_open = false;
+                self.channel_open = false;
+                self.source_open = false;
+                self.log_level_open = false;
                 self.paint();
             }
             Action::SelectSource(index) => {
@@ -1411,6 +1453,7 @@ impl SettingsState {
                 self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.paint();
             }
             Action::SelectChannel(index) => {
@@ -1427,6 +1470,7 @@ impl SettingsState {
                 self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.paint();
             }
             Action::ToggleHideTray => {
@@ -1486,6 +1530,7 @@ impl SettingsState {
                 self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.paint();
             }
             Action::ToggleKey(key) => {
@@ -1658,6 +1703,11 @@ impl SettingsState {
                 Action::ToggleSourceMenu,
                 (0..2).map(Action::SelectSource).collect(),
             ))
+        } else if self.log_level_open {
+            Some((
+                Action::ToggleLogLevelMenu,
+                (0..4).map(Action::SelectLogLevel).collect(),
+            ))
         } else {
             None
         }
@@ -1766,6 +1816,7 @@ impl SettingsState {
         self.position_open = false;
         self.channel_open = false;
         self.source_open = false;
+        self.log_level_open = false;
         self.focus = Some(owner);
         true
     }
@@ -1797,6 +1848,7 @@ impl SettingsState {
                 | Action::TogglePositionMenu
                 | Action::ToggleChannelMenu
                 | Action::ToggleSourceMenu
+                | Action::ToggleLogLevelMenu
         );
         self.perform_action(action);
         if opens_menu {
@@ -2013,6 +2065,7 @@ impl SettingsState {
         self.position_open = false;
         self.channel_open = false;
         self.source_open = false;
+        self.log_level_open = false;
         unsafe {
             let _ = SetCapture(self.hwnd);
         }
@@ -2217,6 +2270,7 @@ impl SettingsState {
             self.position_open = false;
             self.channel_open = false;
             self.source_open = false;
+            self.log_level_open = false;
             self.paint();
             return;
         };
@@ -2227,6 +2281,7 @@ impl SettingsState {
                 self.position_open = false;
                 self.channel_open = false;
                 self.source_open = false;
+                self.log_level_open = false;
                 self.active_slider = Some(kind);
                 unsafe {
                     SetCapture(self.hwnd);
@@ -2739,6 +2794,7 @@ impl SettingsWindow {
             position_open: false,
             channel_open: false,
             source_open: false,
+            log_level_open: false,
             editing_font_size: false,
             font_size_buffer: String::new(),
             font_size_select_all: false,

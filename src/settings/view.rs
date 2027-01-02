@@ -131,6 +131,8 @@ pub enum Action {
     SelectChannel(usize),
     ToggleSourceMenu,
     SelectSource(usize),
+    ToggleLogLevelMenu,
+    SelectLogLevel(usize),
     FocusFontSize,
     ToggleSidebar,
     ToggleKey(LockKey),
@@ -188,6 +190,7 @@ pub struct ViewState<'a> {
     pub position_open: bool,
     pub channel_open: bool,
     pub source_open: bool,
+    pub log_level_open: bool,
     pub editing_font_size: bool,
     pub font_size_buffer: &'a str,
     pub toggles: [ToggleAnim; TOGGLE_COUNT],
@@ -364,7 +367,7 @@ fn osd_card_geometry(font_size: u32) -> (f32, f32, f32, f32, f32, f32) {
 pub fn page_content_bottom(page: Page, font_size: u32) -> f32 {
     let sp = spacing_scale(font_size);
     match page {
-        Page::General => 52.0 + 528.0 * sp,
+        Page::General => 52.0 + 576.0 * sp,
         Page::Osd => {
             let (_, _, _, _, y3, h3) = osd_card_geometry(font_size);
             y3 + h3
@@ -2028,7 +2031,7 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
     let lang = p.lang;
     let sp = spacing_scale(cfg.general.font_size);
     let y = 52.0;
-    let h = 528.0 * sp;
+    let h = 576.0 * sp;
     p.card(cx, y, cw, h);
     p.card_title(cx, y, t(lang, "nav.general"));
 
@@ -2392,6 +2395,67 @@ fn draw_general_page(p: &mut Painter<'_>, state: &ViewState<'_>) {
         action: Action::ToggleSourceMenu,
         track: None,
     });
+    p.fill_rect(cx + 16.0, y + 520.0 * sp, cw - 32.0, 1.0, p.p.divider);
+
+    // Row 11: log verbosity (dropdown).
+    let cy_log_level = y + 544.0 * sp;
+    p.row_label(cx + 16.0, cy_log_level, t(lang, "general.log_level"));
+    let bw = 176.0 * p.font_scale.max(1.0);
+    let bx = cx + cw - 16.0 - bw;
+    let by = cy_log_level - 16.0;
+    let open = state.log_level_open;
+    let hovered = p.hovered(Action::ToggleLogLevelMenu);
+    let bg = if open || hovered {
+        scale_alpha(p.p.accent, 0.12)
+    } else {
+        p.p.chip_bg
+    };
+    let border = if open || hovered {
+        scale_alpha(p.p.accent, 0.50)
+    } else {
+        p.p.chip_border
+    };
+    p.fill_round(bx, by, bw, 32.0, 8.0, bg);
+    p.stroke_round(bx, by, bw, 32.0, 8.0, border, 1.0);
+    p.text(
+        log_level_label(lang, &cfg.advanced.log_level),
+        bx + 14.0,
+        by,
+        bw - 44.0,
+        32.0,
+        10.8,
+        DWRITE_FONT_WEIGHT_MEDIUM,
+        if open || hovered {
+            p.p.accent_text
+        } else {
+            p.p.text
+        },
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        false,
+    );
+    let chx = bx + bw - 19.0;
+    let chy = by + 16.0;
+    let cc = if open || hovered {
+        p.p.accent_text
+    } else {
+        p.p.text2
+    };
+    if open {
+        p.line(chx - 4.5, chy + 2.0, chx, chy - 2.5, cc, 1.3);
+        p.line(chx, chy - 2.5, chx + 4.5, chy + 2.0, cc, 1.3);
+    } else {
+        p.line(chx - 4.5, chy - 2.0, chx, chy + 2.5, cc, 1.3);
+        p.line(chx, chy + 2.5, chx + 4.5, chy - 2.0, cc, 1.3);
+    }
+    p.hotspots.push(Hotspot {
+        x: bx,
+        y: by,
+        w: bw,
+        h: 32.0,
+        action: Action::ToggleLogLevelMenu,
+        track: None,
+    });
 }
 
 /// Place a dropdown panel below its anchor button when enough space is
@@ -2456,61 +2520,6 @@ fn key_enabled(cfg: &Config, key: LockKey) -> bool {
         LockKey::Caps => cfg.osd.keys.caps_lock,
         LockKey::Num => cfg.osd.keys.num_lock,
         LockKey::Scroll => cfg.osd.keys.scroll_lock,
-    }
-}
-
-#[allow(dead_code)]
-fn preview_conic_ring(
-    p: &Painter<'_>,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    thickness: f32,
-    colors: [D2D1_COLOR_F; 4],
-    opacity: f32,
-) {
-    let stops = [
-        (0.0, colors[0]),
-        (0.34, colors[1]),
-        (0.67, colors[2]),
-        (1.0, colors[3]),
-    ];
-    let segments = 96;
-    let color_at = |t: f32| -> D2D1_COLOR_F {
-        for pair in stops.windows(2) {
-            let (p0, c0) = pair[0];
-            let (p1, c1) = pair[1];
-            if t >= p0 && t <= p1 {
-                let f = if (p1 - p0).abs() < 1e-4 {
-                    0.0
-                } else {
-                    (t - p0) / (p1 - p0)
-                };
-                return mix(c0, c1, f);
-            }
-        }
-        colors[3]
-    };
-    let angle = |t: f32| -> (f32, f32) {
-        let deg = 205.0 + 360.0 * t;
-        let rad = deg.to_radians();
-        (cx + radius * rad.cos(), cy + radius * rad.sin())
-    };
-    // Soft outer halo then the crisp band, mimicking the blurred conic ring.
-    for pass in 0..2 {
-        let (thick, alpha) = if pass == 0 {
-            (thickness * 2.1, opacity * 0.28)
-        } else {
-            (thickness, opacity)
-        };
-        for i in 0..segments {
-            let t0 = i as f32 / segments as f32;
-            let t1 = (i + 1) as f32 / segments as f32;
-            let c = scale_alpha(color_at(t0), alpha);
-            let (x0, y0) = angle(t0);
-            let (x1, y1) = angle(t1);
-            p.line(x0, y0, x1, y1, c, thick);
-        }
     }
 }
 
@@ -3403,430 +3412,6 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
             p.ctx.PopLayer();
         }
     }
-    if layer_ready {
-        unsafe {
-            p.ctx.PopLayer();
-        }
-    }
-}
-
-#[allow(dead_code)]
-fn draw_preview_stage_legacy(
-    p: &Painter<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    state: &ViewState<'_>,
-) {
-    let radius = 12.0;
-    let rounded = D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        },
-        radiusX: radius,
-        radiusY: radius,
-    };
-    let preview_light = match state.config.osd.theme {
-        ThemeMode::System => state.system_light,
-        ThemeMode::Dark => false,
-        ThemeMode::Light => true,
-    };
-
-    // Rounded clip via a layer with a rounded-rectangle geometry mask.
-    let layer_ready = unsafe {
-        let factory = p.ctx.GetFactory().ok();
-        let geom = factory.and_then(|f| {
-            f.CreateRoundedRectangleGeometry(&rounded)
-                .ok()
-                .and_then(|g| g.cast::<ID2D1Geometry>().ok())
-        });
-        let layer = p.ctx.CreateLayer(None).ok();
-        match (geom, layer) {
-            (Some(geom), Some(layer)) => {
-                let params = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: rounded.rect,
-                    geometricMask: ManuallyDrop::new(Some(geom)),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    opacityBrush: ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                };
-                p.ctx.PushLayer(&params, &layer);
-                true
-            }
-            _ => false,
-        }
-    };
-
-    if preview_light {
-        // Light: luminous rainbow diagonal bands over a cool white base.
-        if let Some(b) = p.linear_brush(
-            x,
-            y,
-            x + w,
-            y + h,
-            &[
-                (0.0, rgba(243, 247, 255, 1.0)),
-                (0.5, rgba(224, 236, 255, 1.0)),
-                (1.0, rgba(206, 225, 255, 1.0)),
-            ],
-        ) {
-            unsafe {
-                p.ctx.FillRoundedRectangle(&rounded, &b);
-            }
-        }
-        // Diagonal rainbow ribbon.
-        let bands: [(f32, f32, D2D1_COLOR_F); 5] = [
-            (-26.0, 54.0, rgba(255, 156, 92, 0.58)),
-            (20.0, 48.0, rgba(255, 214, 102, 0.56)),
-            (62.0, 52.0, rgba(94, 226, 214, 0.52)),
-            (108.0, 54.0, rgba(96, 160, 255, 0.52)),
-            (156.0, 58.0, rgba(170, 128, 255, 0.46)),
-        ];
-        for (off, width, color) in bands {
-            p.line(
-                x + off,
-                y + h + 4.0,
-                x + off + h + 8.0,
-                y - 4.0,
-                color,
-                width,
-            );
-        }
-        // Fine white diagonal lines.
-        let mut off = -h;
-        while off < w + h {
-            p.line(
-                x + off,
-                y + h,
-                x + off + h,
-                y,
-                rgba(255, 255, 255, 0.42),
-                1.0,
-            );
-            off += 30.0;
-        }
-        // Soft radial light blooms.
-        for (cx, cy, rx, ry, color) in [
-            (0.12, 0.18, 0.34, 0.70, rgba(255, 255, 255, 0.62)),
-            (0.76, 0.10, 0.36, 0.74, rgba(255, 196, 128, 0.42)),
-            (0.88, 0.86, 0.36, 0.72, rgba(110, 170, 255, 0.40)),
-            (0.38, 0.94, 0.32, 0.58, rgba(120, 232, 222, 0.32)),
-        ] {
-            if let Some(b) = p.radial_brush(
-                x + w * cx,
-                y + h * cy,
-                w * rx,
-                h * ry,
-                &[(0.0, color), (1.0, scale_alpha(color, 0.0))],
-            ) {
-                unsafe {
-                    p.ctx.FillRectangle(
-                        &D2D_RECT_F {
-                            left: x,
-                            top: y,
-                            right: x + w,
-                            bottom: y + h,
-                        },
-                        &b,
-                    );
-                }
-            }
-        }
-    } else {
-        // Dark: deep gradient, colored blooms and fine white diagonal lines.
-        p.fill_round(x, y, w, h, radius, rgba(8, 16, 28, 1.0));
-        if let Some(b) = p.linear_brush(
-            x,
-            y,
-            x + w,
-            y + h,
-            &[
-                (0.0, rgba(10, 22, 38, 1.0)),
-                (0.55, rgba(14, 26, 44, 1.0)),
-                (1.0, rgba(10, 18, 32, 1.0)),
-            ],
-        ) {
-            unsafe {
-                p.ctx.FillRectangle(
-                    &D2D_RECT_F {
-                        left: x,
-                        top: y,
-                        right: x + w,
-                        bottom: y + h,
-                    },
-                    &b,
-                );
-            }
-        }
-        // Subtle diagonal color ribbons.
-        let bands: [(f32, f32, D2D1_COLOR_F); 3] = [
-            (-10.0, 62.0, rgba(56, 189, 248, 0.16)),
-            (78.0, 58.0, rgba(251, 146, 60, 0.13)),
-            (170.0, 66.0, rgba(139, 92, 246, 0.14)),
-        ];
-        for (off, width, color) in bands {
-            p.line(
-                x + off,
-                y + h + 4.0,
-                x + off + h + 8.0,
-                y - 4.0,
-                color,
-                width,
-            );
-        }
-        let mut off = -h;
-        while off < w + h {
-            p.line(
-                x + off,
-                y + h,
-                x + off + h,
-                y,
-                rgba(255, 255, 255, 0.08),
-                1.0,
-            );
-            off += 26.0;
-        }
-        for (cx, cy, rx, ry, color) in [
-            (0.18, 0.22, 0.38, 0.72, rgba(56, 189, 248, 0.42)),
-            (0.72, 0.12, 0.34, 0.68, rgba(251, 146, 60, 0.38)),
-            (0.92, 0.82, 0.38, 0.72, rgba(59, 130, 246, 0.42)),
-            (0.36, 0.92, 0.34, 0.60, rgba(168, 85, 247, 0.34)),
-        ] {
-            if let Some(b) = p.radial_brush(
-                x + w * cx,
-                y + h * cy,
-                w * rx,
-                h * ry,
-                &[(0.0, color), (1.0, scale_alpha(color, 0.0))],
-            ) {
-                unsafe {
-                    p.ctx.FillRectangle(
-                        &D2D_RECT_F {
-                            left: x,
-                            top: y,
-                            right: x + w,
-                            bottom: y + h,
-                        },
-                        &b,
-                    );
-                }
-            }
-        }
-    }
-
-    // Mini OSD card in the center of the stage.
-    let factor = 0.8 + 0.2 * state.config.osd.scale;
-    let mw = 98.0 * factor;
-    let mh = 76.0 * factor;
-    let mx = x + (w - mw) / 2.0;
-    let my = y + (h - mh) / 2.0;
-    let mr = 16.0 * factor;
-    let op = state.config.osd.opacity;
-    let mini_light = preview_light;
-    // Soft shadow under the card.
-    p.fill_round(
-        mx - 1.0,
-        my + 2.0,
-        mw + 2.0,
-        mh + 2.0,
-        mr + 1.0,
-        rgba(0, 0, 0, if mini_light { 0.10 } else { 0.28 } * op),
-    );
-    let base = if mini_light {
-        rgba(246, 251, 255, 0.42 * op)
-    } else {
-        rgba(8, 14, 24, 0.56 * op)
-    };
-    p.fill_round(mx, my, mw, mh, mr, base);
-    // Top-left highlight and bottom-right tint.
-    if let Some(b) = p.radial_brush(
-        mx + mw * 0.18,
-        my + mh * 0.08,
-        mw * 0.72,
-        mh * 0.66,
-        &[
-            (
-                0.0,
-                rgba(255, 255, 255, if mini_light { 0.42 } else { 0.16 } * op),
-            ),
-            (1.0, rgba(255, 255, 255, 0.0)),
-        ],
-    ) {
-        unsafe {
-            p.ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: mx,
-                        top: my,
-                        right: mx + mw,
-                        bottom: my + mh,
-                    },
-                    radiusX: mr,
-                    radiusY: mr,
-                },
-                &b,
-            );
-        }
-    }
-    // Diagonal liquid highlight.
-    if let Some(b) = p.linear_brush(
-        mx,
-        my,
-        mx + mw,
-        my + mh,
-        &[
-            (0.0, rgba(255, 255, 255, 0.0)),
-            (0.40, rgba(255, 255, 255, 0.0)),
-            (
-                0.48,
-                rgba(255, 255, 255, if mini_light { 0.24 } else { 0.10 } * op),
-            ),
-            (0.56, rgba(255, 255, 255, 0.0)),
-            (1.0, rgba(255, 255, 255, 0.0)),
-        ],
-    ) {
-        unsafe {
-            p.ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: mx,
-                        top: my,
-                        right: mx + mw,
-                        bottom: my + mh,
-                    },
-                    radiusX: mr,
-                    radiusY: mr,
-                },
-                &b,
-            );
-        }
-    }
-    let border = if mini_light {
-        rgba(255, 255, 255, 0.90 * op)
-    } else {
-        rgba(255, 255, 255, 0.36 * op)
-    };
-    p.stroke_round(mx, my, mw, mh, mr, border, 1.0);
-
-    // Status dot.
-    let dot_x = mx + mw - 11.0 * factor;
-    let dot_y = my + 11.0 * factor;
-    let accent = rgba(76, 194, 255, 1.0);
-    if state.preview_on {
-        p.fill_ellipse(
-            dot_x,
-            dot_y,
-            4.6 * factor,
-            4.6 * factor,
-            scale_alpha(accent, 0.18 * op),
-        );
-        p.fill_ellipse(
-            dot_x,
-            dot_y,
-            2.3 * factor,
-            2.3 * factor,
-            scale_alpha(accent, op),
-        );
-    } else {
-        let c = if mini_light {
-            rgba(12, 22, 32, 0.28 * op)
-        } else {
-            rgba(255, 255, 255, 0.24 * op)
-        };
-        p.fill_ellipse(dot_x, dot_y, 2.3 * factor, 2.3 * factor, c);
-    }
-
-    // Glyph.
-    let glyph = key_glyph(state.preview_key, state.preview_on);
-    let glyph_color = if mini_light {
-        rgba(3, 13, 22, op)
-    } else {
-        rgba(255, 255, 255, 0.98 * op)
-    };
-    let (gfont, gsize) = match state.preview_key {
-        LockKey::Scroll => (w!("Segoe UI Symbol"), 30.0 * factor),
-        _ => (w!("Segoe UI Variable Display"), 35.0 * factor),
-    };
-    p.text_font(
-        glyph,
-        mx,
-        my + 5.0 * factor,
-        mw,
-        42.0 * factor,
-        gsize,
-        if state.preview_key == LockKey::Scroll {
-            DWRITE_FONT_WEIGHT_REGULAR
-        } else {
-            DWRITE_FONT_WEIGHT_SEMI_BOLD
-        },
-        glyph_color,
-        DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-        gfont,
-    );
-
-    // Meta row.
-    let title = key_title(p.lang, state.preview_key);
-    let state_text = if state.preview_on {
-        t(p.lang, "osd.state.on")
-    } else {
-        t(p.lang, "osd.state.off")
-    };
-    let title_color = if mini_light {
-        rgba(3, 10, 18, 0.90 * op)
-    } else {
-        rgba(255, 255, 255, 0.70 * op)
-    };
-    let state_color = if state.preview_on {
-        if mini_light {
-            rgba(0, 79, 148, op)
-        } else {
-            scale_alpha(accent, op)
-        }
-    } else if mini_light {
-        rgba(3, 10, 18, 0.76 * op)
-    } else {
-        rgba(255, 255, 255, 0.46 * op)
-    };
-    let title_w = p.text_width(title, 7.4 * factor, DWRITE_FONT_WEIGHT_REGULAR);
-    let state_w = p.text_width(state_text, 7.4 * factor, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    let gap = 4.0 * factor;
-    let start_x = mx + (mw - (title_w + gap + state_w)) / 2.0;
-    let meta_y = my + mh - 20.0 * factor;
-    p.text(
-        title,
-        start_x,
-        meta_y,
-        title_w + 4.0,
-        14.0 * factor,
-        7.4 * factor,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        title_color,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-    p.text(
-        state_text,
-        start_x + title_w + gap,
-        meta_y,
-        state_w + 4.0,
-        14.0 * factor,
-        7.4 * factor,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        state_color,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        false,
-    );
-
     if layer_ready {
         unsafe {
             p.ctx.PopLayer();
@@ -5300,6 +4885,102 @@ fn draw_source_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
     }
 }
 
+const LOG_LEVEL_VALUES: [&str; 4] = ["error", "warn", "info", "debug"];
+const LOG_LEVEL_KEYS: [&str; 4] = [
+    "general.log_level.error",
+    "general.log_level.warn",
+    "general.log_level.info",
+    "general.log_level.debug",
+];
+
+fn log_level_index(value: &str) -> usize {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "error" => 0,
+        "warn" | "warning" => 1,
+        "debug" | "trace" => 3,
+        _ => 2,
+    }
+}
+
+fn log_level_label(lang: Lang, value: &str) -> &'static str {
+    t(lang, LOG_LEVEL_KEYS[log_level_index(value)])
+}
+
+fn draw_log_level_dropdown(p: &mut Painter<'_>, state: &ViewState<'_>) {
+    let (cx, cw) = content_rect(state);
+    let sp = spacing_scale(state.config.general.font_size);
+    let panel_w = (176.0 * p.font_scale.max(1.0)).min((cw - 28.0).max(160.0));
+    let panel_x = cx + cw - 16.0 - panel_w;
+    let item_h = 34.0;
+    let pad = 6.0;
+    let panel_h = pad * 2.0 + item_h * LOG_LEVEL_VALUES.len() as f32;
+    let panel_y = dropdown_panel_y(52.0 + 528.0 * sp, 52.0 + 560.0 * sp, panel_h, state);
+
+    p.fill_round(panel_x, panel_y, panel_w, panel_h, 12.0, p.p.panel_bg);
+    p.stroke_round(
+        panel_x,
+        panel_y,
+        panel_w,
+        panel_h,
+        12.0,
+        p.p.chip_border,
+        1.0,
+    );
+
+    let item_w = panel_w - pad * 2.0;
+    let selected_idx = log_level_index(&state.config.advanced.log_level);
+    for (i, value) in LOG_LEVEL_VALUES.iter().enumerate() {
+        let ix = panel_x + pad;
+        let iy = panel_y + pad + i as f32 * item_h;
+        let action = Action::SelectLogLevel(i);
+        let selected = selected_idx == i;
+        let hovered = p.hovered(action);
+        if selected {
+            p.fill_round(
+                ix,
+                iy + 1.0,
+                item_w,
+                item_h - 2.0,
+                8.0,
+                scale_alpha(p.p.accent, 0.14),
+            );
+        } else if hovered {
+            p.fill_round(ix, iy + 1.0, item_w, item_h - 2.0, 8.0, p.p.hover_bg);
+        }
+        p.text(
+            log_level_label(p.lang, value),
+            ix + 10.0,
+            iy,
+            item_w - 26.0,
+            item_h,
+            10.4,
+            if selected {
+                DWRITE_FONT_WEIGHT_SEMI_BOLD
+            } else {
+                DWRITE_FONT_WEIGHT_REGULAR
+            },
+            if selected { p.p.accent_text } else { p.p.text },
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        );
+        if selected {
+            let tx = ix + item_w - 17.0;
+            let ty = iy + item_h / 2.0;
+            p.line(tx - 4.0, ty, tx - 1.0, ty + 3.0, p.p.accent, 1.5);
+            p.line(tx - 1.0, ty + 3.0, tx + 4.5, ty - 3.5, p.p.accent, 1.5);
+        }
+        p.hotspots.push(Hotspot {
+            x: ix,
+            y: iy,
+            w: item_w,
+            h: item_h,
+            action,
+            track: None,
+        });
+    }
+}
+
 fn draw_toast(p: &Painter<'_>, state: &ViewState<'_>) {
     let Some(toast) = state.toast else {
         return;
@@ -5604,6 +5285,23 @@ fn describe_action(action: Action, state: &ViewState<'_>, h: &Hotspot) -> Option
                 h,
             )
         }
+        Action::ToggleLogLevelMenu => a11y_combo(
+            action,
+            t(lang, "general.log_level"),
+            log_level_label(lang, &cfg.advanced.log_level),
+            state.log_level_open,
+            h,
+        ),
+        Action::SelectLogLevel(i) => {
+            let value = *LOG_LEVEL_VALUES.get(i)?;
+            a11y_item(
+                action,
+                log_level_label(lang, value),
+                "",
+                log_level_index(&cfg.advanced.log_level) == i,
+                h,
+            )
+        }
         Action::FocusFontSize => {
             let mut n = a11y_node(action, A11yRole::Edit, t(lang, "general.font_size"), "", h);
             n.value = Some(if state.editing_font_size {
@@ -5880,6 +5578,9 @@ pub fn paint_settings(
     }
     if state.source_open && state.page == Page::General {
         draw_source_dropdown(&mut p, state);
+    }
+    if state.log_level_open && state.page == Page::General {
+        draw_log_level_dropdown(&mut p, state);
     }
     if state.language_open && state.page == Page::General {
         draw_language_dropdown(&mut p, state);
