@@ -199,10 +199,17 @@ impl HostBackdrop {
         Ok(())
     }
 
-    /// Applies fade/opacity/scale and blur strength. `opacity` already includes
-    /// the user opacity setting; `blur_percent` 0..=100 fades the blurred layer
-    /// in over the sharp desktop visible through the transparent window.
-    pub fn apply(&self, opacity: f32, scale: f32, blur_percent: u32) -> Result<(), String> {
+    /// Applies fade/opacity, two-axis liquid scaling and blur strength.
+    /// `opacity` already includes the user opacity setting; `blur_percent`
+    /// 0..=100 fades the blurred layer in over the sharp desktop visible
+    /// through the transparent window.
+    pub fn apply(
+        &self,
+        opacity: f32,
+        scale_x: f32,
+        scale_y: f32,
+        blur_percent: u32,
+    ) -> Result<(), String> {
         // Fade the backdrop layer in linearly over the full 0..100 slider so
         // the entire range stays responsive for both plain HostBackdrop and
         // the Win2D effect chain.
@@ -216,8 +223,8 @@ impl HostBackdrop {
             .map_err(|e| format!("设置背景中心点失败: {e}"))?;
         self.root
             .SetScale(Vector3 {
-                x: scale,
-                y: scale,
+                x: scale_x,
+                y: scale_y,
                 z: 1.0,
             })
             .map_err(|e| format!("设置背景缩放失败: {e}"))?;

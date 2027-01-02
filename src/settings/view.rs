@@ -29,6 +29,7 @@ use crate::config::{
 };
 use crate::i18n::{t, tf, Lang};
 use crate::input::LockKey;
+use crate::osd::paint::{dot_palette, text_colors};
 use crate::platform::{windows_version_string, MonitorDescriptor};
 use crate::update::UpdateStatus;
 
@@ -2558,6 +2559,12 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         ThemeMode::Dark => false,
         ThemeMode::Light => true,
     };
+    let liquid_glass_on = state.config.osd.real_glass;
+    // The toggle is a request, not a guarantee: remote sessions, high
+    // contrast and Windows' "Transparency effects = off" keep the standard
+    // HostBackdrop glass instead. Show that state instead of a live chip.
+    let refraction_available = crate::osd::renderer::refraction_system_block_reason().is_none();
+    let live_refraction = liquid_glass_on && refraction_available;
 
     // Rounded clip via a layer with a rounded-rectangle geometry mask.
     let layer_ready = unsafe {
@@ -2803,13 +2810,18 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         );
     }
 
-    // Real glass chip (only when the experimental toggle is on).
-    if state.config.osd.real_glass {
-        let label = format!(
-            "{} · {}",
-            t(p.lang, "osd.real_glass"),
-            t(p.lang, "osd.experimental")
-        );
+    // Glass mode chip. A requested effect that Windows blocks is labelled as
+    // compatibility glass rather than advertising a live lens that is absent.
+    if liquid_glass_on {
+        let label = if live_refraction {
+            format!(
+                "{} · {}",
+                t(p.lang, "osd.real_glass"),
+                t(p.lang, "osd.experimental")
+            )
+        } else {
+            t(p.lang, "osd.glass_fallback").to_string()
+        };
         let tw = p.text_width_raw(&label, 8.4, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         let cw = tw + 30.0;
         p.fill_round(
@@ -2833,7 +2845,12 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
             scale_alpha(p.p.accent, 0.42),
             1.0,
         );
-        p.fill_ellipse(x + 19.0, y + 19.0, 2.0, 2.0, p.p.accent);
+        let chip_accent = if live_refraction {
+            p.p.accent
+        } else {
+            p.p.text2
+        };
+        p.fill_ellipse(x + 19.0, y + 19.0, 2.0, 2.0, chip_accent);
         p.text_raw(
             &label,
             x + 25.0,
@@ -3339,6 +3356,11 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         }
     }
 
+    // Live refraction adapts its own footage before the UI surface is drawn.
+    // The production runtime keeps the lens free of any whole-card veil and
+    // relies on adaptive ink polarity with clean, halo-free lettering, so the
+    // fabricated preview intentionally adds no gray scrim either.
+
     // CSS glass rim: inset top highlight + 1px ring + bottom inner glow.
     if let Some(b) = p.linear_brush(
         mx,
@@ -3383,31 +3405,29 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
         (0.6 * card_scale).max(0.5),
     );
 
-    // Status dot.
+    // Status dot mirrors the OSD's shared dot palette.
     let dot_x = mx + 162.0 * card_scale;
     let dot_y = my + 18.0 * card_scale;
-    let accent = rgba(76, 194, 255, 1.0);
+    let dots = dot_palette(mini_light, state.preview_on);
     if state.preview_on {
+        p.fill_ellipse(dot_x, dot_y, 7.0 * card_scale, 7.0 * card_scale, dots.halo);
+        p.fill_ellipse(dot_x, dot_y, 5.2 * card_scale, 5.2 * card_scale, dots.glow);
+        p.fill_ellipse(dot_x, dot_y, 3.0 * card_scale, 3.0 * card_scale, dots.core);
         p.fill_ellipse(
-            dot_x,
-            dot_y,
-            7.0 * card_scale,
-            7.0 * card_scale,
-            scale_alpha(accent, 0.13),
+            dot_x - 0.85 * card_scale,
+            dot_y - 0.85 * card_scale,
+            0.85 * card_scale,
+            0.85 * card_scale,
+            dots.glint,
         );
-        p.fill_ellipse(dot_x, dot_y, 3.0 * card_scale, 3.0 * card_scale, accent);
     } else {
-        let c = rgba(180, 190, 200, 0.55);
-        p.fill_ellipse(dot_x, dot_y, 3.0 * card_scale, 3.0 * card_scale, c);
+        p.fill_ellipse(dot_x, dot_y, 3.0 * card_scale, 3.0 * card_scale, dots.core);
     }
 
     // Glyph.
     let glyph = key_glyph(state.preview_key, state.preview_on);
-    let glyph_color = if mini_light {
-        rgba(3, 13, 22, 1.0)
-    } else {
-        rgba(255, 255, 255, 0.98)
-    };
+    let lettering = text_colors(mini_light, state.preview_on);
+    let glyph_color = lettering.glyph;
     let (gfont, gsize) = match state.preview_key {
         LockKey::Scroll => (w!("Segoe UI Symbol"), 52.0 * card_scale),
         _ => (w!("Segoe UI Variable Display"), 62.0 * card_scale),
@@ -3445,22 +3465,8 @@ fn draw_preview_stage(p: &Painter<'_>, x: f32, y: f32, w: f32, h: f32, state: &V
     let meta_x = mx + (mw - (title_w + gap + state_w)) / 2.0;
     let meta_y = my + 94.0 * card_scale;
     let meta_h = 16.0 * card_scale;
-    let title_color = if mini_light {
-        rgba(3, 10, 18, 0.90)
-    } else {
-        rgba(255, 255, 255, 0.66)
-    };
-    let state_color = if state.preview_on {
-        if mini_light {
-            rgba(0, 79, 148, 1.0)
-        } else {
-            accent
-        }
-    } else if mini_light {
-        rgba(3, 10, 18, 0.76)
-    } else {
-        rgba(255, 255, 255, 0.44)
-    };
+    let title_color = lettering.title;
+    let state_color = lettering.state;
     p.text_raw(
         title,
         meta_x,
